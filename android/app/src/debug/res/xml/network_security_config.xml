@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只放在 debug source set：本機 Go server 跑在 http（沒有 TLS），
+  emulator 用 10.0.2.2 連到開發機。只開這個網域的 cleartext，
+  其他網域不允許 cleartext（沿用平台預設）；release build 不含此檔，完全禁止 cleartext。
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

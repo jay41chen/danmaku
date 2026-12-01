@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Activity 啟動前的 window 主題；實際 UI 樣式由 Compose 的 DanmakuTheme 負責 -->
+    <style name="Theme.Danmaku" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
