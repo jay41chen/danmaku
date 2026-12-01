@@ -307,6 +307,7 @@ func registerRoutes(mux *http.ServeMux, tokens middleware.AccessTokenParser, h a
 	r.get("/rooms/{public_id}/roles", http.HandlerFunc(h.roles.HandleListRoles))
 	r.get("/rooms/{public_id}/me", http.HandlerFunc(h.roles.HandleMyRole))
 
+	r.publicGet("/ping", http.HandlerFunc(handler.HandlePing))
 	r.publicGet("/healthcheck", http.HandlerFunc(h.health.HandleHealthCheck))
 	// 公開 route：任何人都能連（匿名）；連上後可以在連線內送 auth frame 升級成登入身分（選擇性）
 	// WS 不接受寫入（發訊息走 POST /rooms/{public_id}/messages），auth 失敗也不會斷線

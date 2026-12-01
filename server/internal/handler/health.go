@@ -33,7 +33,7 @@ func NewHealthHandler(db healthChecker, redis healthChecker) *HealthHandler {
 	}
 }
 
-// check server is alive
+// check server is healthy and available
 func (h *HealthHandler) HandleHealthCheck(w http.ResponseWriter, r *http.Request) {
 	// method 由 router 限定（main.go 的 publicGet）；Go 1.22 的 "GET /x" 也會比對 HEAD，
 	// 所以跟原本手寫的 GET + HEAD 行為一樣
@@ -90,4 +90,16 @@ func (h *HealthHandler) checkSafely(ctx context.Context, name string, check func
 		}
 	}()
 	return check()
+}
+
+// HandlePing 是 liveness：client 用它在送其他請求前先喚醒休眠中的 server。
+// 和 /healthcheck（readiness，檢查 DB/Redis，失敗回 500）不同：500 代表 server 其實醒著，
+// 所以不能拿來回答「醒了沒」。
+// 刻意寫成獨立函式而不是 HealthHandler 的 method，結構上就碰不到 db/redis，由 compiler 保證。
+// 回 204 因為沒東西可回，不需要 JSON 或 logger。
+// Cache-Control: no-store 避免瀏覽器／CDN 回傳快取結果，否則請求可能到不了（也喚醒不了）server；
+// header 必須在 WriteHeader 之前設定。
+func HandlePing(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
 }

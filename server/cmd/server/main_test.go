@@ -89,6 +89,19 @@ func TestRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("ping is public and reaches handler", func(t *testing.T) {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req := httptest.NewRequest(method, "/ping", nil)
+			rec := httptest.NewRecorder()
+
+			mux.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusNoContent {
+				t.Errorf("%s /ping status = %d, want %d", method, rec.Code, http.StatusNoContent)
+			}
+		}
+	})
+
 	t.Run("metrics is public", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 		rec := httptest.NewRecorder()

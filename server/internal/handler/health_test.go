@@ -58,3 +58,20 @@ func TestHealthCheckPanicBecomesError(t *testing.T) {
 		t.Errorf("got %d %v, want 500 with only redis=error", code, body)
 	}
 }
+
+// TestPing 守住 /ping 的契約：204、no-store、無 body
+func TestPing(t *testing.T) {
+	rec := httptest.NewRecorder()
+
+	HandlePing(rec, httptest.NewRequest(http.MethodGet, "/ping", nil))
+
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want %q", got, "no-store")
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("body length = %d, want 0", rec.Body.Len())
+	}
+}
