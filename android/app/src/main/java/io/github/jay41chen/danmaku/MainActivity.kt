@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import dagger.hilt.android.AndroidEntryPoint
+import io.github.jay41chen.danmaku.ui.login.LoginRoute
 import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 
 /**
@@ -28,7 +29,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             DanmakuTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Placeholder(modifier = Modifier.padding(innerPadding))
+                    LoginRoute(modifier = Modifier.padding(innerPadding))
                 }
             }
         }

@@ -9,4 +9,7 @@ data class LoginUiState(
     val isLoading: Boolean = false,
     val error: LoginResult.Failure? = null,
     val loggedInUser: User? = null,
-)
+) {
+    val buttonEnabled: Boolean
+        get() = !isLoading && username.isNotBlank() && password.isNotBlank()
+}
