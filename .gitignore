@@ -17,6 +17,7 @@ server/server
 # Personal notes
 docs/go-notes.md
 docs/devlog.md
+docs/android-notes.md
 
 # Load test results (cmd/loadtest default -out; written to wherever the tool is run from)
 loadtest-*.json
