@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "danmaku"
-include(":app")
+include(":app", ":domain", ":data")
