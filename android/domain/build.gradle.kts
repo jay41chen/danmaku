@@ -14,3 +14,8 @@ kotlin {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
+
+dependencies {
+    // JSR-330 標準 annotation（@Inject 等），不含 Android / Hilt；讓 use case 可以寫 @Inject constructor（Q781 A）
+    implementation(libs.javax.inject)
+}
