@@ -15,6 +15,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 
 // 真的 Retrofit + MockWebServer 模擬 server，token 存放用 InMemoryTokenLocalDataSource 當 fake（不碰磁碟）
 class AuthRepositoryImplTest {
@@ -22,6 +25,8 @@ class AuthRepositoryImplTest {
     private lateinit var server: MockWebServer
     private lateinit var localSource: InMemoryTokenLocalDataSource
     private lateinit var repo: AuthRepositoryImpl
+    private val fixedClock: Clock =
+        Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC)
 
     @Before
     fun setUp() {
@@ -31,6 +36,7 @@ class AuthRepositoryImplTest {
         repo = AuthRepositoryImpl(
             createAuthApi(server.url("/")),
             localSource,
+            fixedClock,
             Json { ignoreUnknownKeys = true },
         )
     }
@@ -59,7 +65,7 @@ class AuthRepositoryImplTest {
         assertNotNull(saved)
         assertEquals("access-abc", saved!!.accessToken)
         assertEquals("refresh-xyz", saved.refreshToken)
-        assertEquals(900L, saved.expiresInSeconds)
+        assertEquals(fixedClock.millis() + 900_000L, saved.expiresAtMillis)
     }
 
     // 驗證 400 + invalid_credentials 轉成 InvalidCredentials

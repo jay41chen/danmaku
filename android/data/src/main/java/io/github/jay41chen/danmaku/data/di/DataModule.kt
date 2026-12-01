@@ -4,7 +4,7 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
-import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.DataStoreTokenLocalDataSource
 import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.repository.AuthRepositoryImpl
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
@@ -18,5 +18,5 @@ abstract class DataModule {
 
     @Binds
     @Singleton
-    internal abstract fun bindTokenLocalDataSource(impl: InMemoryTokenLocalDataSource): TokenLocalDataSource
+    internal abstract fun bindTokenLocalDataSource(impl: DataStoreTokenLocalDataSource): TokenLocalDataSource
 }

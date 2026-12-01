@@ -13,6 +13,8 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import retrofit2.HttpException
 import java.io.IOException
+import java.time.Clock
+import java.time.Duration
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -21,6 +23,7 @@ private const val TAG = "AuthRepository"
 internal class AuthRepositoryImpl @Inject constructor(
     private val remoteSource: AuthApi,
     private val localSource: TokenLocalDataSource,
+    private val clock: Clock,
     private val errorJson: Json,
 ) : AuthRepository {
     override suspend fun login(username: String, password: String): LoginResult {
@@ -30,7 +33,8 @@ internal class AuthRepositoryImpl @Inject constructor(
             val token = AuthToken(
                 accessToken = response.accessToken,
                 refreshToken = response.refreshToken,
-                expiresInSeconds = response.expiresIn,
+                // server 給相對秒數；在收到 response 的當下換成絕對時間，重開 app 後才有意義
+                expiresAtMillis = clock.millis() + Duration.ofSeconds(response.expiresIn).toMillis(),
             )
             localSource.save(token)
             LoginResult.Success(response.user.toModel())
