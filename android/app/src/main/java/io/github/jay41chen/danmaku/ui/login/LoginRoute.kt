@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -27,6 +28,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.jay41chen.danmaku.R
+import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 
 @Composable
@@ -70,20 +73,20 @@ fun LoginScreen(
         OutlinedTextField(
             value = state.username,
             onValueChange = onUsernameChange,
-            label = { Text("帳號") },
+            label = { Text(stringResource(R.string.login_username_label)) },
             singleLine = true,
         )
         OutlinedTextField(
             value = state.password,
             onValueChange = onPasswordChange,
-            label = { Text("密碼") },
+            label = { Text(stringResource(R.string.login_password_label)) },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             supportingText = {
-                if (state.error != null) {
+                state.error?.let { error ->
                     Text(
-                        text = "登入失敗",
+                        text = error.toMessage(),
                         modifier = Modifier.fillMaxWidth(),   // 撐滿輸入框寬度，靠右才有空間可靠
                         textAlign = TextAlign.End,
                         color = MaterialTheme.colorScheme.error,
@@ -99,7 +102,7 @@ fun LoginScreen(
                 modifier = Modifier.size(18.dp),
                 strokeWidth = 2.dp
             )
-            else Text("登入")
+            else Text(stringResource(R.string.login_button))
         }
     }
 }
@@ -128,4 +131,14 @@ private fun LoginScreenLoadingPreview() {
             onLogin = {},
         )
     }
+}
+
+// 把 domain 的失敗類型翻成給使用者看的文字；when 窮舉，新增 Failure 時 compiler 會提醒
+@Composable
+private fun LoginResult.Failure.toMessage(): String = when (this) {
+    LoginResult.InvalidCredentials -> stringResource(R.string.login_error_invalid_credentials)
+    is LoginResult.RateLimited -> stringResource(R.string.login_error_rate_limited, retryAfterSeconds)
+    LoginResult.Unavailable -> stringResource(R.string.login_error_unavailable)
+    LoginResult.NetworkError -> stringResource(R.string.login_error_network)
+    is LoginResult.Other -> stringResource(R.string.login_error_other)
 }
