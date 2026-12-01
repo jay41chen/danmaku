@@ -1,6 +1,8 @@
 package io.github.jay41chen.danmaku.data.local
 
-class InMemoryTokenLocalDataSource : TokenLocalDataSource {
+import javax.inject.Inject
+
+internal class InMemoryTokenLocalDataSource @Inject constructor() : TokenLocalDataSource {
     private var token: AuthToken? = null
     override suspend fun save(token: AuthToken) {
         this.token = token

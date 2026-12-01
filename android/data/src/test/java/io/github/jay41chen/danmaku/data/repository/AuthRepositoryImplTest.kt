@@ -6,6 +6,7 @@ import io.github.jay41chen.danmaku.data.remote.createAuthApi
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
@@ -27,7 +28,11 @@ class AuthRepositoryImplTest {
         server = MockWebServer()
         server.start()
         localSource = InMemoryTokenLocalDataSource()
-        repo = AuthRepositoryImpl(createAuthApi(server.url("/")), localSource)
+        repo = AuthRepositoryImpl(
+            createAuthApi(server.url("/")),
+            localSource,
+            Json { ignoreUnknownKeys = true },
+        )
     }
 
     @After
@@ -61,7 +66,9 @@ class AuthRepositoryImplTest {
     @Test
     fun login_400InvalidCredentials_returnsInvalidCredentials() = runTest {
         // step1：enqueue 400 + errorBody("invalid_credentials")
-        server.enqueue(MockResponse.Builder().code(400).body(errorBody("invalid_credentials")).build())
+        server.enqueue(
+            MockResponse.Builder().code(400).body(errorBody("invalid_credentials")).build()
+        )
         // step2：repo.login(...)
         val result = repo.login("jay", "pw")
         // step3：assert 結果是 InvalidCredentials
