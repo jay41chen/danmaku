@@ -1,0 +1,47 @@
+package io.github.jay41chen.danmaku.data.remote
+
+import io.github.jay41chen.danmaku.data.remote.dto.LoginRequest
+import junit.framework.TestCase.assertEquals
+import kotlinx.coroutines.test.runTest
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+// MockWebServer = Go httptest.NewServer 的反向：假 server、真 client
+class AuthApiTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var api: AuthApi
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        api = createAuthApi(server.url("/"))
+    }
+
+    @After
+    fun tearDown() {
+        server.close()
+    }
+
+    // 驗證 login 收到 200 時，response 能正確解析成 LoginResponse，且 request 的 method / path / body 正確
+    @Test
+    fun login_200_parsesResponse() = runTest {
+
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+    val res=api.login(LoginRequest(username = "aaa", password = "bbb"))
+        assertEquals("access-abc", res.accessToken)
+        assertEquals("refresh-xyz", res.refreshToken)
+        assertEquals(900L, res.expiresIn)        // expiresIn 是 Long，所以預期值要寫 900L
+        assertEquals(1L, res.user.id)
+        assertEquals("Jay", res.user.username)
+
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/login", request.target)
+        assertEquals("""{"username":"aaa","password":"bbb"}""", request.body?.utf8())
+    }
+}

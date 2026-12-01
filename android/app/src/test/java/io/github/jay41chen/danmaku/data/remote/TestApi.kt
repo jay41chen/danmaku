@@ -1,0 +1,19 @@
+package io.github.jay41chen.danmaku.data.remote
+
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
+
+// 完整的 login 200 response body，測試直接拿來用
+internal const val LOGIN_200_JSON = """{"access_token":"access-abc","token_type":"Bearer","expires_in":900,"refresh_token":"refresh-xyz","user":{"id":1,"username":"Jay"}}"""
+
+// 建立指向假 server 的 AuthApi，讓測試走真的 Retrofit + 序列化流程。
+// Json 目前刻意維持預設值，先不加任何設定。
+internal fun createAuthApi(baseUrl: HttpUrl): AuthApi =
+    Retrofit.Builder()
+        .baseUrl(baseUrl)
+        .addConverterFactory(Json { ignoreUnknownKeys = true }.asConverterFactory("application/json".toMediaType()))
+        .build()
+        .create(AuthApi::class.java)

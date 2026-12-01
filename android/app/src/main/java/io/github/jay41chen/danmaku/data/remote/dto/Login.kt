@@ -1,0 +1,22 @@
+package io.github.jay41chen.danmaku.data.remote.dto
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+class LoginRequest(
+    val username: String,
+    val password: String,
+)
+
+@Serializable
+class LoginResponse(
+    @SerialName("access_token")
+    val accessToken: String,
+    @SerialName("refresh_token")
+    val refreshToken: String,
+    @SerialName("expires_in")
+    val expiresIn: Long,
+    @SerialName("user")
+    val user: UserResponse,
+)

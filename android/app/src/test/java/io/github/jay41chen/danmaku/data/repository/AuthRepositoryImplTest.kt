@@ -1,0 +1,155 @@
+package io.github.jay41chen.danmaku.data.repository
+
+import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
+import io.github.jay41chen.danmaku.data.remote.LOGIN_200_JSON
+import io.github.jay41chen.danmaku.data.remote.createAuthApi
+import io.github.jay41chen.danmaku.domain.model.LoginResult
+import io.github.jay41chen.danmaku.domain.model.User
+import kotlinx.coroutines.test.runTest
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+
+// 真的 Retrofit + MockWebServer 模擬 server，token 存放用 InMemoryTokenLocalDataSource 當 fake（不碰磁碟）
+class AuthRepositoryImplTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var localSource: InMemoryTokenLocalDataSource
+    private lateinit var repo: AuthRepositoryImpl
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        localSource = InMemoryTokenLocalDataSource()
+        repo = AuthRepositoryImpl(createAuthApi(server.url("/")), localSource)
+    }
+
+    @After
+    fun tearDown() {
+        // g 測試會先手動 close，這裡重複 close 要保證不丟例外
+        runCatching { server.close() }
+    }
+
+    // 組出 server 的錯誤 response body，省得重打 JSON
+    private fun errorBody(code: String): String =
+        """{"error":{"code":"$code","message":"x"}}"""
+
+    // 驗證 200 時回傳 Success(user)，且 token 有存進 localSource
+    @Test
+    fun login_200_returnsSuccessAndSavesToken() = runTest {
+        // step1：enqueue 200 + LOGIN_200_JSON
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 Success(User(1, "Jay"))
+        assertEquals(LoginResult.Success(User(1, "Jay")), result)
+        // step4：assert localSource.get() 存到的 token
+        val saved = localSource.get()
+        assertNotNull(saved)
+        assertEquals("access-abc", saved!!.accessToken)
+        assertEquals("refresh-xyz", saved.refreshToken)
+        assertEquals(900L, saved.expiresInSeconds)
+    }
+
+    // 驗證 400 + invalid_credentials 轉成 InvalidCredentials
+    @Test
+    fun login_400InvalidCredentials_returnsInvalidCredentials() = runTest {
+        // step1：enqueue 400 + errorBody("invalid_credentials")
+        server.enqueue(MockResponse.Builder().code(400).body(errorBody("invalid_credentials")).build())
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 InvalidCredentials
+        assertEquals(LoginResult.InvalidCredentials, result)
+    }
+
+    // 驗證 429 + Retry-After header 轉成 RateLimited(秒數)
+    @Test
+    fun login_429_returnsRateLimitedWithRetryAfter() = runTest {
+        // step1：enqueue 429 + addHeader("Retry-After", "30") + errorBody("rate_limited")
+        server.enqueue(
+            MockResponse.Builder().code(429).addHeader("Retry-After", "30")
+                .body(errorBody("rate_limited")).build()
+        )
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 RateLimited(30)
+        assertEquals(LoginResult.RateLimited(30), result)
+    }
+
+    // 驗證 503 轉成 Unavailable
+    @Test
+    fun login_503_returnsUnavailable() = runTest {
+        // step1：enqueue 503 + errorBody("auth_unavailable")
+        server.enqueue(MockResponse.Builder().code(503).body(errorBody("auth_unavailable")).build())
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 Unavailable
+        assertEquals(LoginResult.Unavailable, result)
+    }
+
+    // 驗證 500 時帶出 server 的 error.code
+    @Test
+    fun login_500_returnsOtherWithServerCode() = runTest {
+        // step1：enqueue 500 + errorBody("internal_error")
+        server.enqueue(MockResponse.Builder().code(500).body(errorBody("internal_error")).build())
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 Other("internal_error")
+        assertEquals(LoginResult.Other("internal_error"), result)
+    }
+
+    // 驗證 200 但 body 缺必要欄位時回 Other(null)，且不會存半套 token
+    @Test
+    fun login_200MalformedBody_returnsOther() = runTest {
+        // step1：enqueue 200 + body {"access_token":"a"}
+        server.enqueue(MockResponse.Builder().code(200).body("""{"access_token":"a"}""").build())
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 Other(null)
+        assertEquals(LoginResult.Other(null), result)
+        // step4：assert localSource.get() 還是 null（沒存到半套 token）
+        assertNull(localSource.get())
+    }
+
+    // 驗證 server 連不上時回 NetworkError
+    @Test
+    fun login_serverDown_returnsNetworkError() = runTest {
+        // step1：server.close()，讓連線被拒
+        server.close()
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 NetworkError
+        assertEquals(LoginResult.NetworkError, result)
+    }
+
+    // 驗證 proxy（例如 Render 冷啟動）回 502 + HTML 時，body 解析不了 → Other(null)，不會 crash
+    @Test
+    fun login_502HtmlBody_returnsOtherWithoutCode() = runTest {
+        // step1：enqueue 502 + HTML body + Content-Type: text/html
+        server.enqueue(
+            MockResponse.Builder().code(502).addHeader("Content-Type", "text/html")
+                .body("<html><body>Bad Gateway</body></html>").build()
+        )
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 Other(null)
+        assertEquals(LoginResult.Other(null), result)
+    }
+
+    // Retry-After 缺少時保守用 1 秒
+    @Test
+    fun login_429WithoutRetryAfter_defaultsToOneSecond() = runTest {
+        // step1：enqueue 429 + errorBody("rate_limited")，不加 Retry-After header
+        server.enqueue(MockResponse.Builder().code(429).body(errorBody("rate_limited")).build())
+        // step2：repo.login(...)
+        val result = repo.login("jay", "pw")
+        // step3：assert 結果是 RateLimited(1)
+        assertEquals(LoginResult.RateLimited(1), result)
+    }
+}

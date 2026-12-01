@@ -18,6 +18,11 @@ android {
     namespace = "io.github.jay41chen.danmaku"
     compileSdk = 36
 
+    testOptions {
+        // JVM unit test 裡 android.util.Log 等 Android API 只是空殼，不設這個會丟 "not mocked"
+        unitTests.isReturnDefaultValues = true
+    }
+
     defaultConfig {
         applicationId = "io.github.jay41chen.danmaku"
         minSdk = 26
