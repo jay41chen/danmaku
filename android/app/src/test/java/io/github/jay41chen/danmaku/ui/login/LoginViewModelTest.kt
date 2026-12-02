@@ -27,6 +27,8 @@ private class FakeAuthRepository : AuthRepository {
 
     override suspend fun me(): ApiResult<User> = error("not used in this test")
 
+    override suspend fun logout() {}
+
     // 完成目前這次 call，並換一個新的 deferred 給下一次
     fun complete(result: LoginResult) {
         pending.complete(result)

@@ -2,7 +2,7 @@ package io.github.jay41chen.danmaku.data.remote.interceptor
 
 import io.github.jay41chen.danmaku.data.local.AuthToken
 import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
-import io.github.jay41chen.danmaku.data.remote.createRefreshApi
+import io.github.jay41chen.danmaku.data.remote.createTokenApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -61,8 +61,8 @@ class UnauthorizedRetryInterceptorTest {
         }
         server.start()
         localSource = InMemoryTokenLocalDataSource()
-        val refresher = TokenRefresher(
-            createRefreshApi(server.url("/")),
+        val sessionManager = TokenSessionManager(
+            createTokenApi(server.url("/")),
             localSource,
             Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC),
             Json { ignoreUnknownKeys = true },
@@ -70,8 +70,8 @@ class UnauthorizedRetryInterceptorTest {
         // 這個 clock 在 token 的 expiresAt(0) 之前很久 → 一律「離過期很遠」，不會觸發主動 refresh，只測 401 路徑
         val farFromExpiryClock = Clock.fixed(Instant.ofEpochMilli(-3_600_000L), ZoneOffset.UTC)
         client = OkHttpClient.Builder()
-            .addInterceptor(UnauthorizedRetryInterceptor(refresher))
-            .addInterceptor(AccessTokenInterceptor(localSource, refresher, farFromExpiryClock))
+            .addInterceptor(UnauthorizedRetryInterceptor(sessionManager))
+            .addInterceptor(AccessTokenInterceptor(localSource, sessionManager, farFromExpiryClock))
             .build()
     }
 

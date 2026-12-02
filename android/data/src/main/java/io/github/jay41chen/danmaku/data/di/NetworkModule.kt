@@ -5,7 +5,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.github.jay41chen.danmaku.data.remote.AuthApi
-import io.github.jay41chen.danmaku.data.remote.RefreshApi
+import io.github.jay41chen.danmaku.data.remote.TokenApi
 import io.github.jay41chen.danmaku.data.remote.interceptor.AccessTokenInterceptor
 import io.github.jay41chen.danmaku.data.remote.interceptor.UnauthorizedRetryInterceptor
 import kotlinx.serialization.json.Json
@@ -29,8 +29,8 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    @RefreshClient
-    fun provideRefreshHttpClient(): OkHttpClient {
+    @TokenClient
+    fun provideTokenHttpClient(): OkHttpClient {
         return OkHttpClient.Builder().build()
     }
 
@@ -39,7 +39,7 @@ object NetworkModule {
     @Singleton
     @ApiClient
     internal fun provideApiHttpClient(
-        @RefreshClient base: OkHttpClient,
+        @TokenClient base: OkHttpClient,
         unauthorizedRetryInterceptor: UnauthorizedRetryInterceptor,
         accessTokenInterceptor: AccessTokenInterceptor,
     ): OkHttpClient {
@@ -78,10 +78,10 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    @RefreshClient
-    fun provideRefreshRetrofit(
+    @TokenClient
+    fun provideTokenRetrofit(
         @BaseUrl baseUrl: String,
-        @RefreshClient okHttp: OkHttpClient,
+        @TokenClient okHttp: OkHttpClient,
         jsonConverter: Converter.Factory,
     ): Retrofit {
         return Retrofit.Builder()
@@ -93,7 +93,7 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    internal fun provideRefreshApi(@RefreshClient retrofit: Retrofit): RefreshApi {
-        return retrofit.create(RefreshApi::class.java)
+    internal fun provideTokenApi(@TokenClient retrofit: Retrofit): TokenApi {
+        return retrofit.create(TokenApi::class.java)
     }
 }

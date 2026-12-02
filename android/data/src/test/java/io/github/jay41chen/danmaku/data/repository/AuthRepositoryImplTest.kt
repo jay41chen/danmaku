@@ -1,8 +1,11 @@
 package io.github.jay41chen.danmaku.data.repository
 
+import io.github.jay41chen.danmaku.data.local.AuthToken
 import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.LOGIN_200_JSON
 import io.github.jay41chen.danmaku.data.remote.createAuthApi
+import io.github.jay41chen.danmaku.data.remote.createTokenApi
+import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.LoginResult
@@ -40,6 +43,12 @@ class AuthRepositoryImplTest {
             localSource,
             fixedClock,
             Json { ignoreUnknownKeys = true },
+            TokenSessionManager(
+                createTokenApi(server.url("/")),
+                localSource,
+                fixedClock,
+                Json { ignoreUnknownKeys = true },
+            ),
         )
     }
 
@@ -235,5 +244,17 @@ class AuthRepositoryImplTest {
     fun me_200MalformedBody_returnsOtherWithoutCode() = runTest {
         server.enqueue(MockResponse.Builder().code(200).body("""{"id":"x"}""").build())
         assertEquals(ApiResult.Failure(ApiError.Other(null)), repo.me())
+    }
+
+    // 驗證 logout 有委派給 sessionManager：本機清掉且 /logout request 送出
+    @Test
+    fun logout_withStoredToken_clearsLocalAndSendsLogoutRequest() = runTest {
+        localSource.save(AuthToken("a", "r", 0L))
+        server.enqueue(MockResponse.Builder().code(204).build())
+        repo.logout()
+        assertNull(localSource.get())
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/logout", request.url.encodedPath)
     }
 }

@@ -2,7 +2,7 @@ package io.github.jay41chen.danmaku.data.remote.interceptor
 
 import io.github.jay41chen.danmaku.data.local.AuthToken
 import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
-import io.github.jay41chen.danmaku.data.remote.createRefreshApi
+import io.github.jay41chen.danmaku.data.remote.createTokenApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -62,14 +62,14 @@ class AccessTokenInterceptorTest {
         }
         server.start()
         localSource = InMemoryTokenLocalDataSource()
-        val refresher = TokenRefresher(
-            createRefreshApi(server.url("/")),
+        val sessionManager = TokenSessionManager(
+            createTokenApi(server.url("/")),
             localSource,
             clock,
             Json { ignoreUnknownKeys = true },
         )
         client = OkHttpClient.Builder()
-            .addInterceptor(AccessTokenInterceptor(localSource, refresher, clock))
+            .addInterceptor(AccessTokenInterceptor(localSource, sessionManager, clock))
             .build()
     }
 

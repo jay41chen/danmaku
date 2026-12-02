@@ -5,6 +5,7 @@ import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.AuthApi
 import io.github.jay41chen.danmaku.data.remote.dto.LoginRequest
 import io.github.jay41chen.danmaku.data.remote.dto.toModel
+import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import io.github.jay41chen.danmaku.data.remote.safeApiCall
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
@@ -21,6 +22,7 @@ internal class AuthRepositoryImpl @Inject constructor(
     private val localSource: TokenLocalDataSource,
     private val clock: Clock,
     private val errorJson: Json,
+    private val sessionManager: TokenSessionManager,
 ) : AuthRepository {
     override suspend fun login(username: String, password: String): LoginResult {
         // 存 token 放在 block 裡：DataStore 寫檔失敗（IOException）會被 safeApiCall 接住變成 NetworkError，不會 crash（Q772、Q793）；
@@ -51,6 +53,11 @@ internal class AuthRepositoryImpl @Inject constructor(
             // /me 沒有特有的錯誤，共用的 ApiError 原樣往上給
             is ApiResult.Failure -> result
         }
+    }
+
+    // 登出：作廢 server 端 refresh token 並清掉本機 token；失敗也會清
+    override suspend fun logout() {
+        sessionManager.logout()
     }
 
     // 共用錯誤轉成 login 的錯誤；login 特有的只有 invalid_credentials（server 回 400 + code）
