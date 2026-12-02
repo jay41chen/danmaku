@@ -15,7 +15,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
-import io.github.jay41chen.danmaku.ui.login.LoginRoute
 import io.github.jay41chen.danmaku.ui.navigation.DanmakuNavHost
 import io.github.jay41chen.danmaku.ui.session.SessionState
 import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
@@ -38,16 +37,13 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.padding(innerPadding)) {
                         when (session) {
                             SessionState.Loading -> Box(
-                                modifier = Modifier
-                                   
-                                    .fillMaxSize(),
+                                modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 CircularProgressIndicator()
                             }
 
-                            SessionState.LoggedOut -> LoginRoute()
-                            SessionState.LoggedIn -> DanmakuNavHost()
+                            else -> DanmakuNavHost(session = session)
                         }
                     }
                 }

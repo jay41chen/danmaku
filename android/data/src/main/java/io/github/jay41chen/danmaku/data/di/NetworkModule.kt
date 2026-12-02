@@ -9,6 +9,7 @@ import io.github.jay41chen.danmaku.data.remote.TokenApi
 import io.github.jay41chen.danmaku.data.remote.interceptor.AccessTokenInterceptor
 import io.github.jay41chen.danmaku.data.remote.interceptor.UnauthorizedRetryInterceptor
 import kotlinx.serialization.json.Json
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Converter
@@ -27,14 +28,18 @@ object NetworkModule {
         return Json { ignoreUnknownKeys = true }
     }
 
+    // 注意兩邊都有new Dispatcher，因為我們不想要兩個client共用Dispatcher
     @Provides
     @Singleton
     @TokenClient
     fun provideTokenHttpClient(): OkHttpClient {
-        return OkHttpClient.Builder().build()
+        return OkHttpClient.Builder()
+            .dispatcher(Dispatcher())
+            .build()
     }
 
     // 主 client：一般 API 都走這個；interceptor 由外往內：UnauthorizedRetryInterceptor（401 → refresh → 重走內層）→ AccessTokenInterceptor（帶 token）；順序不能反
+    // 注意兩邊都有new Dispatcher，因為我們不想要兩個client共用Dispatcher
     @Provides
     @Singleton
     @ApiClient
@@ -46,6 +51,7 @@ object NetworkModule {
         return base.newBuilder()
             .addInterceptor(unauthorizedRetryInterceptor)
             .addInterceptor(accessTokenInterceptor)
+            .dispatcher(Dispatcher())
             .build()
     }
 

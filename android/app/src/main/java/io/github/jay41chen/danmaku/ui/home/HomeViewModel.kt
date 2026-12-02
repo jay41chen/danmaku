@@ -41,7 +41,6 @@ class HomeViewModel @Inject constructor(
             return
         }
         _uiState.value = HomeUiState.Loading
-        runningJob?.cancel()
         runningJob =
             viewModelScope.launch {
                 when (val result = getCurrentUser.run()) {

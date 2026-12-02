@@ -28,6 +28,9 @@ class TokenResponse(
 internal fun TokenResponse.toAuthToken(clock: Clock): AuthToken = AuthToken(
     accessToken = accessToken,
     refreshToken = refreshToken,
-    // server 給相對秒數；在收到 response 的當下換成絕對時間，重開 app 後才有意義
-    expiresAtMillis = clock.millis() + Duration.ofSeconds(expiresIn).toMillis(),
+    expiresAtMillis = expiresAtMillis(clock, expiresIn),
 )
+
+// server 給相對秒數；在收到 response 的當下換成絕對時間，重開 app 後才有意義
+internal fun expiresAtMillis(clock: Clock, expiresInSeconds: Long): Long =
+    clock.millis() + Duration.ofSeconds(expiresInSeconds).toMillis()

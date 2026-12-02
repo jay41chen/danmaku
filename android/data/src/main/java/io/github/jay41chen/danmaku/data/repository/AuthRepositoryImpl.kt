@@ -4,6 +4,7 @@ import io.github.jay41chen.danmaku.data.local.AuthToken
 import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.AuthApi
 import io.github.jay41chen.danmaku.data.remote.dto.LoginRequest
+import io.github.jay41chen.danmaku.data.remote.dto.expiresAtMillis
 import io.github.jay41chen.danmaku.data.remote.dto.toModel
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import io.github.jay41chen.danmaku.data.remote.safeApiCall
@@ -16,7 +17,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import java.time.Clock
-import java.time.Duration
 import javax.inject.Inject
 
 internal class AuthRepositoryImpl @Inject constructor(
@@ -37,9 +37,7 @@ internal class AuthRepositoryImpl @Inject constructor(
                 AuthToken(
                     accessToken = response.accessToken,
                     refreshToken = response.refreshToken,
-                    // server 給相對秒數；在收到 response 的當下換成絕對時間，重開 app 後才有意義
-                    expiresAtMillis = clock.millis() + Duration.ofSeconds(response.expiresIn)
-                        .toMillis(),
+                    expiresAtMillis = expiresAtMillis(clock, response.expiresIn),
                 )
             )
             response
