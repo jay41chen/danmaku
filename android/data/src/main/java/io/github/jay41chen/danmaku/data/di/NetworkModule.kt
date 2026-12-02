@@ -5,6 +5,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.github.jay41chen.danmaku.data.remote.AuthApi
+import io.github.jay41chen.danmaku.data.remote.RefreshApi
+import io.github.jay41chen.danmaku.data.remote.interceptor.TokenAuthenticator
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenInterceptor
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,9 +29,22 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    internal fun provideHttpClient(tokenInterceptor: TokenInterceptor): OkHttpClient {
-        return OkHttpClient.Builder()
+    @RefreshClient
+    fun provideRefreshHttpClient(): OkHttpClient {
+        return OkHttpClient.Builder().build()
+    }
+
+    @Provides
+    @Singleton
+    @ApiClient
+    internal fun provideApiHttpClient(
+        @RefreshClient base: OkHttpClient,
+        tokenInterceptor: TokenInterceptor,
+        tokenAuthenticator: TokenAuthenticator,
+    ): OkHttpClient {
+        return base.newBuilder()
             .addInterceptor(tokenInterceptor)
+            .authenticator(tokenAuthenticator)
             .build()
     }
 
@@ -41,9 +56,10 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideRetrofit(
+    @ApiClient
+    fun provideApiRetrofit(
         @BaseUrl baseUrl: String,
-        okHttp: OkHttpClient,
+        @ApiClient okHttp: OkHttpClient,
         jsonConverter: Converter.Factory,
     ): Retrofit {
         return Retrofit.Builder()
@@ -55,7 +71,28 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideAuthApi(retrofit: Retrofit): AuthApi {
+    fun provideAuthApi(@ApiClient retrofit: Retrofit): AuthApi {
         return retrofit.create(AuthApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    @RefreshClient
+    fun provideRefreshRetrofit(
+        @BaseUrl baseUrl: String,
+        @RefreshClient okHttp: OkHttpClient,
+        jsonConverter: Converter.Factory,
+    ): Retrofit {
+        return Retrofit.Builder()
+            .baseUrl(baseUrl)
+            .client(okHttp)
+            .addConverterFactory(jsonConverter)
+            .build()
+    }
+
+    @Provides
+    @Singleton
+    internal fun provideRefreshApi(@RefreshClient retrofit: Retrofit): RefreshApi {
+        return retrofit.create(RefreshApi::class.java)
     }
 }

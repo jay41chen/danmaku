@@ -17,3 +17,11 @@ internal fun createAuthApi(baseUrl: HttpUrl): AuthApi =
         .addConverterFactory(Json { ignoreUnknownKeys = true }.asConverterFactory("application/json".toMediaType()))
         .build()
         .create(AuthApi::class.java)
+
+// 建立指向假 server 的 RefreshApi（和 NetworkModule 同一種 converter）
+internal fun createRefreshApi(baseUrl: HttpUrl): RefreshApi =
+    Retrofit.Builder()
+        .baseUrl(baseUrl)
+        .addConverterFactory(Json { ignoreUnknownKeys = true }.asConverterFactory("application/json".toMediaType()))
+        .build()
+        .create(RefreshApi::class.java)

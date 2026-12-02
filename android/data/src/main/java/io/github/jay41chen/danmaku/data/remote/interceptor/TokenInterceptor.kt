@@ -15,9 +15,7 @@ internal class TokenInterceptor @Inject constructor(
             return chain.proceed(chain.request())
         }
 
-        val request = chain.request().newBuilder().header(
-            "Authorization", "Bearer ${token.accessToken}",
-        ).build()
+        val request = chain.request().withAccessToken(token.accessToken)
         return chain.proceed(request)
     }
 }
