@@ -6,8 +6,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.github.jay41chen.danmaku.data.remote.AuthApi
 import io.github.jay41chen.danmaku.data.remote.RefreshApi
-import io.github.jay41chen.danmaku.data.remote.interceptor.TokenAuthenticator
-import io.github.jay41chen.danmaku.data.remote.interceptor.TokenInterceptor
+import io.github.jay41chen.danmaku.data.remote.interceptor.AccessTokenInterceptor
+import io.github.jay41chen.danmaku.data.remote.interceptor.UnauthorizedRetryInterceptor
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -34,17 +34,18 @@ object NetworkModule {
         return OkHttpClient.Builder().build()
     }
 
+    // 主 client：一般 API 都走這個；interceptor 由外往內：UnauthorizedRetryInterceptor（401 → refresh → 重走內層）→ AccessTokenInterceptor（帶 token）；順序不能反
     @Provides
     @Singleton
     @ApiClient
     internal fun provideApiHttpClient(
         @RefreshClient base: OkHttpClient,
-        tokenInterceptor: TokenInterceptor,
-        tokenAuthenticator: TokenAuthenticator,
+        unauthorizedRetryInterceptor: UnauthorizedRetryInterceptor,
+        accessTokenInterceptor: AccessTokenInterceptor,
     ): OkHttpClient {
         return base.newBuilder()
-            .addInterceptor(tokenInterceptor)
-            .authenticator(tokenAuthenticator)
+            .addInterceptor(unauthorizedRetryInterceptor)
+            .addInterceptor(accessTokenInterceptor)
             .build()
     }
 

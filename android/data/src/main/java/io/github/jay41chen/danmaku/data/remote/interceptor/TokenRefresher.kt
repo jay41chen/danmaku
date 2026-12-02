@@ -15,7 +15,7 @@ import java.time.Clock
 import javax.inject.Inject
 import javax.inject.Singleton
 
-// 換 access token 的唯一入口：TokenAuthenticator（收到 401）和之後的 TokenInterceptor（快過期）共用；
+// 換 access token 的唯一入口：UnauthorizedRetryInterceptor（收到 401）和 AccessTokenInterceptor（快過期）共用；
 // @Singleton：全 app 只有一把鎖，同一時間只會有一個 /refresh（Q787：同一個 refresh token 用兩次會被 server 當成盜用、全部撤銷）
 @Singleton
 internal class TokenRefresher @Inject constructor(

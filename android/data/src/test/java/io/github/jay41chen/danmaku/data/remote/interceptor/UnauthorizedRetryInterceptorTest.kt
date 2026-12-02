@@ -26,8 +26,8 @@ import java.time.ZoneOffset
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 
-// 組裝方式同 NetworkModule：api client = interceptor + authenticator；refresh 走另一個沒有它們的 client
-class TokenAuthenticatorTest {
+// 組裝方式同 NetworkModule：api client = UnauthorizedRetryInterceptor（外）+ AccessTokenInterceptor（內）；refresh 走另一個沒有它們的 client
+class UnauthorizedRetryInterceptorTest {
 
     private lateinit var server: MockWebServer
     private lateinit var localSource: InMemoryTokenLocalDataSource
@@ -67,9 +67,11 @@ class TokenAuthenticatorTest {
             Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC),
             Json { ignoreUnknownKeys = true },
         )
+        // 這個 clock 在 token 的 expiresAt(0) 之前很久 → 一律「離過期很遠」，不會觸發主動 refresh，只測 401 路徑
+        val farFromExpiryClock = Clock.fixed(Instant.ofEpochMilli(-3_600_000L), ZoneOffset.UTC)
         client = OkHttpClient.Builder()
-            .addInterceptor(TokenInterceptor(localSource))
-            .authenticator(TokenAuthenticator(refresher))
+            .addInterceptor(UnauthorizedRetryInterceptor(refresher))
+            .addInterceptor(AccessTokenInterceptor(localSource, refresher, farFromExpiryClock))
             .build()
     }
 
