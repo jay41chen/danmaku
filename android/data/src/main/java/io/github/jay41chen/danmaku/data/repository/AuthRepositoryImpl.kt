@@ -12,6 +12,8 @@ import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import java.time.Clock
 import java.time.Duration
@@ -24,6 +26,8 @@ internal class AuthRepositoryImpl @Inject constructor(
     private val errorJson: Json,
     private val sessionManager: TokenSessionManager,
 ) : AuthRepository {
+    override val isLoggedIn: Flow<Boolean> = localSource.token.map { it != null }
+
     override suspend fun login(username: String, password: String): LoginResult {
         // 存 token 放在 block 裡：DataStore 寫檔失敗（IOException）會被 safeApiCall 接住變成 NetworkError，不會 crash（Q772、Q793）；
         // 代價是訊息會誤導成「請檢查網路」，但磁碟寫入失敗很少見

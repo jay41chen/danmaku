@@ -1,12 +1,10 @@
 package io.github.jay41chen.danmaku.ui.login
 
+import io.github.jay41chen.danmaku.FakeAuthRepository
 import io.github.jay41chen.danmaku.MainDispatcherRule
-import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
-import io.github.jay41chen.danmaku.domain.repository.AuthRepository
 import io.github.jay41chen.danmaku.domain.usecase.LoginUseCase
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -14,27 +12,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
-
-// 每次 login 呼叫都記錄參數，並卡在 deferred 上，等測試手動 complete
-private class FakeAuthRepository : AuthRepository {
-    val calls = mutableListOf<Pair<String, String>>()
-    var pending = CompletableDeferred<LoginResult>()
-
-    override suspend fun login(username: String, password: String): LoginResult {
-        calls += username to password
-        return pending.await()
-    }
-
-    override suspend fun me(): ApiResult<User> = error("not used in this test")
-
-    override suspend fun logout() {}
-
-    // 完成目前這次 call，並換一個新的 deferred 給下一次
-    fun complete(result: LoginResult) {
-        pending.complete(result)
-        pending = CompletableDeferred()
-    }
-}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LoginViewModelTest {
@@ -79,9 +56,9 @@ class LoginViewModelTest {
         assertEquals(false, viewModel.uiState.value.isLoading)
     }
 
-    // 成功：設定 loggedInUser，error 為 null，isLoading 為 false
+    // 成功：不留 error、isLoading 回 false（畫面由 session 層切走）
     @Test
-    fun login_success_setsLoggedInUser() = runTest(mainDispatcherRule.testDispatcher) {
+    fun login_success_leavesNoErrorAndStopsLoading() = runTest(mainDispatcherRule.testDispatcher) {
         typeCredentials()
         viewModel.onLogin()
         runCurrent()
@@ -94,13 +71,12 @@ class LoginViewModelTest {
                 password = "secret",
                 isLoading = false,
                 error = null,
-                loggedInUser = User(1, "Jay"),
             ),
             viewModel.uiState.value,
         )
     }
 
-    // 失敗：設定 error，loggedInUser 為 null，isLoading 為 false
+    // 失敗：設定 error，isLoading 為 false
     @Test
     fun login_failure_setsError() = runTest(mainDispatcherRule.testDispatcher) {
         typeCredentials()
@@ -115,7 +91,6 @@ class LoginViewModelTest {
                 password = "secret",
                 isLoading = false,
                 error = LoginResult.InvalidCredentials,
-                loggedInUser = null,
             ),
             viewModel.uiState.value,
         )

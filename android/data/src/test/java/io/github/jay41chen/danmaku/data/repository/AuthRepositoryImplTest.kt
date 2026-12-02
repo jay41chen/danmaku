@@ -10,14 +10,17 @@ import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.time.Clock
@@ -256,5 +259,20 @@ class AuthRepositoryImplTest {
         val request = server.takeRequest()
         assertEquals("POST", request.method)
         assertEquals("/logout", request.url.encodedPath)
+    }
+
+    // 沒有 token 時 isLoggedIn 是 false
+    @Test
+    fun isLoggedIn_noToken_isFalse() = runTest {
+        assertFalse(repo.isLoggedIn.first())
+    }
+
+    // 存了 token 變 true，清掉後回到 false
+    @Test
+    fun isLoggedIn_followsSaveAndClear() = runTest {
+        localSource.save(AuthToken("a", "r", 0L))
+        assertTrue(repo.isLoggedIn.first())
+        localSource.clear()
+        assertFalse(repo.isLoggedIn.first())
     }
 }
