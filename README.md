@@ -54,6 +54,7 @@ client is slow, or when old and new code run at the same time. The non-trivial d
 | Limiter errors let every request through, so when the server is overloaded the rate limit switches itself off, and an attacker who floods cheap endpoints can then guess passwords freely; login and register run bcrypt, so letting them through adds more load | Each rule decides: login and register fail closed with 503 `auth_unavailable` and no `Retry-After` (the server doesn't know when it will recover); refresh and posting stay open, so signed-in users keep working through a Redis outage. A counter for every limiter error, allowed or not | [0022](docs/design/0022-auth-limiter-fails-closed.md) |
 | `recover` only works on the goroutine that panicked, so the HTTP middleware didn't cover the WebSocket write/ping loops or the server-wide workers, and one panic would drop every connection; a panic in the read loop also skipped its cleanup and left a ghost connection in the room | Per goroutine kind: always-needed cleanup is a `defer` and the panic goes on to the middleware (which no longer writes a 500 after a WebSocket upgrade); a per-connection loop closes just that connection; server-wide workers restart at once and the process exits on the 3rd panic in a minute, because a worker that quietly stops leaves a server that looks healthy but forwards nothing; the Redis consumer and the subscribe worker keep part of their state in the goroutine, so they exit on the first panic instead. A counter per worker | [0023](docs/design/0023-goroutine-panic-policy.md) |
 | `server.Shutdown` doesn't close hijacked WebSocket connections, so on every deploy clients saw an abnormal close (`1006`); sending `1001` and closing right away still left `wasClean = false` | After `Shutdown`, send every client `1001 Going Away` in parallel without closing, wait for each connection's handler (including its Redis cleanup) to finish, and force-close whatever is left when the shutdown deadline hits; connections are counted before the upgrade so `Shutdown` guarantees none is missed | [0024](docs/design/0024-websocket-graceful-shutdown.md) |
+| On Android, several requests can hit an expired access token at once, and reusing a rotated refresh token logs the user out everywhere; OkHttp interceptors are synchronous while the token store is `suspend` | Two interceptors (proactive refresh within 60 s of expiry, one retry on 401) share a singleton with one Mutex that refreshes once and lets the rest reuse the new token; `/refresh` and `/logout` use a separate client with its own OkHttp `Dispatcher`, because a shared one let blocked calls take every per-host slot and `/refresh` never ran. Logout clears locally before calling the server. Login is a nested graph in the single NavHost and the stored session drives navigation, after an earlier version left the previous user's credentials in the login form | [0025](docs/design/0025-android-auth-refresh-and-session-navigation.md) |
 
 ## Architecture
 
@@ -157,6 +158,7 @@ flowchart LR
 
 - **Backend**: Go (`net/http`, gorilla/websocket, pgx, go-redis), golang-migrate, JWT (HS256), bcrypt
 - **Frontend**: React + TypeScript + Vite
+- **Android**: Kotlin, Jetpack Compose, Hilt, Retrofit + OkHttp, DataStore, Navigation Compose
 - **Data**: PostgreSQL 17, Redis 7 (Pub/Sub, rate limiting)
 - **Infra**: Docker Compose, Nginx; Railway (backend, currently paused) + GitHub Pages (frontend); GitHub Actions (server CI)
 - **Observability**: slog JSON logs; Prometheus + Grafana, Promtail + Loki (local)
@@ -166,7 +168,8 @@ flowchart LR
 Started 2026-10-08. Done so far: real-time messaging across multiple servers, auth with refresh-token
 rotation, rooms with a paginated room list, cross-server viewer counts with a popular-rooms ranking, recovery from missed messages, room
 roles and shadow bans, rate limiting, observability, a load-test baseline (writes stay synchronous), server
-CI, scripted fault scenarios with fixes for each, and the hardening described above. Next: the danmaku
+CI, scripted fault scenarios with fixes for each, the hardening described above, and an Android client
+(Compose, Hilt) with login, token refresh and session-driven navigation. Next: the danmaku
 layer on the client, then bringing production back with minimal monitoring. See the
 [milestones in ROADMAP.md](ROADMAP.md#milestones2026-11-03-訂暫定) (in Chinese).
 

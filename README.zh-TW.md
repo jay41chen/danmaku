@@ -47,6 +47,7 @@
 | 限流查不到結果時一律放行，所以 server 過載時限流會自己關掉；攻擊者可以先灌便宜的 API 讓 server 過載，再趁機猜密碼。login / register 還會跑 bcrypt，放行只會讓負載更重 | 每條規則自己決定：login / register fail closed，回 503 `auth_unavailable`、不送 `Retry-After`（server 不知道多久會恢復，不亂給數字）；refresh 和發彈幕維持 fail open，Redis 掛掉時已登入的人照常使用。另外加一個 counter 計所有 limiter 錯誤（放行或擋下都算） | [0022](docs/design/0022-auth-limiter-fails-closed.md) |
 | `recover` 只對 panic 的那條 goroutine 有效，HTTP middleware 保護不到 WebSocket 的寫入 / ping 迴圈和全站共用的 worker，任何一個 panic 都會讓所有連線斷掉；讀取迴圈 panic 時還會跳過清理，連線變成房間裡的幽靈 | 依 goroutine 的種類決定：一定要做的清理寫成 `defer`，panic 交給 middleware（WebSocket 升級後不再硬寫 500）；每條連線的迴圈只關掉那一條；全站共用的 worker 馬上重啟，1 分鐘內第 3 次就讓 process 掛掉交給平台重啟，因為悄悄停掉的 worker 會留下一台看起來健康、卻什麼都不轉發的 server；Redis consumer 和訂閱 worker 有一部分狀態存在 goroutine 裡，不能重啟，第一次 panic 就讓 process 掛掉。每個 worker 一個 counter | [0023](docs/design/0023-goroutine-panic-policy.md) |
 | `server.Shutdown` 不會關已經 hijack 的 WebSocket 連線，每次部署 client 都只看到異常斷線（`1006`）；送 `1001` 後馬上關，`wasClean` 仍然是 false | `Shutdown` 之後平行對每條連線送 `1001 Going Away`、先不關，等每條連線的 handler（含 Redis 清理）跑完；到了關機期限還沒結束的強制關。連線在升級之前就計數，靠 `Shutdown` 保證不會漏等 | [0024](docs/design/0024-websocket-graceful-shutdown.md) |
+| Android 上多個 request 可能同時遇到過期的 access token，而 rotation 過的 refresh token 被重複使用時會被當成竊取、全部登出；OkHttp interceptor 是同步 API，token 存取卻是 `suspend` | 兩層 interceptor（到期前 60 秒主動 refresh、401 重試一次）共用一個 singleton，一把 Mutex 讓 refresh 只打一次、其他 request 直接用新 token；`/refresh`、`/logout` 走另一個 client，並給它獨立的 OkHttp `Dispatcher`，因為共用時被阻塞的 call 會佔滿同一 host 的名額，`/refresh` 永遠排不到。登出先清本機再打 server。登入流程是單一 NavHost 裡的 nested graph，由本機的登入狀態驅動導航；前一版曾讓上一個使用者的帳密留在登入頁 | [0025](docs/design/0025-android-auth-refresh-and-session-navigation.md) |
 
 ## 架構
 
@@ -121,12 +122,13 @@ flowchart LR
 
 ## 進度
 
-2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正，以及上面那些強化。接下來：client 的彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
+2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正、上面那些強化，以及 Android client（Compose、Hilt）的登入、token refresh 和由登入狀態驅動的導航。接下來：client 的彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
 
 ## Tech Stack
 
 - **Backend**: Go + gorilla/websocket + pgx
 - **Frontend**: React + TypeScript + Vite
+- **Android**: Kotlin、Jetpack Compose、Hilt、Retrofit + OkHttp、DataStore、Navigation Compose
 - **Database**: PostgreSQL 17
 - **Cache**: Redis 7 (Pub/Sub)
 - **Reverse Proxy**: Nginx 1.27
