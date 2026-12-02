@@ -28,18 +28,14 @@ object NetworkModule {
         return Json { ignoreUnknownKeys = true }
     }
 
-    // 注意兩邊都有new Dispatcher，因為我們不想要兩個client共用Dispatcher
     @Provides
     @Singleton
     @TokenClient
     fun provideTokenHttpClient(): OkHttpClient {
-        return OkHttpClient.Builder()
-            .dispatcher(Dispatcher())
-            .build()
+        return OkHttpClient.Builder().build()
     }
 
     // 主 client：一般 API 都走這個；interceptor 由外往內：UnauthorizedRetryInterceptor（401 → refresh → 重走內層）→ AccessTokenInterceptor（帶 token）；順序不能反
-    // 注意兩邊都有new Dispatcher，因為我們不想要兩個client共用Dispatcher
     @Provides
     @Singleton
     @ApiClient
@@ -51,6 +47,8 @@ object NetworkModule {
         return base.newBuilder()
             .addInterceptor(unauthorizedRetryInterceptor)
             .addInterceptor(accessTokenInterceptor)
+            // 要有自己的 Dispatcher：newBuilder() 會共用 token client 的 Dispatcher（同一 host 只有 5 個名額），
+            // interceptor 在 runBlocking 裡等 /refresh 時佔著名額，/refresh 也要排同一組名額 → 並行 ≥5 個要 refresh 的請求會永久卡住（ADR 0025）。連線池共用沒問題
             .dispatcher(Dispatcher())
             .build()
     }

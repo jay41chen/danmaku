@@ -25,9 +25,7 @@ fun DanmakuNavHost(
     navController: NavHostController = rememberNavController(),
 ) {
     // 冷啟動時候的入口
-    val startDes = remember {
-        return@remember session.destination()
-    }
+    val startDes = remember { session.destination() }
     // 同時也要觀察session的狀態
     LaunchedEffect(session) {
         val target = session.destination()
@@ -37,7 +35,8 @@ fun DanmakuNavHost(
         // 把所有的graph都退掉，再把目標target加進來
         navController.navigate(
             target,
-            navOptions { popUpTo(navController.graph.id) { inclusive = true } })
+            navOptions { popUpTo(navController.graph.id) { inclusive = true } },
+        )
     }
     NavHost(
         navController = navController, startDestination = startDes,
@@ -46,7 +45,6 @@ fun DanmakuNavHost(
         homeScreen()
         authGraph()
     }
-
 }
 
 private fun NavDestination?.isRouteInHierarchy(route: KClass<*>): Boolean =

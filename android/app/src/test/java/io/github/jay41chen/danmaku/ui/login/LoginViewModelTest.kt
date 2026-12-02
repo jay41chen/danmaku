@@ -111,6 +111,28 @@ class LoginViewModelTest {
         advanceUntilIdle()
     }
 
+    // 帳號空白時 onLogin 不送（IME Done 也會走這裡）
+    @Test
+    fun login_blankUsername_doesNotCallRepository() = runTest(mainDispatcherRule.testDispatcher) {
+        viewModel.onPasswordChange("secret")
+        viewModel.onLogin()
+        runCurrent()
+
+        assertEquals(0, repo.calls.size)
+        assertEquals(false, viewModel.uiState.value.isLoading)
+    }
+
+    // 密碼空白時 onLogin 不送
+    @Test
+    fun login_blankPassword_doesNotCallRepository() = runTest(mainDispatcherRule.testDispatcher) {
+        viewModel.onUsernameChange("jay")
+        viewModel.onLogin()
+        runCurrent()
+
+        assertEquals(0, repo.calls.size)
+        assertEquals(false, viewModel.uiState.value.isLoading)
+    }
+
     // 再次登入時，上一次的 error 要在請求進行中就被清掉
     @Test
     fun login_again_clearsPreviousError() = runTest(mainDispatcherRule.testDispatcher) {

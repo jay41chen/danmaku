@@ -54,6 +54,7 @@ internal class TokenSessionManager @Inject constructor(
             when (result) {
                 is ApiResult.Success -> {
                     val newToken = result.value.toAuthToken(clock)
+                    // save 失敗（磁碟錯誤）時新的 refresh token 就丟了，本機留著已輪替的舊 token → 下次 refresh 會被 server 當成 duplicate use 而登出；極少見，接受（ADR 0025）
                     localSource.save(newToken)
                     newToken
                 }

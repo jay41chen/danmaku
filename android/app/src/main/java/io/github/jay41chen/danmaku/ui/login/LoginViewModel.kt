@@ -26,7 +26,8 @@ class LoginViewModel @Inject constructor(private val loginUseCase: LoginUseCase)
     }
 
     fun onLogin() {
-        if (uiState.value.isLoading) {
+        // 按鈕不能按的狀態（載入中、欄位空白）就不送；IME Done 也走這裡
+        if (!uiState.value.buttonEnabled) {
             return
         }
         _uiState.update { it.copy(isLoading = true, error = null) }

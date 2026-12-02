@@ -4,9 +4,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
-import javax.inject.Inject
 
-internal class InMemoryTokenLocalDataSource @Inject constructor() : TokenLocalDataSource {
+// 測試用的 fake：token 只放記憶體、不碰磁碟，不走 DI
+internal class InMemoryTokenLocalDataSource : TokenLocalDataSource {
     private val _token = MutableStateFlow<AuthToken?>(null)
 
     override val token: Flow<AuthToken?> = _token.asStateFlow()
