@@ -3,6 +3,8 @@ package io.github.jay41chen.danmaku.data.repository
 import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.LOGIN_200_JSON
 import io.github.jay41chen.danmaku.data.remote.createAuthApi
+import io.github.jay41chen.danmaku.domain.model.ApiError
+import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
 import kotlinx.coroutines.test.runTest
@@ -164,5 +166,74 @@ class AuthRepositoryImplTest {
         val result = repo.login("jay", "pw")
         // step3：assert 結果是 RateLimited(1)
         assertEquals(LoginResult.RateLimited(1), result)
+    }
+
+    // login 不該收到 401（帳密錯誤是 400），萬一收到當成 Other(null)
+    @Test
+    fun login_401_returnsOtherWithoutCode() = runTest {
+        server.enqueue(MockResponse.Builder().code(401).build())
+        assertEquals(LoginResult.Other(null), repo.login("jay", "pw"))
+    }
+
+    @Test
+    fun me_200_returnsSuccessWithUser() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).body("""{"id":7,"username":"jay"}""").build())
+        val result = repo.me()
+        assertEquals(ApiResult.Success(User(7, "jay")), result)
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("/me", request.target)
+    }
+
+    // 不用 retrofit2.HttpException 就接不到 401，這題同時守住 import 沒選錯
+    @Test
+    fun me_401_returnsUnauthorized() = runTest {
+        server.enqueue(MockResponse.Builder().code(401).build())
+        assertEquals(ApiResult.Failure(ApiError.Unauthorized), repo.me())
+    }
+
+    @Test
+    fun me_503_returnsUnavailable() = runTest {
+        server.enqueue(MockResponse.Builder().code(503).body(errorBody("auth_unavailable")).build())
+        assertEquals(ApiResult.Failure(ApiError.Unavailable), repo.me())
+    }
+
+    @Test
+    fun me_429_returnsRateLimitedWithRetryAfter() = runTest {
+        server.enqueue(MockResponse.Builder().code(429).addHeader("Retry-After", "12").build())
+        assertEquals(ApiResult.Failure(ApiError.RateLimited(12)), repo.me())
+    }
+
+    @Test
+    fun me_429WithoutRetryAfter_defaultsToOneSecond() = runTest {
+        server.enqueue(MockResponse.Builder().code(429).build())
+        assertEquals(ApiResult.Failure(ApiError.RateLimited(1)), repo.me())
+    }
+
+    @Test
+    fun me_500_returnsOtherWithServerCode() = runTest {
+        server.enqueue(MockResponse.Builder().code(500).body(errorBody("internal_error")).build())
+        assertEquals(ApiResult.Failure(ApiError.Other("internal_error")), repo.me())
+    }
+
+    @Test
+    fun me_502HtmlBody_returnsOtherWithoutCode() = runTest {
+        server.enqueue(
+            MockResponse.Builder().code(502).addHeader("Content-Type", "text/html")
+                .body("<html><body>Bad Gateway</body></html>").build()
+        )
+        assertEquals(ApiResult.Failure(ApiError.Other(null)), repo.me())
+    }
+
+    @Test
+    fun me_serverDown_returnsNetworkError() = runTest {
+        server.close()
+        assertEquals(ApiResult.Failure(ApiError.NetworkError), repo.me())
+    }
+
+    @Test
+    fun me_200MalformedBody_returnsOtherWithoutCode() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).body("""{"id":"x"}""").build())
+        assertEquals(ApiResult.Failure(ApiError.Other(null)), repo.me())
     }
 }

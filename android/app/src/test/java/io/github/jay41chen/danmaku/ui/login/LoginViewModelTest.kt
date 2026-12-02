@@ -1,6 +1,7 @@
 package io.github.jay41chen.danmaku.ui.login
 
 import io.github.jay41chen.danmaku.MainDispatcherRule
+import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
@@ -23,6 +24,8 @@ private class FakeAuthRepository : AuthRepository {
         calls += username to password
         return pending.await()
     }
+
+    override suspend fun me(): ApiResult<User> = error("not used in this test")
 
     // 完成目前這次 call，並換一個新的 deferred 給下一次
     fun complete(result: LoginResult) {

@@ -46,6 +46,5 @@ class LoginViewModel @Inject constructor(private val loginUseCase: LoginUseCase)
                 _uiState.update { it.copy(isLoading = false) }
             }
         }
-
     }
 }
