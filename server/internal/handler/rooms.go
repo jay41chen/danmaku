@@ -11,7 +11,7 @@ import (
 	"github.com/jay41chen/danmaku/server/internal/model"
 )
 
-// limit 沒帶時的預設值；上限是 model.MaxRoomListLimit
+// limit 沒帶時的預設值；上限是 model.MaxRoomListLimit（超過會被降到上限）
 const defaultRoomListLimit = 20
 
 // 這個 handler 需要的 use case 方法（為什麼定義在這裡見 ADR 0009）
@@ -243,15 +243,19 @@ func (h *RoomHandler) listRooms(w http.ResponseWriter, r *http.Request, userID *
 }
 
 // 列表 endpoint 共用：解析 query 的 limit（房間列表、角色名單都用）
-// 沒帶才用預設值；帶了就一定要合法（?limit= 空字串也算帶了 → 400 invalid_limit）
+// 沒帶用預設值；不是整數或 < 1 → 400 invalid_limit（?limit= 空字串也算）；
+// 超過上限自動降到上限（AIP-158，上限是 server 細節，client 不用知道）
 // 回傳 false = 已經回了 400，呼叫端直接 return
 func parseListLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 	limit := defaultRoomListLimit
 	if r.URL.Query().Has("limit") {
 		n, err := strconv.Atoi(r.URL.Query().Get("limit"))
-		if err != nil || n < 1 || n > model.MaxRoomListLimit {
+		if err != nil || n < 1 {
 			httpx.WriteError(w, http.StatusBadRequest, "invalid_limit", "invalid limit")
 			return 0, false
+		}
+		if n > model.MaxRoomListLimit {
+			n = model.MaxRoomListLimit
 		}
 		limit = n
 	}

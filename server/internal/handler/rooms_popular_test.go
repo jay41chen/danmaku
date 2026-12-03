@@ -68,12 +68,19 @@ func TestHandleListRoomsSortViewers(t *testing.T) {
 		}
 	})
 
+	t.Run("limit over max is clamped", func(t *testing.T) {
+		uc := &fakePopularUseCase{}
+		rec := servePopular(uc, "sort=viewers&limit=1000")
+		if rec.Code != http.StatusOK || uc.limit != model.MaxRoomListLimit {
+			t.Errorf("status = %d limit = %d, want 200 and %d", rec.Code, uc.limit, model.MaxRoomListLimit)
+		}
+	})
+
 	invalid := []struct{ name, query, code string }{
 		{"unknown sort", "sort=foo", "invalid_sort"},
 		{"sort wrong case", "sort=Viewers", "invalid_sort"},
 		{"page_token with sort=viewers", "sort=viewers&page_token=abc", "page_token_not_supported"},
 		{"limit zero", "sort=viewers&limit=0", "invalid_limit"},
-		{"limit too big", "sort=viewers&limit=51", "invalid_limit"},
 		{"limit not a number", "sort=viewers&limit=x", "invalid_limit"},
 		// 驗證順序：sort → limit → page_token
 		{"bad sort wins over bad limit", "sort=foo&limit=0", "invalid_sort"},

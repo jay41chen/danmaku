@@ -294,7 +294,6 @@ func TestListRolesQueryValidation(t *testing.T) {
 
 	for _, tc := range []struct{ name, query, code string }{
 		{"limit zero", "?limit=0", "invalid_limit"},
-		{"limit too big", "?limit=51", "invalid_limit"},
 		{"limit empty", "?limit=", "invalid_limit"},
 		{"garbage token", "?page_token=zzz", "invalid_cursor"},
 		{"rooms token rejected", "?page_token=" + roomTok, "invalid_cursor"},
@@ -313,6 +312,10 @@ func TestListRolesQueryValidation(t *testing.T) {
 	rec := serveRole(t, h.HandleListRoles, http.MethodGet, 1, "/rooms/x/roles?limit=50&page_token="+roleTok, "")
 	if rec.Code != 200 || store.gotListLim != 50 || store.gotAfter == nil || store.gotAfter.UserID != 4 {
 		t.Errorf("valid query: %d limit %d after %+v", rec.Code, store.gotListLim, store.gotAfter)
+	}
+	rec = serveRole(t, h.HandleListRoles, http.MethodGet, 1, "/rooms/x/roles?limit=1000", "")
+	if rec.Code != 200 || store.gotListLim != model.MaxRoomListLimit {
+		t.Errorf("limit over max: %d limit %d, want 200 and %d", rec.Code, store.gotListLim, model.MaxRoomListLimit)
 	}
 	// 反過來：角色名單的 token 不能拿去列房間
 	if _, err := decodePageToken(roleTok); err == nil {

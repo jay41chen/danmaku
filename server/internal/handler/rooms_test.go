@@ -327,6 +327,8 @@ func TestHandleListRooms(t *testing.T) {
 					{"", defaultRoomListLimit},
 					{"limit=1", 1},
 					{"limit=" + strconv.Itoa(model.MaxRoomListLimit), model.MaxRoomListLimit},
+					{"limit=" + strconv.Itoa(model.MaxRoomListLimit+1), model.MaxRoomListLimit},
+					{"limit=1000", model.MaxRoomListLimit},
 				}
 				for _, tc := range cases {
 					db := &fakeDBStore{}
@@ -341,7 +343,7 @@ func TestHandleListRooms(t *testing.T) {
 			})
 
 			t.Run("invalid limit returns 400 without hitting store", func(t *testing.T) {
-				for _, v := range []string{"", "abc", "1.5", "0", "-1", strconv.Itoa(model.MaxRoomListLimit + 1)} {
+				for _, v := range []string{"", "abc", "1.5", "0", "-1"} {
 					db := &fakeDBStore{}
 					rec := serveListRooms(t, newTestRoomHandler(db), mine, userID, "limit="+v)
 					if rec.Code != http.StatusBadRequest {
