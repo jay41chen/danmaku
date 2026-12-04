@@ -13,6 +13,11 @@ android {
         minSdk = 26
     }
 
+    // 給 NetworkModule 用 BuildConfig.DEBUG 決定要不要開 HTTP log
+    buildFeatures {
+        buildConfig = true
+    }
+
     testOptions {
         // JVM unit test 裡 android.util.Log 等 Android API 只是空殼，不設這個會丟 "not mocked"
         unitTests.isReturnDefaultValues = true
@@ -29,6 +34,7 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.kotlinx.serialization)
     implementation(libs.okhttp)
+    implementation(libs.okhttp.logging.interceptor)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.hilt.android)

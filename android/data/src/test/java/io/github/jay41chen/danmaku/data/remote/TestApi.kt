@@ -25,3 +25,11 @@ internal fun createTokenApi(baseUrl: HttpUrl): TokenApi =
         .addConverterFactory(Json { ignoreUnknownKeys = true }.asConverterFactory("application/json".toMediaType()))
         .build()
         .create(TokenApi::class.java)
+
+// 建立指向假 server 的 RoomApi（和 NetworkModule 同一種 converter）
+internal fun createRoomApi(baseUrl: HttpUrl): RoomApi =
+    Retrofit.Builder()
+        .baseUrl(baseUrl)
+        .addConverterFactory(Json { ignoreUnknownKeys = true }.asConverterFactory("application/json".toMediaType()))
+        .build()
+        .create(RoomApi::class.java)

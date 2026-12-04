@@ -1,12 +1,14 @@
 package io.github.jay41chen.danmaku.ui.home
 
 import io.github.jay41chen.danmaku.FakeAuthRepository
+import io.github.jay41chen.danmaku.FakeRoomRepository
 import io.github.jay41chen.danmaku.MainDispatcherRule
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.usecase.GetCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.LogoutUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomsUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -24,7 +26,11 @@ class HomeViewModelTest {
     private val user = User(1, "Jay")
 
     // init 就會 loadUser，所以每個 test 在 runTest 內才建立
-    private fun newViewModel() = HomeViewModel(GetCurrentUserUseCase(repo), LogoutUseCase(repo))
+    private fun newViewModel() = HomeViewModel(
+        GetCurrentUserUseCase(repo),
+        LogoutUseCase(repo),
+        ObserveRoomsUseCase(FakeRoomRepository()),
+    )
 
     // /me 還沒回來 → Loading；成功 → Loaded(user)
     @Test

@@ -2,11 +2,16 @@ package io.github.jay41chen.danmaku.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.usecase.GetCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.LogoutUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomsUseCase
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,10 +22,13 @@ import javax.inject.Inject
 class HomeViewModel @Inject constructor(
     private val getCurrentUser: GetCurrentUserUseCase,
     private val logoutUseCase: LogoutUseCase,
+    private val observeRooms: ObserveRoomsUseCase,
 ) : ViewModel() {
     private var runningJob: Job? = null
     private val _uiState = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    val rooms: Flow<PagingData<Room>> = observeRooms.run().cachedIn(viewModelScope)
 
     init {
         loadUser()

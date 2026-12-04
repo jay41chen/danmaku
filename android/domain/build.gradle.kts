@@ -21,4 +21,7 @@ dependencies {
     // Flow 出現在 domain 的公開介面（AuthRepository.isLoggedIn），依賴 domain 的模組也要看得到 → api
     // coroutines 是 Kotlin 官方的非同步抽象、純 Kotlin 不含 Android，不違反 domain 不依賴框架的規則
     api(libs.kotlinx.coroutines.core)
+    // PagingData 出現在 domain 的公開介面（RoomRepository.rooms），依賴 domain 的模組也要看得到 → api
+    // paging-common 是純 Kotlin、不含 Android（Compose 用的 paging-compose 才在 app）
+    api(libs.androidx.paging.common)
 }

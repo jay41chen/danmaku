@@ -3,6 +3,7 @@ package io.github.jay41chen.danmaku.ui.home
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -17,9 +18,14 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.PagingData
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.collectAsLazyPagingItems
 import io.github.jay41chen.danmaku.R
+import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
+import kotlinx.coroutines.flow.flowOf
 
 @Composable
 fun HomeRoute(
@@ -27,8 +33,10 @@ fun HomeRoute(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val rooms = viewModel.rooms.collectAsLazyPagingItems()
     HomeScreen(
         state = state,
+        rooms = rooms,
         onRetry = { viewModel.retry() },
         onLogout = { viewModel.logout() },
         modifier = modifier,
@@ -38,6 +46,7 @@ fun HomeRoute(
 @Composable
 fun HomeScreen(
     state: HomeUiState,
+    rooms: LazyPagingItems<Room>,
     onRetry: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier,
@@ -46,12 +55,18 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (state) {
             HomeUiState.Loading -> CircularProgressIndicator()
-            is HomeUiState.Loaded -> Text(stringResource(R.string.home_greeting, state.user.username))
+            is HomeUiState.Loaded -> Text(
+                stringResource(
+                    R.string.home_greeting,
+                    state.user.username
+                )
+            )
+
             HomeUiState.Error -> {
                 Text(
                     text = stringResource(R.string.home_error),
@@ -61,25 +76,57 @@ fun HomeScreen(
             }
         }
         Button(onClick = onLogout) { Text(stringResource(R.string.home_logout)) }
+        RoomList(
+            rooms, Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        )
     }
 }
+
+@Composable
+private fun previewRooms(): LazyPagingItems<Room> =
+    flowOf(
+        PagingData.from(
+            listOf(
+                Room("a1", "聊天室"),
+                Room("b2", "遊戲台")
+            )
+        )
+    ).collectAsLazyPagingItems()
 
 @Preview(showBackground = true)
 @Composable
 private fun HomeScreenLoadingPreview() {
-    DanmakuTheme { HomeScreen(state = HomeUiState.Loading, onRetry = {}, onLogout = {}) }
+    DanmakuTheme {
+        HomeScreen(
+            state = HomeUiState.Loading,
+            rooms = previewRooms(),
+            onRetry = {},
+            onLogout = {})
+    }
 }
 
 @Preview(showBackground = true)
 @Composable
 private fun HomeScreenLoadedPreview() {
     DanmakuTheme {
-        HomeScreen(state = HomeUiState.Loaded(User(1, "Jay")), onRetry = {}, onLogout = {})
+        HomeScreen(
+            state = HomeUiState.Loaded(User(1, "Jay")),
+            rooms = previewRooms(),
+            onRetry = {},
+            onLogout = {})
     }
 }
 
 @Preview(showBackground = true)
 @Composable
 private fun HomeScreenErrorPreview() {
-    DanmakuTheme { HomeScreen(state = HomeUiState.Error, onRetry = {}, onLogout = {}) }
+    DanmakuTheme {
+        HomeScreen(
+            state = HomeUiState.Error,
+            rooms = previewRooms(),
+            onRetry = {},
+            onLogout = {})
+    }
 }
