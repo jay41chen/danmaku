@@ -15,8 +15,8 @@ import io.github.jay41chen.danmaku.domain.model.map
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import java.time.Clock
 import java.io.IOException
+import java.time.Clock
 import javax.inject.Inject
 
 internal class AuthRepositoryImpl @Inject constructor(
@@ -72,9 +72,11 @@ internal class AuthRepositoryImpl @Inject constructor(
         ApiError.Unavailable -> LoginResult.Unavailable
         ApiError.NetworkError -> LoginResult.NetworkError
         is ApiError.Other ->
-            if (code == "invalid_credentials") LoginResult.InvalidCredentials else LoginResult.Other(
-                code
-            )
+            if (code == "invalid_credentials") {
+                LoginResult.InvalidCredentials
+            } else {
+                LoginResult.Other(code)
+            }
     }
 
 
