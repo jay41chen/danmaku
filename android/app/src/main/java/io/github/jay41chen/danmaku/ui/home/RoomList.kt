@@ -1,6 +1,7 @@
 package io.github.jay41chen.danmaku.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.flowOf
 @Composable
 internal fun RoomList(
     rooms: LazyPagingItems<Room>,
+    onRoomClick: (publicId: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (rooms.loadState.refresh) {
@@ -54,7 +56,7 @@ internal fun RoomList(
                 ) {
                     items(count = rooms.itemCount, key = rooms.itemKey { it.publicId }) { index ->
                         val room = rooms[index]
-                        if (room != null) RoomItem(room = room) else RoomItemPlaceholder()
+                        if (room != null) RoomItem(room = room, onClick = { onRoomClick(room.publicId) }) else RoomItemPlaceholder()
                     }
                     item {
                         RoomListFooter(state = rooms.loadState.append, onRetry = { rooms.retry() })
@@ -100,8 +102,12 @@ private fun RoomListFooter(
 }
 
 @Composable
-private fun RoomItem(room: Room, modifier: Modifier = Modifier) {
-    ListItem(headlineContent = { Text(room.name) }, modifier = modifier)
+private fun RoomItem(room: Room, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    // 整列可點
+    ListItem(
+        headlineContent = { Text(room.name) },
+        modifier = modifier.clickable(onClick = onClick),
+    )
 }
 
 @Composable
@@ -146,6 +152,6 @@ private fun RoomListEmptyPreview() {
         ),
     )
     DanmakuTheme {
-        RoomList(rooms = flowOf(empty).collectAsLazyPagingItems(), modifier = Modifier.fillMaxSize())
+        RoomList(rooms = flowOf(empty).collectAsLazyPagingItems(), onRoomClick = {}, modifier = Modifier.fillMaxSize())
     }
 }

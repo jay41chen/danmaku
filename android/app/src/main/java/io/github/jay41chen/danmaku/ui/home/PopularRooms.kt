@@ -18,7 +18,11 @@ import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 
 @Composable
-internal fun PopularRooms(state: PopularRoomsUiState, modifier: Modifier = Modifier) {
+internal fun PopularRooms(
+    state: PopularRoomsUiState,
+    onRoomClick: (publicId: String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     when (state) {
         PopularRoomsUiState.Hidden -> Unit // 不呼叫任何 composable 就不會畫
         is PopularRoomsUiState.Loaded -> Column(modifier = modifier) {
@@ -32,7 +36,7 @@ internal fun PopularRooms(state: PopularRoomsUiState, modifier: Modifier = Modif
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.rooms, key = { it.room.publicId }) { popular ->
                         SuggestionChip(
-                            onClick = {}, // TODO: 等做detail再接
+                            onClick = { onRoomClick(popular.room.publicId) },
                             label = {
                                 Text(
                                     stringResource(
@@ -60,7 +64,8 @@ private fun PopularRoomsLoadedPreview() {
                     PopularRoom(Room("a1", "聊天室"), 12),
                     PopularRoom(Room("b2", "遊戲台"), 3),
                 )
-            )
+            ),
+            onRoomClick = {},
         )
     }
 }
@@ -69,6 +74,6 @@ private fun PopularRoomsLoadedPreview() {
 @Composable
 private fun PopularRoomsEmptyPreview() {
     DanmakuTheme {
-        PopularRooms(state = PopularRoomsUiState.Loaded(emptyList()))
+        PopularRooms(state = PopularRoomsUiState.Loaded(emptyList()), onRoomClick = {})
     }
 }

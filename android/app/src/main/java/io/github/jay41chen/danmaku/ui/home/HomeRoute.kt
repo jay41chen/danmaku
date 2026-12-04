@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.flowOf
 
 @Composable
 fun HomeRoute(
+    onRoomClick: (publicId: String) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
@@ -41,6 +42,7 @@ fun HomeRoute(
         popular = popular,
         onRetry = { viewModel.retry() },
         onLogout = { viewModel.logout() },
+        onRoomClick = onRoomClick,
         modifier = modifier,
     )
 }
@@ -52,6 +54,7 @@ fun HomeScreen(
     popular: PopularRoomsUiState,
     onRetry: () -> Unit,
     onLogout: () -> Unit,
+    onRoomClick: (publicId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -79,9 +82,9 @@ fun HomeScreen(
             }
         }
         Button(onClick = onLogout) { Text(stringResource(R.string.home_logout)) }
-        PopularRooms(state = popular, modifier = Modifier.fillMaxWidth())
+        PopularRooms(state = popular, onRoomClick = onRoomClick, modifier = Modifier.fillMaxWidth())
         RoomList(
-            rooms, Modifier
+            rooms, onRoomClick, Modifier
                 .weight(1f)
                 .fillMaxWidth()
         )
@@ -108,7 +111,8 @@ private fun HomeScreenLoadingPreview() {
             rooms = previewRooms(),
             popular = PopularRoomsUiState.Hidden,
             onRetry = {},
-            onLogout = {})
+            onLogout = {},
+            onRoomClick = {})
     }
 }
 
@@ -121,7 +125,8 @@ private fun HomeScreenLoadedPreview() {
             rooms = previewRooms(),
             popular = PopularRoomsUiState.Hidden,
             onRetry = {},
-            onLogout = {})
+            onLogout = {},
+            onRoomClick = {})
     }
 }
 
@@ -134,6 +139,7 @@ private fun HomeScreenErrorPreview() {
             rooms = previewRooms(),
             popular = PopularRoomsUiState.Hidden,
             onRetry = {},
-            onLogout = {})
+            onLogout = {},
+            onRoomClick = {})
     }
 }

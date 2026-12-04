@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSerializable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
@@ -12,6 +13,7 @@ import androidx.navigation3.runtime.serialization.NavBackStackSerializer
 import androidx.navigation3.ui.NavDisplay
 import io.github.jay41chen.danmaku.ui.home.HomeRoute
 import io.github.jay41chen.danmaku.ui.login.LoginRoute
+import io.github.jay41chen.danmaku.ui.room.RoomRoute
 import io.github.jay41chen.danmaku.ui.session.SessionState
 
 @Composable
@@ -19,32 +21,41 @@ fun DanmakuNavHost(
     session: SessionState,
     modifier: Modifier = Modifier,
 ) {
-    // 冷啟動時依 session 決定第一頁（[Home] 或 [Login]）；之後 session 變化不會重建 stack，交給下面的 reconcile
+    // state：冷啟動時依 session 決定第一頁（[Home] 或 [Login]）；之後的變化都經過 onEvent
     val backStack = rememberAppBackStack(session.destination())
-    // session 改變或畫面重建（旋轉、process death）時，用 reconcile 修正 stack 所在的區域；已經正確就回 null，不動 stack
-    LaunchedEffect(session) {
-        reconcile(backStack, session)?.let {
+
+    // 唯一寫入口：所有導航事件交給 reduce 算新的 stack，null 就不動（規則見 NavReducer.kt）
+    fun onEvent(event: NavEvent) {
+        reduce(backStack, event)?.let {
             backStack.clear()
             backStack.addAll(it)
         }
     }
 
+    // session 改變或畫面重建（旋轉、process death）時送 SessionChanged，檢查 stack 所在的區域
+    LaunchedEffect(session) { onEvent(NavEvent.SessionChanged(session)) }
+
+    // render：NavDisplay 依 backStack 畫畫面；每種 key 畫成什麼見 appEntries
     NavDisplay(
         backStack = backStack,
         modifier = modifier,
-        // 和 NavDisplay 預設相同；只剩一頁時 NavDisplay 不攔截返回（previousEntries 為空），onBack 不會被呼叫，交給 Activity 結束
-        onBack = {
-            backStack.removeLastOrNull()
-        },
+        // 系統返回；只剩一頁時 NavDisplay 不攔截（previousEntries 為空），交給 Activity 結束
+        onBack = { onEvent(NavEvent.Back) },
         entryDecorators = listOf(
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),
         ),
-        entryProvider = entryProvider {
-            entry<AppKey.Home> { HomeRoute() }
-            entry<AppKey.Login> { LoginRoute() }
-        },
+        entryProvider = entryProvider { appEntries(::onEvent) },
     )
+}
+
+// render：每種 key 畫成什麼畫面。刻意只拿得到 onEvent、拿不到 backStack，畫面只能送事件，不能繞過 reduce 直接改 stack
+private fun EntryProviderScope<AppKey>.appEntries(onEvent: (NavEvent) -> Unit) {
+    // 登出區
+    entry<AppKey.Login> { LoginRoute() }
+    // 登入區
+    entry<AppKey.Home> { HomeRoute(onRoomClick = { id -> onEvent(NavEvent.OpenRoom(id)) }) }
+    entry<AppKey.Room> { key -> RoomRoute(key.publicId, onBack = { onEvent(NavEvent.Back) }) }
 }
 
 @Composable

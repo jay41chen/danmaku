@@ -23,3 +23,16 @@ class RoomDto(
 
 // DTO → domain 的轉換放在 data 層，domain 不知道 DTO
 fun RoomDto.toRoom(): Room = Room(publicId = publicId, name = roomName)
+
+@Serializable
+class RoomDetailDto(
+    @SerialName("public_id")
+    val publicId: String,
+    @SerialName("room_name")
+    val roomName: String,
+    @SerialName("owner_username")
+    val ownerUsername: String,
+    // RFC3339Nano，結尾可能是 Z 或 +08:00 之類的 offset；解析放在 repository
+    @SerialName("created_at")
+    val createdAt: String
+)

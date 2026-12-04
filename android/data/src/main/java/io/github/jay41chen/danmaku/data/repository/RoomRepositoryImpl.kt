@@ -6,14 +6,19 @@ import androidx.paging.PagingData
 import io.github.jay41chen.danmaku.data.remote.RoomApi
 import io.github.jay41chen.danmaku.data.remote.RoomPagingSource
 import io.github.jay41chen.danmaku.data.remote.dto.toPopularRoom
+import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.map
 import io.github.jay41chen.danmaku.domain.model.PopularRoom
 import io.github.jay41chen.danmaku.domain.model.Room
+import io.github.jay41chen.danmaku.domain.model.RoomDetail
+import io.github.jay41chen.danmaku.domain.model.RoomResult
 import io.github.jay41chen.danmaku.domain.repository.RoomRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 
@@ -53,5 +58,31 @@ internal class RoomRepositoryImpl @Inject constructor(
             }
         }
         return flow
+    }
+
+    // 取單一房間：404 room_not_found 轉成 NotFound，其他失敗原樣帶上去；
+    // created_at 解析失敗當成 Failure（這裡在 CallAdapter 之後，不能丟例外否則會 crash）
+    override suspend fun room(publicId: String): RoomResult {
+        return when (val result = remoteSource.getRoom(publicId)) {
+            is ApiResult.Success -> {
+                val dto = result.value
+                try {
+                    // 用 OffsetDateTime 才能同時吃 Z 與 +08:00；Instant.parse 只吃 Z
+                    val createdAt = OffsetDateTime.parse(dto.createdAt).toInstant()
+                    RoomResult.Success(RoomDetail(Room(dto.publicId, dto.roomName), dto.ownerUsername, createdAt))
+                } catch (e: DateTimeParseException) {
+                    RoomResult.Failure(ApiError.Other(null))
+                }
+            }
+
+            is ApiResult.Failure -> {
+                val error = result.error
+                if (error is ApiError.Other && error.code == "room_not_found") {
+                    RoomResult.NotFound
+                } else {
+                    RoomResult.Failure(error)
+                }
+            }
+        }
     }
 }
