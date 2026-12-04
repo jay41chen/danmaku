@@ -82,7 +82,7 @@ object NetworkModule {
             .baseUrl(baseUrl)
             .client(okHttp)
             .addConverterFactory(jsonConverter)
-            // 讓 API 可以宣告成回傳 ApiResult（ADR 之後補）
+            // 讓 API 可以宣告成回傳 ApiResult（ADR 0026）
             .addCallAdapterFactory(ApiResultCallAdapterFactory())
             .build()
     }
@@ -111,7 +111,7 @@ object NetworkModule {
             .baseUrl(baseUrl)
             .client(okHttp)
             .addConverterFactory(jsonConverter)
-            // 讓 API 可以宣告成回傳 ApiResult（ADR 之後補）
+            // 讓 API 可以宣告成回傳 ApiResult（ADR 0026）
             .addCallAdapterFactory(ApiResultCallAdapterFactory())
             .build()
     }
