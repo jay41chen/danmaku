@@ -34,9 +34,11 @@ fun HomeRoute(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val rooms = viewModel.rooms.collectAsLazyPagingItems()
+    val popular by viewModel.popularRooms.collectAsStateWithLifecycle()
     HomeScreen(
         state = state,
         rooms = rooms,
+        popular = popular,
         onRetry = { viewModel.retry() },
         onLogout = { viewModel.logout() },
         modifier = modifier,
@@ -47,6 +49,7 @@ fun HomeRoute(
 fun HomeScreen(
     state: HomeUiState,
     rooms: LazyPagingItems<Room>,
+    popular: PopularRoomsUiState,
     onRetry: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier,
@@ -76,6 +79,7 @@ fun HomeScreen(
             }
         }
         Button(onClick = onLogout) { Text(stringResource(R.string.home_logout)) }
+        PopularRooms(state = popular, modifier = Modifier.fillMaxWidth())
         RoomList(
             rooms, Modifier
                 .weight(1f)
@@ -102,6 +106,7 @@ private fun HomeScreenLoadingPreview() {
         HomeScreen(
             state = HomeUiState.Loading,
             rooms = previewRooms(),
+            popular = PopularRoomsUiState.Hidden,
             onRetry = {},
             onLogout = {})
     }
@@ -114,6 +119,7 @@ private fun HomeScreenLoadedPreview() {
         HomeScreen(
             state = HomeUiState.Loaded(User(1, "Jay")),
             rooms = previewRooms(),
+            popular = PopularRoomsUiState.Hidden,
             onRetry = {},
             onLogout = {})
     }
@@ -126,6 +132,7 @@ private fun HomeScreenErrorPreview() {
         HomeScreen(
             state = HomeUiState.Error,
             rooms = previewRooms(),
+            popular = PopularRoomsUiState.Hidden,
             onRetry = {},
             onLogout = {})
     }
