@@ -2,55 +2,59 @@ package io.github.jay41chen.danmaku.ui.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSerializable
 import androidx.compose.ui.Modifier
-import androidx.navigation.NavDestination
-import androidx.navigation.NavDestination.Companion.hasRoute
-import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navOptions
-import io.github.jay41chen.danmaku.ui.home.Home
-import io.github.jay41chen.danmaku.ui.home.homeScreen
-import io.github.jay41chen.danmaku.ui.login.AuthGraph
-import io.github.jay41chen.danmaku.ui.login.authGraph
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.runtime.serialization.NavBackStackSerializer
+import androidx.navigation3.ui.NavDisplay
+import io.github.jay41chen.danmaku.ui.home.HomeRoute
+import io.github.jay41chen.danmaku.ui.login.LoginRoute
 import io.github.jay41chen.danmaku.ui.session.SessionState
-import kotlin.reflect.KClass
 
 @Composable
 fun DanmakuNavHost(
     session: SessionState,
     modifier: Modifier = Modifier,
-    navController: NavHostController = rememberNavController(),
 ) {
-    // 冷啟動時候的入口
-    val startDes = remember { session.destination() }
-    // 同時也要觀察session的狀態
+    // 冷啟動時依 session 決定第一頁（[Home] 或 [Login]）；之後 session 變化不會重建 stack，交給下面的 reconcile
+    val backStack = rememberAppBackStack(session.destination())
+    // session 改變或畫面重建（旋轉、process death）時，用 reconcile 修正 stack 所在的區域；已經正確就回 null，不動 stack
     LaunchedEffect(session) {
-        val target = session.destination()
-        if (navController.currentDestination.isRouteInHierarchy(target::class)) {
-            return@LaunchedEffect
+        reconcile(backStack, session)?.let {
+            backStack.clear()
+            backStack.addAll(it)
         }
-        // 把所有的graph都退掉，再把目標target加進來
-        navController.navigate(
-            target,
-            navOptions { popUpTo(navController.graph.id) { inclusive = true } },
-        )
     }
-    NavHost(
-        navController = navController, startDestination = startDes,
-        modifier = modifier
-    ) {
-        homeScreen()
-        authGraph()
-    }
+
+    NavDisplay(
+        backStack = backStack,
+        modifier = modifier,
+        // 和 NavDisplay 預設相同；只剩一頁時 NavDisplay 不攔截返回（previousEntries 為空），onBack 不會被呼叫，交給 Activity 結束
+        onBack = {
+            backStack.removeLastOrNull()
+        },
+        entryDecorators = listOf(
+            rememberSaveableStateHolderNavEntryDecorator(),
+            rememberViewModelStoreNavEntryDecorator(),
+        ),
+        entryProvider = entryProvider {
+            entry<AppKey.Home> { HomeRoute() }
+            entry<AppKey.Login> { LoginRoute() }
+        },
+    )
 }
 
-private fun NavDestination?.isRouteInHierarchy(route: KClass<*>): Boolean =
-    this?.hierarchy?.any { it.hasRoute(route) } ?: false
+@Composable
+private fun rememberAppBackStack(initial: AppKey): NavBackStack<AppKey> =
+    rememberSerializable(serializer = NavBackStackSerializer(AppKey.serializer())) {
+        NavBackStack(initial)
+    }
 
-private fun SessionState.destination(): Any = when (this) {
-    SessionState.LoggedIn -> Home
-    SessionState.LoggedOut, SessionState.Loading -> AuthGraph
+private fun SessionState.destination(): AppKey = when (this) {
+    SessionState.LoggedIn -> AppKey.Home
+    SessionState.Loading,
+    SessionState.LoggedOut -> AppKey.Login
 }
