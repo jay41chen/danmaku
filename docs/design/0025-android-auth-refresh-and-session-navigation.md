@@ -1,6 +1,7 @@
 # 0025 — Android auth: refresh tokens in two OkHttp interceptors with one single-flight lock, and let the stored session drive navigation through a nested login graph
 
-**Status**: Accepted (2026-12-02).
+**Status**: Accepted (2026-12-02). Session-driven navigation partially superseded by
+[0027](0027-android-navigation3-and-nav-reducer.md) (Navigation 3 and a navigation reducer); token refresh unchanged.
 
 ## Context
 
