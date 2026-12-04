@@ -6,6 +6,7 @@ import io.github.jay41chen.danmaku.data.remote.dto.PopularRoomListResponse
 import io.github.jay41chen.danmaku.data.remote.dto.RoomListResponse
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.domain.model.map
 import io.github.jay41chen.danmaku.domain.model.PopularRoom
 import io.github.jay41chen.danmaku.domain.model.Room
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -13,39 +14,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoomRepositoryImplTest {
 
-    // 每次呼叫依序取一個腳本：回 list 或丟例外；同時記錄收到的參數與呼叫次數
-    private class FakeRoomApi(private val script: List<() -> List<PopularRoomDto>>) : RoomApi {
+    // 每次呼叫依序取一個腳本：回 Success(list) 或 Failure；同時記錄收到的參數與呼叫次數
+    private class FakeRoomApi(private val script: List<() -> ApiResult<List<PopularRoomDto>>>) : RoomApi {
         var calls = 0
             private set
         var lastSort: String? = null
         var lastLimit: Int? = null
 
-        override suspend fun listRooms(limit: Int, pageToken: String?): RoomListResponse =
+        override suspend fun listRooms(limit: Int, pageToken: String?): ApiResult<RoomListResponse> =
             error("not used")
 
-        override suspend fun listPopularRooms(sort: String, limit: Int): PopularRoomListResponse {
+        override suspend fun listPopularRooms(sort: String, limit: Int): ApiResult<PopularRoomListResponse> {
             lastSort = sort
             lastLimit = limit
             val step = script[minOf(calls, script.lastIndex)]
             calls++
-            return PopularRoomListResponse(step())
+            return step().map { PopularRoomListResponse(it) }
         }
     }
 
     private val dto = PopularRoomDto(roomName = "Room One", publicId = "p1", viewerCount = 7)
-    private val ok: () -> List<PopularRoomDto> = { listOf(dto) }
-    private val fail: () -> List<PopularRoomDto> = { throw IOException("boom") }
+    private val ok: () -> ApiResult<List<PopularRoomDto>> = { ApiResult.Success(listOf(dto)) }
+    private val fail: () -> ApiResult<List<PopularRoomDto>> = { ApiResult.Failure(ApiError.NetworkError) }
 
     private fun repo(api: RoomApi) =
-        RoomRepositoryImpl(remoteSource = api, errorJson = Json { ignoreUnknownKeys = true })
+        RoomRepositoryImpl(remoteSource = api)
 
     // 訂閱就立刻打一次，帶 sort=viewers、limit=10，並把 DTO 轉成 domain
     @Test

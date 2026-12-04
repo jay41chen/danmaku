@@ -8,7 +8,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -65,7 +64,6 @@ class UnauthorizedRetryInterceptorTest {
             createTokenApi(server.url("/")),
             localSource,
             Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC),
-            Json { ignoreUnknownKeys = true },
         )
         // 這個 clock 在 token 的 expiresAt(0) 之前很久 → 一律「離過期很遠」，不會觸發主動 refresh，只測 401 路徑
         val farFromExpiryClock = Clock.fixed(Instant.ofEpochMilli(-3_600_000L), ZoneOffset.UTC)

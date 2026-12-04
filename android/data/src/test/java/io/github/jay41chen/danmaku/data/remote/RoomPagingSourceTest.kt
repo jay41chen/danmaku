@@ -12,7 +12,6 @@ import junit.framework.TestCase.assertEquals
 import junit.framework.TestCase.assertNull
 import junit.framework.TestCase.assertTrue
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
@@ -34,7 +33,6 @@ class RoomPagingSourceTest {
         server.start()
         source = RoomPagingSource(
             api = createRoomApi(server.url("/")),
-            errorJson = Json { ignoreUnknownKeys = true },
         )
     }
 

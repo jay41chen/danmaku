@@ -2,6 +2,7 @@ package io.github.jay41chen.danmaku.data.repository
 
 import io.github.jay41chen.danmaku.data.local.AuthToken
 import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.LOGIN_200_JSON
 import io.github.jay41chen.danmaku.data.remote.createAuthApi
 import io.github.jay41chen.danmaku.data.remote.createTokenApi
@@ -12,7 +13,6 @@ import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
@@ -23,6 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -45,12 +46,10 @@ class AuthRepositoryImplTest {
             createAuthApi(server.url("/")),
             localSource,
             fixedClock,
-            Json { ignoreUnknownKeys = true },
             TokenSessionManager(
                 createTokenApi(server.url("/")),
                 localSource,
                 fixedClock,
-                Json { ignoreUnknownKeys = true },
             ),
         )
     }
@@ -64,6 +63,27 @@ class AuthRepositoryImplTest {
     // 組出 server 的錯誤 response body，省得重打 JSON
     private fun errorBody(code: String): String =
         """{"error":{"code":"$code","message":"x"}}"""
+
+    // login 200 但存 token 時磁碟寫入失敗（IOException）：不 throw，回 LoginResult.NetworkError
+    @Test
+    fun login_200ButSaveThrowsIOException_returnsNetworkError() = runTest {
+        val failingSource = object : TokenLocalDataSource by InMemoryTokenLocalDataSource() {
+            override suspend fun save(token: AuthToken) {
+                throw IOException("disk full")
+            }
+        }
+        val failingRepo = AuthRepositoryImpl(
+            createAuthApi(server.url("/")),
+            failingSource,
+            fixedClock,
+            TokenSessionManager(createTokenApi(server.url("/")), failingSource, fixedClock),
+        )
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+
+        val result = failingRepo.login("jay", "pw")
+
+        assertEquals(LoginResult.NetworkError, result)
+    }
 
     // 驗證 200 時回傳 Success(user)，且 token 有存進 localSource
     @Test

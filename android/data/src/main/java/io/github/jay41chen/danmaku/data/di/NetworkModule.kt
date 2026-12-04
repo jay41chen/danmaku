@@ -8,6 +8,7 @@ import io.github.jay41chen.danmaku.data.BuildConfig
 import io.github.jay41chen.danmaku.data.remote.AuthApi
 import io.github.jay41chen.danmaku.data.remote.RoomApi
 import io.github.jay41chen.danmaku.data.remote.TokenApi
+import io.github.jay41chen.danmaku.data.remote.adapter.ApiResultCallAdapterFactory
 import io.github.jay41chen.danmaku.data.remote.interceptor.AccessTokenInterceptor
 import io.github.jay41chen.danmaku.data.remote.interceptor.UnauthorizedRetryInterceptor
 import kotlinx.serialization.json.Json
@@ -52,7 +53,9 @@ object NetworkModule {
             .addInterceptor(accessTokenInterceptor)
             .apply {
                 if (BuildConfig.DEBUG) {
-                    addInterceptor(HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC })
+                    addInterceptor(HttpLoggingInterceptor().apply {
+                        level = HttpLoggingInterceptor.Level.BASIC
+                    })
                 }
             }
             // 要有自己的 Dispatcher：newBuilder() 會共用 token client 的 Dispatcher（同一 host 只有 5 個名額），
@@ -79,6 +82,8 @@ object NetworkModule {
             .baseUrl(baseUrl)
             .client(okHttp)
             .addConverterFactory(jsonConverter)
+            // 讓 API 可以宣告成回傳 ApiResult（ADR 之後補）
+            .addCallAdapterFactory(ApiResultCallAdapterFactory())
             .build()
     }
 
@@ -106,6 +111,8 @@ object NetworkModule {
             .baseUrl(baseUrl)
             .client(okHttp)
             .addConverterFactory(jsonConverter)
+            // 讓 API 可以宣告成回傳 ApiResult（ADR 之後補）
+            .addCallAdapterFactory(ApiResultCallAdapterFactory())
             .build()
     }
 

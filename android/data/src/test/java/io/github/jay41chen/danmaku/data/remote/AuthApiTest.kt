@@ -1,6 +1,7 @@
 package io.github.jay41chen.danmaku.data.remote
 
 import io.github.jay41chen.danmaku.data.remote.dto.LoginRequest
+import io.github.jay41chen.danmaku.domain.model.ApiResult
 import junit.framework.TestCase.assertEquals
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -30,9 +31,8 @@ class AuthApiTest {
     // 驗證 login 收到 200 時，response 能正確解析成 LoginResponse，且 request 的 method / path / body 正確
     @Test
     fun login_200_parsesResponse() = runTest {
-
         server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
-    val res=api.login(LoginRequest(username = "aaa", password = "bbb"))
+        val res = (api.login(LoginRequest(username = "aaa", password = "bbb")) as ApiResult.Success).value
         assertEquals("access-abc", res.accessToken)
         assertEquals("refresh-xyz", res.refreshToken)
         assertEquals(900L, res.expiresIn)        // expiresIn 是 Long，所以預期值要寫 900L

@@ -6,15 +6,14 @@ import androidx.paging.PagingData
 import io.github.jay41chen.danmaku.data.remote.RoomApi
 import io.github.jay41chen.danmaku.data.remote.RoomPagingSource
 import io.github.jay41chen.danmaku.data.remote.dto.toPopularRoom
-import io.github.jay41chen.danmaku.data.remote.safeApiCall
 import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.domain.model.map
 import io.github.jay41chen.danmaku.domain.model.PopularRoom
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.repository.RoomRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 
@@ -27,7 +26,6 @@ private val POPULAR_REFRESH_INTERVAL = 30.seconds
 
 internal class RoomRepositoryImpl @Inject constructor(
     private val remoteSource: RoomApi,
-    private val errorJson: Json,
 ) : RoomRepository {
 
     override fun rooms(): Flow<PagingData<Room>> {
@@ -37,7 +35,6 @@ internal class RoomRepositoryImpl @Inject constructor(
         ) {
             RoomPagingSource(
                 api = remoteSource,
-                errorJson = errorJson,
             )
         }
         return pager.flow
@@ -47,12 +44,10 @@ internal class RoomRepositoryImpl @Inject constructor(
     override fun popularRooms(): Flow<ApiResult<List<PopularRoom>>> {
         val flow = flow {
             while (true) {
-                val popularRooms = safeApiCall(errorJson) {
-                    remoteSource.listPopularRooms(
-                        sort = POPULAR_SORT,
-                        limit = POPULAR_LIMIT,
-                    ).rooms.map { it.toPopularRoom() }
-                }
+                val popularRooms = remoteSource.listPopularRooms(
+                    sort = POPULAR_SORT,
+                    limit = POPULAR_LIMIT,
+                ).map { response -> response.rooms.map { it.toPopularRoom() } }
                 emit(popularRooms)
                 delay(POPULAR_REFRESH_INTERVAL)
             }

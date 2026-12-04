@@ -5,6 +5,7 @@ import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.interceptor.AccessTokenInterceptor
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import io.github.jay41chen.danmaku.data.remote.interceptor.UnauthorizedRetryInterceptor
+import io.github.jay41chen.danmaku.domain.model.ApiResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -85,7 +86,7 @@ class NetworkModuleDispatcherTest {
 
         val tokenClient = NetworkModule.provideTokenHttpClient().also { clients.add(it) }
         val tokenApi = NetworkModule.provideTokenApi(NetworkModule.provideTokenRetrofit(baseUrl, tokenClient, converter))
-        val sessionManager = TokenSessionManager(tokenApi, localSource, clock, json)
+        val sessionManager = TokenSessionManager(tokenApi, localSource, clock)
         val apiClient = NetworkModule.provideApiHttpClient(
             tokenClient,
             UnauthorizedRetryInterceptor(sessionManager),
@@ -95,7 +96,7 @@ class NetworkModuleDispatcherTest {
 
         val usernames = runBlocking {
             withTimeout(10_000) {
-                (1..8).map { async(Dispatchers.IO) { authApi.me().username } }.awaitAll()
+                (1..8).map { async(Dispatchers.IO) { (authApi.me() as ApiResult.Success).value.username } }.awaitAll()
             }
         }
 

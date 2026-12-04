@@ -8,7 +8,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -66,7 +65,6 @@ class AccessTokenInterceptorTest {
             createTokenApi(server.url("/")),
             localSource,
             clock,
-            Json { ignoreUnknownKeys = true },
         )
         client = OkHttpClient.Builder()
             .addInterceptor(AccessTokenInterceptor(localSource, sessionManager, clock))

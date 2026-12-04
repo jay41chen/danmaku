@@ -11,7 +11,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -45,7 +44,6 @@ class TokenSessionManagerTest {
             createTokenApi(server.url("/")),
             localSource,
             fixedClock,
-            Json { ignoreUnknownKeys = true },
         )
     }
 

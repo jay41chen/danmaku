@@ -5,12 +5,10 @@ import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.TokenApi
 import io.github.jay41chen.danmaku.data.remote.dto.RefreshRequest
 import io.github.jay41chen.danmaku.data.remote.dto.toAuthToken
-import io.github.jay41chen.danmaku.data.remote.safeApiCall
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
 import java.time.Clock
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -22,7 +20,6 @@ internal class TokenSessionManager @Inject constructor(
     private val tokenApi: TokenApi,
     private val localSource: TokenLocalDataSource,
     private val clock: Clock,
-    private val errorJson: Json,
 ) {
     private val mutex = Mutex()
 
@@ -34,7 +31,7 @@ internal class TokenSessionManager @Inject constructor(
             val auth = localSource.get() ?: return@withLock
             // 記得先清再打API，萬一遇到API error，至少本機資料已經清除
             localSource.clear()
-            safeApiCall(errorJson) { tokenApi.logout(RefreshRequest(auth.refreshToken)) }
+            tokenApi.logout(RefreshRequest(auth.refreshToken))
         }
     }
 
@@ -49,8 +46,7 @@ internal class TokenSessionManager @Inject constructor(
                 return localToken
             }
 
-            val result =
-                safeApiCall(errorJson = errorJson) { tokenApi.refresh(RefreshRequest(localToken.refreshToken)) }
+            val result = tokenApi.refresh(RefreshRequest(localToken.refreshToken))
             when (result) {
                 is ApiResult.Success -> {
                     val newToken = result.value.toAuthToken(clock)
