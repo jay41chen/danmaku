@@ -36,3 +36,10 @@ class RoomDetailDto(
     @SerialName("created_at")
     val createdAt: String
 )
+
+// POST /rooms 的 request body
+@Serializable
+class CreateRoomRequest(
+    @SerialName("room_name")
+    val roomName: String
+)

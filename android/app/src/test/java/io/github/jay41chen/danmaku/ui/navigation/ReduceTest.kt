@@ -12,7 +12,12 @@ class ReduceTest {
     // 還不知道登入狀態：登入區的 stack 不動
     @Test
     fun `Loading keeps a logged-in stack`() {
-        assertNull(reduce(listOf(AppKey.Home, roomA), NavEvent.SessionChanged(SessionState.Loading)))
+        assertNull(
+            reduce(
+                listOf(AppKey.Home, roomA),
+                NavEvent.SessionChanged(SessionState.Loading)
+            )
+        )
     }
 
     // 還不知道登入狀態：登入頁不動
@@ -30,7 +35,10 @@ class ReduceTest {
     // 登出：Home 換成登入頁
     @Test
     fun `LoggedOut replaces Home with Login`() {
-        assertEquals(listOf(AppKey.Login), reduce(listOf(AppKey.Home), NavEvent.SessionChanged(SessionState.LoggedOut)))
+        assertEquals(
+            listOf(AppKey.Login),
+            reduce(listOf(AppKey.Home), NavEvent.SessionChanged(SessionState.LoggedOut))
+        )
     }
 
     // 登出：房間頁被丟掉
@@ -45,7 +53,10 @@ class ReduceTest {
     // 登入成功：登入頁換成 Home
     @Test
     fun `LoggedIn replaces Login with Home`() {
-        assertEquals(listOf(AppKey.Home), reduce(listOf(AppKey.Login), NavEvent.SessionChanged(SessionState.LoggedIn)))
+        assertEquals(
+            listOf(AppKey.Home),
+            reduce(listOf(AppKey.Login), NavEvent.SessionChanged(SessionState.LoggedIn))
+        )
     }
 
     // 已登入且在 Home：不動
@@ -57,7 +68,12 @@ class ReduceTest {
     // 已登入且在房間：保留使用者的位置
     @Test
     fun `LoggedIn keeps the user's position in Room`() {
-        assertNull(reduce(listOf(AppKey.Home, roomA), NavEvent.SessionChanged(SessionState.LoggedIn)))
+        assertNull(
+            reduce(
+                listOf(AppKey.Home, roomA),
+                NavEvent.SessionChanged(SessionState.LoggedIn)
+            )
+        )
     }
 
     // 冪等：套用一次之後再跑一次必須回傳 null
@@ -116,5 +132,102 @@ class ReduceTest {
     @Test
     fun `Back keeps the last page Login`() {
         assertNull(reduce(listOf(AppKey.Login), NavEvent.Back))
+    }
+
+    // OpenCreateRoom / RoomCreated 的規格（使用者實作 openCreateRoom、roomCreated，測試照這張表）：
+    //   事件                    目前的 stack            → 結果
+    //   OpenCreateRoom          [Home]                  [Home, CreateRoom]
+    //   OpenCreateRoom          [Home, CreateRoom]      null
+    //   OpenCreateRoom          [Home, Room("a")]       null
+    //   OpenCreateRoom          [Login]                 null
+    //   RoomCreated("x")        [Home, CreateRoom]      [Home, Room("x")]
+    //   RoomCreated("x")        [Home]                  null
+    //   RoomCreated("x")        [Home, Room("x")]       null（重建後重送）
+    //   RoomCreated("x")        [Login]                 null
+
+    // 正常開建立房間頁
+    @Test
+    fun `OpenCreateRoom from Home pushes CreateRoom`() {
+        assertEquals(
+            listOf(AppKey.Home, AppKey.CreateRoom),
+            reduce(listOf(AppKey.Home), NavEvent.OpenCreateRoom),
+        )
+    }
+
+    // 頂端不是 Home（連點「建立房間」）
+    @Test
+    fun `OpenCreateRoom is ignored when CreateRoom is already on top`() {
+        assertNull(reduce(listOf(AppKey.Home, AppKey.CreateRoom), NavEvent.OpenCreateRoom))
+    }
+
+    // 頂端不是 Home（房間頁）
+    @Test
+    fun `OpenCreateRoom is ignored when Room is on top`() {
+        assertNull(reduce(listOf(AppKey.Home, roomA), NavEvent.OpenCreateRoom))
+    }
+
+    // 頂端不是 Home（登出區）
+    @Test
+    fun `OpenCreateRoom is ignored in the logged-out area`() {
+        assertNull(reduce(listOf(AppKey.Login), NavEvent.OpenCreateRoom))
+    }
+
+    // 建立成功：建立頁換成新房間頁，返回會回 Home
+    @Test
+    fun `RoomCreated swaps the CreateRoom page for the Room page`() {
+        assertEquals(
+            listOf(AppKey.Home, AppKey.Room("x")),
+            reduce(listOf(AppKey.Home, AppKey.CreateRoom), NavEvent.RoomCreated("x")),
+        )
+    }
+
+    // 頂端不是 CreateRoom（Home）
+    @Test
+    fun `RoomCreated is ignored when Home is on top`() {
+        assertNull(reduce(listOf(AppKey.Home), NavEvent.RoomCreated("x")))
+    }
+
+    // 頂端不是 CreateRoom（已經換過，重建後重送）
+    @Test
+    fun `RoomCreated is ignored when the Room is already on top`() {
+        assertNull(reduce(listOf(AppKey.Home, AppKey.Room("x")), NavEvent.RoomCreated("x")))
+    }
+
+    // 頂端不是 CreateRoom（登出區）
+    @Test
+    fun `RoomCreated is ignored in the logged-out area`() {
+        assertNull(reduce(listOf(AppKey.Login), NavEvent.RoomCreated("x")))
+    }
+
+    // 建立頁按返回回到 Home
+    @Test
+    fun `Back pops CreateRoom`() {
+        assertEquals(
+            listOf(AppKey.Home),
+            reduce(listOf(AppKey.Home, AppKey.CreateRoom), NavEvent.Back)
+        )
+    }
+
+    // 已登入：保留使用者在建立頁的位置
+    @Test
+    fun `LoggedIn keeps the user's position in CreateRoom`() {
+        assertNull(
+            reduce(
+                listOf(AppKey.Home, AppKey.CreateRoom),
+                NavEvent.SessionChanged(SessionState.LoggedIn)
+            )
+        )
+    }
+
+    // 登出：建立頁被丟掉
+    @Test
+    fun `LoggedOut drops CreateRoom and replaces with Login`() {
+        assertEquals(
+            listOf(AppKey.Login),
+            reduce(
+                listOf(AppKey.Home, AppKey.CreateRoom),
+                NavEvent.SessionChanged(SessionState.LoggedOut)
+            ),
+        )
     }
 }

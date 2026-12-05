@@ -11,6 +11,7 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.runtime.serialization.NavBackStackSerializer
 import androidx.navigation3.ui.NavDisplay
+import io.github.jay41chen.danmaku.ui.createroom.CreateRoomRoute
 import io.github.jay41chen.danmaku.ui.home.HomeRoute
 import io.github.jay41chen.danmaku.ui.login.LoginRoute
 import io.github.jay41chen.danmaku.ui.room.RoomRoute
@@ -54,8 +55,19 @@ private fun EntryProviderScope<AppKey>.appEntries(onEvent: (NavEvent) -> Unit) {
     // 登出區
     entry<AppKey.Login> { LoginRoute() }
     // 登入區
-    entry<AppKey.Home> { HomeRoute(onRoomClick = { id -> onEvent(NavEvent.OpenRoom(id)) }) }
+    entry<AppKey.Home> {
+        HomeRoute(
+            onRoomClick = { id -> onEvent(NavEvent.OpenRoom(id)) },
+            onCreateRoomClick = { onEvent(NavEvent.OpenCreateRoom) },
+        )
+    }
     entry<AppKey.Room> { key -> RoomRoute(key.publicId, onBack = { onEvent(NavEvent.Back) }) }
+    entry<AppKey.CreateRoom> {
+        CreateRoomRoute(
+            onBack = { onEvent(NavEvent.Back) },
+            onCreated = { id -> onEvent(NavEvent.RoomCreated(id)) },
+        )
+    }
 }
 
 @Composable

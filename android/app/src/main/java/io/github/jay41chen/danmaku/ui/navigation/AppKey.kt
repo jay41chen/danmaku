@@ -13,4 +13,8 @@ sealed interface AppKey : NavKey {
 
     @Serializable
     data class Room(val publicId: String) : AppKey
+
+    // 登入區：建立房間頁
+    @Serializable
+    data object CreateRoom : AppKey
 }

@@ -12,6 +12,7 @@
     <string name="home_error">無法載入使用者資料</string>
     <string name="home_retry">重試</string>
     <string name="home_logout">登出</string>
+    <string name="home_create_room">建立房間</string>
     <string name="rooms_empty">目前沒有房間</string>
     <string name="rooms_error">房間列表載入失敗</string>
     <string name="popular_title">熱門</string>
@@ -22,4 +23,14 @@
     <string name="room_created_at">建立於 %1$s</string>
     <string name="room_not_found">房間不存在</string>
     <string name="room_error">無法載入房間</string>
+    <string name="create_room_title">建立房間</string>
+    <string name="create_room_name_label">房間名稱</string>
+    <string name="create_room_button">建立</string>
+    <string name="create_room_error_length">房間名稱長度不符規定（1–30 字）</string>
+    <string name="create_room_error_invalid">房間名稱不符規定</string>
+    <string name="create_room_error_surrounding_space">房間名稱開頭或結尾不可有空白</string>
+    <string name="create_room_error_consecutive_spaces">房間名稱不可有連續空白</string>
+    <string name="create_room_error_too_many_marks">房間名稱的組合符號過多</string>
+    <string name="create_room_error_limit_reached">已達房間數量上限（每人 3 間）</string>
+    <string name="create_room_error_failure">建立失敗，請稍後再試</string>
 </resources>
