@@ -269,8 +269,15 @@
 
 - [x] 1a–1f 登入與 session（2026-12-02 完成，[ADR 0025](docs/design/0025-android-auth-refresh-and-session-navigation.md)）：專案骨架 + Hilt → Retrofit / `ApiResult` 錯誤模型 → login + DataStore 存 token → type-safe navigation → 兩層 interceptor 做 proactive / 401 refresh（`TokenSessionManager` 單一 Mutex）→ `/logout` → 存的 token 決定 Login / Home（單一 NavHost + `AuthGraph` nested graph）；`@ApiClient` 自己的 `Dispatcher` 修掉 refresh 卡死；模擬器 E2E 7 項
 - [x] C 清理（2026-12-02）：IME 送出、重複送出防護、DataStore 測試
-- [ ] A 房間列表：`GET /rooms` cursor 分頁 + `LazyColumn`、建立房間（`POST /rooms`）、點進房間（帶參數的 route）。第二個 feature 時評估拆 feature module（Q775）
-- [ ] B 房間內即時彈幕：WebSocket（auth、join、收 / 送）、重連與 `resync` 補撈（對照 [ADR 0011](docs/design/0011-message-delivery-recovery.md)）
+- [x] A 房間列表（2026-12-06 完成）：`GET /rooms` cursor 分頁 + `LazyColumn`、熱門區塊 30 秒輪詢、點進房間（帶參數的 route）、建立房間（`POST /rooms`，成功後 Home 列表自動重載）；Navigation 3 + 導航 reducer（[ADR 0027](docs/design/0027-android-navigation3-and-nav-reducer.md)）。第二個 feature 時評估拆 feature module（Q775）
+- MVP 範圍（2026-12-06 定，無期限，依序做）：
+  - [ ] B0 Think：登出時使用者相關 state（WS 連線等）怎麼保證被清掉（`UserComponent` vs session 驅動 Flow）
+  - [ ] B1 房間頁：歷史訊息（`GET /rooms/{id}/messages`）＋發彈幕（`POST`），先不接 WS
+  - [ ] B2 WebSocket 即時接收：`join`、連線內 auth frame、收 `message`、和自己 POST 的回應依 id 去重、`user_hidden` 移除被 ban 者的彈幕
+  - [ ] B3 重連與 `resync` 補撈（對照 [ADR 0011](docs/design/0011-message-delivery-recovery.md)）、進背景斷線 / 回前景重連
+  - [ ] D demo：release build 指向部署的 server、冷啟動先打 `/ping`（同 web `WakeGate`）、README 補 APK 或 GIF
+  - [ ] B4 飛的彈幕（可砍）：Compose 軌道動畫，規則照 web 彈幕層
+- 不進 MVP：註冊頁（用 web 註冊）、房管介面（角色 / ban）、錯誤回報服務（新套件）；MVP 後用 Builder 一次清 known issues
 - Known issues（2026-12-02）：`/logout` 可能因 Home 被 pop 而取消（接受，best-effort）；refresh 成功但存檔失敗會遺失 token（接受）；沒有 Compose UI 測試（要新依賴）；compileSdk 37 未升（要下載 SDK）
 
 ## Backlog
