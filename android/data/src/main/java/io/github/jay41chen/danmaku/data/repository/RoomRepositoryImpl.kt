@@ -1,12 +1,10 @@
 package io.github.jay41chen.danmaku.data.repository
 
-import androidx.annotation.VisibleForTesting
-import androidx.paging.InvalidatingPagingSourceFactory
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import io.github.jay41chen.danmaku.data.remote.RoomApi
-import io.github.jay41chen.danmaku.data.remote.RoomPagingSource
+import io.github.jay41chen.danmaku.data.remote.RoomListPagingDataSource
 import io.github.jay41chen.danmaku.data.remote.dto.CreateRoomRequest
 import io.github.jay41chen.danmaku.data.remote.dto.toPopularRoom
 import io.github.jay41chen.danmaku.domain.model.ApiError
@@ -35,20 +33,15 @@ private val POPULAR_REFRESH_INTERVAL = 30.seconds
 
 internal class RoomRepositoryImpl @Inject constructor(
     private val remoteSource: RoomApi,
+    private val pagingDataSource: RoomListPagingDataSource,
 ) : RoomRepository {
 
-    // 建立房間成功後呼叫 invalidate()，Home 的 Pager 會重新載入
-    @VisibleForTesting
-    internal val roomsPagingSourceFactory = InvalidatingPagingSourceFactory {
-        RoomPagingSource(api = remoteSource)
-    }
-
-    // 房間列表的分頁 Flow，Home 的 ViewModel 訂閱；來源由 roomsPagingSourceFactory 提供，才能從外部讓它失效重載
+    // 房間列表的分頁 Flow，Home 的 ViewModel 訂閱；PagingSource 由 pagingDataSource 提供，建房成功後由 createRoom 呼叫 pagingDataSource.invalidate() 讓 Pager 重新載入
     override fun rooms(): Flow<PagingData<Room>> {
         val pagingConfig = PagingConfig(pageSize = PAGE_SIZE)
         val pager = Pager(
             config = pagingConfig,
-            pagingSourceFactory = roomsPagingSourceFactory,
+            pagingSourceFactory = pagingDataSource.pagingSourceFactory(),
         )
         return pager.flow
     }
@@ -108,7 +101,7 @@ internal class RoomRepositoryImpl @Inject constructor(
 
             is ApiResult.Success -> {
                 // 建立成功：讓 Home 列表的 PagingSource 失效，Pager 會重新載入第一頁
-                roomsPagingSourceFactory.invalidate()
+                pagingDataSource.invalidate()
                 CreateRoomResult.Success(
                     Room(
                         name = result.value.roomName,

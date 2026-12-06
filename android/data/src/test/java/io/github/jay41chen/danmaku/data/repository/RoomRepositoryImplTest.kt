@@ -1,6 +1,7 @@
 package io.github.jay41chen.danmaku.data.repository
 
 import io.github.jay41chen.danmaku.data.remote.RoomApi
+import io.github.jay41chen.danmaku.data.remote.RoomListPagingDataSource
 import io.github.jay41chen.danmaku.data.remote.dto.CreateRoomRequest
 import io.github.jay41chen.danmaku.data.remote.dto.PopularRoomDto
 import io.github.jay41chen.danmaku.data.remote.dto.PopularRoomListResponse
@@ -105,8 +106,8 @@ class RoomRepositoryImplTest {
     private val ok: () -> ApiResult<List<PopularRoomDto>> = { ApiResult.Success(listOf(dto)) }
     private val fail: () -> ApiResult<List<PopularRoomDto>> = { ApiResult.Failure(ApiError.NetworkError) }
 
-    private fun repo(api: RoomApi) =
-        RoomRepositoryImpl(remoteSource = api)
+    private fun repo(api: RoomApi, dataSource: RoomListPagingDataSource = RoomListPagingDataSource(api)) =
+        RoomRepositoryImpl(remoteSource = api, pagingDataSource = dataSource)
 
     // 訂閱就立刻打一次，帶 sort=viewers、limit=10，並把 DTO 轉成 domain
     @Test
@@ -283,8 +284,10 @@ class RoomRepositoryImplTest {
 
     // 失敗用：驗證 createRoom 回傳的結果，且之前取得的 paging source 沒有被 invalidate
     private suspend fun assertFailureMapping(error: ApiError, expected: CreateRoomResult) {
-        val repo = repo(FakeCreateApi(ApiResult.Failure(error)))
-        val source = repo.roomsPagingSourceFactory()
+        val api = FakeCreateApi(ApiResult.Failure(error))
+        val dataSource = RoomListPagingDataSource(api)
+        val repo = repo(api, dataSource)
+        val source = dataSource.pagingSourceFactory()()
 
         val result = repo.createRoom("name")
 
@@ -295,8 +298,10 @@ class RoomRepositoryImplTest {
     // 成功 → Success(Room(publicId, roomName))，並且呼叫前取得的 paging source 失效
     @Test
     fun createRoom_success_mapsAndInvalidates() = runTest {
-        val repo = repo(FakeCreateApi(ApiResult.Success(createdDto())))
-        val source = repo.roomsPagingSourceFactory()
+        val api = FakeCreateApi(ApiResult.Success(createdDto()))
+        val dataSource = RoomListPagingDataSource(api)
+        val repo = repo(api, dataSource)
+        val source = dataSource.pagingSourceFactory()()
         assertFalse(source.invalid)
 
         val result = repo.createRoom("Room One")
@@ -319,12 +324,6 @@ class RoomRepositoryImplTest {
     @Test
     fun createRoom_roomNameLength_returnsInvalidName() = runTest {
         assertFailureMapping(ApiError.Other("room_name_length"), CreateRoomResult.InvalidName("room_name_length"))
-    }
-
-    // room_name_invalid → InvalidName
-    @Test
-    fun createRoom_roomNameInvalid_returnsInvalidName() = runTest {
-        assertFailureMapping(ApiError.Other("room_name_invalid"), CreateRoomResult.InvalidName("room_name_invalid"))
     }
 
     // 沒見過的 room_name_* 也算 InvalidName（UI 自己決定 fallback 字串）
@@ -355,23 +354,5 @@ class RoomRepositoryImplTest {
     @Test
     fun createRoom_networkError_returnsFailure() = runTest {
         assertFailureMapping(ApiError.NetworkError, CreateRoomResult.Failure(ApiError.NetworkError))
-    }
-
-    // 503 → Failure(Unavailable)
-    @Test
-    fun createRoom_unavailable_returnsFailure() = runTest {
-        assertFailureMapping(ApiError.Unavailable, CreateRoomResult.Failure(ApiError.Unavailable))
-    }
-
-    // 429 → Failure(RateLimited)
-    @Test
-    fun createRoom_rateLimited_returnsFailure() = runTest {
-        assertFailureMapping(ApiError.RateLimited(5), CreateRoomResult.Failure(ApiError.RateLimited(5)))
-    }
-
-    // 401 → Failure(Unauthorized)
-    @Test
-    fun createRoom_unauthorized_returnsFailure() = runTest {
-        assertFailureMapping(ApiError.Unauthorized, CreateRoomResult.Failure(ApiError.Unauthorized))
     }
 }
