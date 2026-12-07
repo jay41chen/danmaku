@@ -271,13 +271,15 @@
 - [x] C 清理（2026-12-02）：IME 送出、重複送出防護、DataStore 測試
 - [x] A 房間列表（2026-12-06 完成）：`GET /rooms` cursor 分頁 + `LazyColumn`、熱門區塊 30 秒輪詢、點進房間（帶參數的 route）、建立房間（`POST /rooms`，成功後 Home 列表自動重載）；Navigation 3 + 導航 reducer（[ADR 0027](docs/design/0027-android-navigation3-and-nav-reducer.md)）。第二個 feature 時評估拆 feature module（Q775）
 - MVP 範圍（2026-12-06 定，無期限，依序做）：
-  - [ ] B0 Think：登出時使用者相關 state（WS 連線等）怎麼保證被清掉（`UserComponent` vs session 驅動 Flow）
-  - [ ] B1 房間頁：歷史訊息（`GET /rooms/{id}/messages`）＋發彈幕（`POST`），先不接 WS
-  - [ ] B2 WebSocket 即時接收：`join`、連線內 auth frame、收 `message`、和自己 POST 的回應依 id 去重、`user_hidden` 移除被 ban 者的彈幕
+  - [x] B0-1 WS 連線的 owner（2026-12-06，[ADR 0028](docs/design/0028-android-realtime-manager.md)）：`@Singleton` realtime manager，`shareIn` + `WhileSubscribed`（有人訂閱才連），身分跟著目前 token；它的帳號相關 state 怎麼重設在 U 決定
+  - [ ] G 訪客模式：一律從 Home 開始，Login 只在需要時推上來、登入後回原處；建房、發彈幕要登入（推翻 ADR 0025 的導航規則）
+  - [ ] U 多帳號切換：先 Think B0-2（`UserComponent` vs session 驅動 Flow）；token 每個帳號一份、interceptor / `/logout` 以目前帳號為準、擋住「A 的 refresh 蓋掉 B」
+  - [ ] B1 房間頁：歷史訊息（`GET /rooms/{id}/messages`）＋發彈幕（`POST`），先不接 WS；訪客按發送導去登入
+  - [ ] B2 WebSocket 即時接收：`join`、連線內 auth frame（含切換帳號換身分；server 是否接受同一連線換 user 待查）、收 `message`、和自己 POST 的回應依 id 去重、`user_hidden` 移除被 ban 者的彈幕
   - [ ] B3 重連與 `resync` 補撈（對照 [ADR 0011](docs/design/0011-message-delivery-recovery.md)）、進背景斷線 / 回前景重連
   - [ ] D demo：release build 指向部署的 server、冷啟動先打 `/ping`（同 web `WakeGate`）、README 補 APK 或 GIF
   - [ ] B4 飛的彈幕（可砍）：Compose 軌道動畫，規則照 web 彈幕層
-- 不進 MVP：註冊頁（用 web 註冊）、房管介面（角色 / ban）、錯誤回報服務（新套件）；MVP 後用 Builder 一次清 known issues
+- 不進 MVP：註冊頁（用 web 註冊；學習價值低，做法同 Login）、房管介面（角色 / ban）、錯誤回報服務（新套件）；MVP 後用 Builder 一次清 known issues
 - Known issues（2026-12-02）：`/logout` 可能因 Home 被 pop 而取消（接受，best-effort）；refresh 成功但存檔失敗會遺失 token（接受）；沒有 Compose UI 測試（要新依賴）；compileSdk 37 未升（要下載 SDK）
 
 ## Backlog
