@@ -6,17 +6,17 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.domain.model.CurrentUser
 import io.github.jay41chen.danmaku.domain.model.Room
-import io.github.jay41chen.danmaku.domain.usecase.GetCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.LogoutUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObservePopularRoomsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomsUseCase
-import kotlinx.coroutines.Job
+import io.github.jay41chen.danmaku.domain.usecase.RetryCurrentUserUseCase
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -24,15 +24,12 @@ import javax.inject.Inject
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    private val getCurrentUser: GetCurrentUserUseCase,
+    private val observeCurrentUser: ObserveCurrentUserUseCase,
+    private val retryCurrentUser: RetryCurrentUserUseCase,
     private val logoutUseCase: LogoutUseCase,
     private val observeRooms: ObserveRoomsUseCase,
     private val observePopularRooms: ObservePopularRoomsUseCase,
 ) : ViewModel() {
-    private var runningJob: Job? = null
-    private val _uiState = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
-    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
-
     val rooms: Flow<PagingData<Room>> = observeRooms.run().cachedIn(viewModelScope)
 
     val popularRooms: StateFlow<PopularRoomsUiState> = observePopularRooms.run()
@@ -51,32 +48,26 @@ class HomeViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), PopularRoomsUiState.Hidden)
 
-    init {
-        loadUser()
-    }
+    // Home 畫面的使用者區塊狀態；HomeRoute 訂閱
+    val uiState: StateFlow<HomeUiState> = observeCurrentUser.run().map { user ->
+        when (user) {
+            is CurrentUser.Failed -> HomeUiState.Error
+            CurrentUser.Guest -> HomeUiState.Guest
+            is CurrentUser.Loaded -> HomeUiState.Loaded(user = user.user)
+            CurrentUser.Loading -> HomeUiState.Loading
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Lazily,
+        initialValue = HomeUiState.Loading,
+    )
 
+    // 轉發 retry 訊號；只有目前使用者是 Failed 時，repository 才會重新抓 /me
     fun retry() {
-        loadUser()
+        retryCurrentUser.run()
     }
 
     fun logout() {
-        viewModelScope.launch {
-            logoutUseCase.run()
-        }
-    }
-
-    private fun loadUser() {
-        if (runningJob?.isActive == true) {
-            return
-        }
-        _uiState.value = HomeUiState.Loading
-        runningJob =
-            viewModelScope.launch {
-                when (val result = getCurrentUser.run()) {
-                    is ApiResult.Failure -> _uiState.value = HomeUiState.Error
-                    is ApiResult.Success -> _uiState.value =
-                        HomeUiState.Loaded(user = result.value)
-                }
-            }
+        viewModelScope.launch { logoutUseCase.run() }
     }
 }

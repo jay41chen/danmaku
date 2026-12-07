@@ -2,16 +2,19 @@ package io.github.jay41chen.danmaku.ui.home
 
 import io.github.jay41chen.danmaku.FakeAuthRepository
 import io.github.jay41chen.danmaku.FakeRoomRepository
+import io.github.jay41chen.danmaku.FakeUserRepository
 import io.github.jay41chen.danmaku.MainDispatcherRule
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.domain.model.CurrentUser
 import io.github.jay41chen.danmaku.domain.model.PopularRoom
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.model.User
-import io.github.jay41chen.danmaku.domain.usecase.GetCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.LogoutUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObservePopularRoomsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomsUseCase
+import io.github.jay41chen.danmaku.domain.usecase.RetryCurrentUserUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,101 +37,96 @@ class HomeViewModelTest {
     val mainDispatcherRule = MainDispatcherRule()
 
     private val repo = FakeAuthRepository()
+    private val userRepo = FakeUserRepository()
     private val user = User(1, "Jay")
 
-    // init 就會 loadUser，所以每個 test 在 runTest 內才建立
     private fun newViewModel(
         popular: Flow<ApiResult<List<PopularRoom>>> = emptyFlow(),
     ) = HomeViewModel(
-        GetCurrentUserUseCase(repo),
+        ObserveCurrentUserUseCase(userRepo),
+        RetryCurrentUserUseCase(userRepo),
         LogoutUseCase(repo),
         ObserveRoomsUseCase(FakeRoomRepository()),
         ObservePopularRoomsUseCase(FakeRoomRepository(popular)),
     )
 
-    // /me 還沒回來 → Loading；成功 → Loaded(user)
-    @Test
-    fun init_loadsUser() = runTest(mainDispatcherRule.testDispatcher) {
-        val viewModel = newViewModel()
+    // uiState 是 stateIn(Lazily)，要等第一個 collector 出現才開始收集上游；
+    // 所以每個 uiState 測試都先在 backgroundScope 開 collector
+    private fun TestScope.collectUiState(viewModel: HomeViewModel) {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect { }
+        }
         runCurrent()
+    }
+
+    // currentUser 是 Guest → Guest
+    @Test
+    fun guest_showsGuest() = runTest(mainDispatcherRule.testDispatcher) {
+        userRepo.current.value = CurrentUser.Guest
+        val viewModel = newViewModel()
+        collectUiState(viewModel)
+
+        assertEquals(HomeUiState.Guest, viewModel.uiState.value)
+    }
+
+    // currentUser 是 Loading → Loading
+    @Test
+    fun loading_showsLoading() = runTest(mainDispatcherRule.testDispatcher) {
+        userRepo.current.value = CurrentUser.Loading
+        val viewModel = newViewModel()
+        collectUiState(viewModel)
 
         assertEquals(HomeUiState.Loading, viewModel.uiState.value)
-        assertEquals(1, repo.meCalls)
+    }
 
-        repo.completeMe(ApiResult.Success(user))
-        advanceUntilIdle()
+    // currentUser 是 Loaded(user) → Loaded(user)
+    @Test
+    fun loaded_showsLoaded() = runTest(mainDispatcherRule.testDispatcher) {
+        userRepo.current.value = CurrentUser.Loaded(user)
+        val viewModel = newViewModel()
+        collectUiState(viewModel)
 
         assertEquals(HomeUiState.Loaded(user), viewModel.uiState.value)
     }
 
-    // 網路失敗 → Error
+    // currentUser 是 Failed → Error
     @Test
-    fun init_networkError_showsError() = runTest(mainDispatcherRule.testDispatcher) {
+    fun failed_showsError() = runTest(mainDispatcherRule.testDispatcher) {
+        userRepo.current.value = CurrentUser.Failed(ApiError.NetworkError)
         val viewModel = newViewModel()
-        runCurrent()
-        repo.completeMe(ApiResult.Failure(ApiError.NetworkError))
-        advanceUntilIdle()
+        collectUiState(viewModel)
 
         assertEquals(HomeUiState.Error, viewModel.uiState.value)
     }
 
-    // 401 → Error
+    // currentUser 之後改變，uiState 也跟著變（Loaded → Guest）
     @Test
-    fun init_unauthorized_showsError() = runTest(mainDispatcherRule.testDispatcher) {
+    fun followsCurrentUserChanges() = runTest(mainDispatcherRule.testDispatcher) {
+        userRepo.current.value = CurrentUser.Loaded(user)
         val viewModel = newViewModel()
-        runCurrent()
-        repo.completeMe(ApiResult.Failure(ApiError.Unauthorized))
-        advanceUntilIdle()
+        collectUiState(viewModel)
+        assertEquals(HomeUiState.Loaded(user), viewModel.uiState.value)
 
-        assertEquals(HomeUiState.Error, viewModel.uiState.value)
+        userRepo.current.value = CurrentUser.Guest
+        runCurrent()
+
+        assertEquals(HomeUiState.Guest, viewModel.uiState.value)
     }
 
-    // Error 後 retry：請求進行中就要回到 Loading，成功後 Loaded
+    // retry() 交給 repository，只呼叫一次
     @Test
-    fun retry_fromError_showsLoadingThenLoaded() = runTest(mainDispatcherRule.testDispatcher) {
+    fun retry_callsRepositoryOnce() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        runCurrent()
-        repo.completeMe(ApiResult.Failure(ApiError.NetworkError))
-        advanceUntilIdle()
-        assertEquals(HomeUiState.Error, viewModel.uiState.value)
 
         viewModel.retry()
-        runCurrent()
 
-        assertEquals(HomeUiState.Loading, viewModel.uiState.value)
-        assertEquals(2, repo.meCalls)
-
-        repo.completeMe(ApiResult.Success(user))
-        advanceUntilIdle()
-
-        assertEquals(HomeUiState.Loaded(user), viewModel.uiState.value)
-    }
-
-    // 請求進行中重複 retry 只會打一次 /me，最後狀態是那一次的結果
-    @Test
-    fun retry_whileInFlight_callsMeOnce() = runTest(mainDispatcherRule.testDispatcher) {
-        val viewModel = newViewModel()
-        runCurrent()
-        viewModel.retry()
-        runCurrent()
-
-        assertEquals(1, repo.meCalls)
-        assertEquals(HomeUiState.Loading, viewModel.uiState.value)
-
-        repo.completeMe(ApiResult.Success(user))
-        advanceUntilIdle()
-
-        assertEquals(1, repo.meCalls)
-        assertEquals(HomeUiState.Loaded(user), viewModel.uiState.value)
+        assertEquals(1, userRepo.retryCalls)
     }
 
     // logout 只呼叫 repository 一次
     @Test
     fun logout_callsRepositoryOnce() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        runCurrent()
-        repo.completeMe(ApiResult.Success(user))
-        advanceUntilIdle()
 
         viewModel.logout()
         advanceUntilIdle()

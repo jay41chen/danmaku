@@ -8,8 +8,10 @@ import io.github.jay41chen.danmaku.data.local.DataStoreTokenLocalDataSource
 import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.repository.AuthRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.RoomRepositoryImpl
+import io.github.jay41chen.danmaku.data.repository.UserRepositoryImpl
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
 import io.github.jay41chen.danmaku.domain.repository.RoomRepository
+import io.github.jay41chen.danmaku.domain.repository.UserRepository
 import javax.inject.Singleton
 
 @Module
@@ -27,4 +29,9 @@ abstract class DataModule {
     @Binds
     @Singleton
     internal abstract fun bindTokenLocalDataSource(impl: DataStoreTokenLocalDataSource): TokenLocalDataSource
+
+    // 目前登入者是全 app 共用的單一來源，必須 @Singleton，否則每個畫面各打一次 /me
+    @Binds
+    @Singleton
+    internal abstract fun bindUserRepository(impl: UserRepositoryImpl): UserRepository
 }
