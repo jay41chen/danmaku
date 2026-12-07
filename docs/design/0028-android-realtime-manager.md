@@ -2,7 +2,8 @@
 
 **Status**: Accepted (2026-12-06). Covers where the realtime connection lives. How the manager's account-bound state is
 reset when the account changes (custom Hilt component vs session-driven Flow) is decided in the multi-account task
-(U), before B2 is implemented.
+(U), before B2 is implemented. The "Account-bound state" rule is amended by
+[0029](0029-android-guest-mode-and-current-user.md): the current user is held in a `@Singleton` as a session-driven Flow.
 
 ## Context
 

@@ -51,6 +51,7 @@
 | Android 每個 API 呼叫都要包一層 `safeApiCall(errorJson) { }`；這個 helper 在 Retrofit 外面，所以每個呼叫 API 的 class 都得注入一份 `Json` 才能解析錯誤 body，而且忘了包也照樣編譯得過 | 自己寫 Retrofit `CallAdapter`，讓 API 直接宣告 `suspend fun x(): ApiResult<T>`：所有結果（各種 status code、網路錯誤、壞掉的 JSON）都翻成 `Failure`，再當成成功的 response 交回去，因為 `await()` 遇到其他情況都會 throw；只有取消仍然 throw。204 只有在宣告型別是 `Unit` 時才變成 `Success(Unit)`；翻譯過程中丟出的例外也轉成 `Failure`，否則 Retrofit 會把它吞掉，呼叫就永遠卡住 | [0026](docs/design/0026-android-apiresult-call-adapter.md) |
 | Android 用 Navigation 2 時，登入狀態的規則藏在 graph 的巢狀結構裡：在房間頁旋轉會被踢回 Home；連點返回鍵會把 back stack pop 空而 crash | 改用 Navigation 3，由 app 持有唯一的 back stack；所有變化（點擊、系統返回、背景的登入狀態改變）都是事件，交給純函式 `reduce(stack, event)`，它是 stack 唯一的寫入口，畫面只拿得到 `onEvent`。`Back` 不 pop 最後一頁、房間只能從 Home 打開，所以連點不會有作用；登入狀態改變是冪等的檢查，整區替換，舊畫面的 ViewModel 跟著清掉 | [0027](docs/design/0027-android-navigation3-and-nav-reducer.md) |
 | Android 的即時連線要在沒人用時關掉（包含登出），重連、`auth`、`resync` 又要集中在一處；用 Hilt 自訂 `UserComponent` 的話，ViewModel 要透過 `EntryPoints` 才拿得到，而且訪客時它不存在 | 一個 `@Singleton` 的 realtime manager 用 `callbackFlow` 包 WebSocket，再用 `shareIn(…, WhileSubscribed)` 共用，只有畫面訂閱時 socket 才開著。先以訪客身分連，身分跟著目前的 token：出現或換新就送 `auth`，消失就以訪客重連。切換帳號時怎麼重設它的帳號相關 state，在做多帳號時決定 | [0028](docs/design/0028-android-realtime-manager.md) |
+| Android 上訪客本來就能看房間，但 app 分成登出區和登入區，Home 又自己打 `/me`，訪客只會看到錯誤；之後的多帳號、發彈幕也都需要「目前使用者」 | 一律從 Home 開始；Login 是一般的 push 頁，帶 `redirectTo`，只有需要登入的動作才會打開，登出時只移除需要登入的頁面。目前使用者放在 `@Singleton` repository，是從登入狀態推出來的 Flow：`distinctUntilChanged`（refresh 會重發 true）、`flatMapLatest`（登出時取消進行中的 `/me`）、`shareIn(Lazily, replay = 1)`（回前景不重打、不閃）；重試只在 `Failed` 時重新觸發整條 pipeline | [0029](docs/design/0029-android-guest-mode-and-current-user.md) |
 
 ## 架構
 
@@ -125,7 +126,7 @@ flowchart LR
 
 ## 進度
 
-2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正、上面那些強化，以及 Android client（Compose、Hilt）的登入、token refresh 和由登入狀態驅動的導航。接下來：client 的彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
+2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正、上面那些強化，以及 Android client（Compose、Hilt）的登入、token refresh、由登入狀態驅動的導航、房間列表與建房，以及訪客瀏覽。接下來：client 的彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
 
 ## Tech Stack
 

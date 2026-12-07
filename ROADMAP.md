@@ -272,8 +272,8 @@
 - [x] A 房間列表（2026-12-06 完成）：`GET /rooms` cursor 分頁 + `LazyColumn`、熱門區塊 30 秒輪詢、點進房間（帶參數的 route）、建立房間（`POST /rooms`，成功後 Home 列表自動重載）；Navigation 3 + 導航 reducer（[ADR 0027](docs/design/0027-android-navigation3-and-nav-reducer.md)）。第二個 feature 時評估拆 feature module（Q775）
 - MVP 範圍（2026-12-06 定，無期限，依序做）：
   - [x] B0-1 WS 連線的 owner（2026-12-06，[ADR 0028](docs/design/0028-android-realtime-manager.md)）：`@Singleton` realtime manager，`shareIn` + `WhileSubscribed`（有人訂閱才連），身分跟著目前 token；它的帳號相關 state 怎麼重設在 U 決定
-  - [ ] G 訪客模式：一律從 Home 開始，Login 只在需要時推上來、登入後回原處；建房、發彈幕要登入（推翻 ADR 0025 的導航規則）
-  - [ ] U 多帳號切換：先 Think B0-2（`UserComponent` vs session 驅動 Flow）；token 每個帳號一份、interceptor / `/logout` 以目前帳號為準、擋住「A 的 refresh 蓋掉 B」
+  - [x] G 訪客模式（2026-12-07，[ADR 0029](docs/design/0029-android-guest-mode-and-current-user.md)）：一律從 Home 開始，Login 是 push 的一般頁、帶 `redirectTo`；登出只移除需登入的頁面；目前使用者由 `@Singleton UserRepository` 從登入狀態推出（`flatMapLatest` + `shareIn(Lazily)`）；模擬器 E2E 9 項
+  - [ ] U 多帳號切換：先 Think B0-2（`UserComponent` vs session 驅動 Flow）；token 每個帳號一份、interceptor / `/logout` 以目前帳號為準、擋住「A 的 refresh 蓋掉 B」；目前使用者跟 token 一起存（冷啟動不用等 `/me`）；讀 DataStore 丟 `IOException` 時 session 變成「讀取失敗」狀態、UI 可重試並重新讀檔（現在沒 catch，會 crash；官方 codelab 的 `catch` → `emptyPreferences()` 之後 flow 就結束，app scope 的 `Lazily` 不會重新訂閱）
   - [ ] B1 房間頁：歷史訊息（`GET /rooms/{id}/messages`）＋發彈幕（`POST`），先不接 WS；訪客按發送導去登入
   - [ ] B2 WebSocket 即時接收：`join`、連線內 auth frame（含切換帳號換身分；server 是否接受同一連線換 user 待查）、收 `message`、和自己 POST 的回應依 id 去重、`user_hidden` 移除被 ban 者的彈幕
   - [ ] B3 重連與 `resync` 補撈（對照 [ADR 0011](docs/design/0011-message-delivery-recovery.md)）、進背景斷線 / 回前景重連

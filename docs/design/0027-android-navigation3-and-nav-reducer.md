@@ -1,7 +1,9 @@
 # 0027 — Android: Navigation 3 with an app-owned back stack, and every navigation change goes through one pure reducer
 
 **Status**: Accepted (2026-12-04). Supersedes the "Session-driven navigation" part of
-[0025](0025-android-auth-refresh-and-session-navigation.md).
+[0025](0025-android-auth-refresh-and-session-navigation.md). The logged-out area, the cold-start page and the
+`SessionChanged` rules are superseded by [0029](0029-android-guest-mode-and-current-user.md) (guest mode); the
+reducer approach is unchanged.
 
 ## Context
 
