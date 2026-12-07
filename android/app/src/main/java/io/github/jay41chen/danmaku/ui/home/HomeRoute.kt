@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.flowOf
 fun HomeRoute(
     onRoomClick: (publicId: String) -> Unit,
     onCreateRoomClick: () -> Unit,
+    onLoginClick: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
@@ -45,6 +46,7 @@ fun HomeRoute(
         onLogout = { viewModel.logout() },
         onRoomClick = onRoomClick,
         onCreateRoomClick = onCreateRoomClick,
+        onLoginClick = onLoginClick,
         modifier = modifier,
     )
 }
@@ -58,6 +60,7 @@ fun HomeScreen(
     onLogout: () -> Unit,
     onRoomClick: (publicId: String) -> Unit,
     onCreateRoomClick: () -> Unit,
+    onLoginClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -68,6 +71,7 @@ fun HomeScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (state) {
+            HomeUiState.Guest -> Button(onClick = onLoginClick) { Text(stringResource(R.string.home_login)) }
             HomeUiState.Loading -> CircularProgressIndicator()
             is HomeUiState.Loaded -> Text(
                 stringResource(
@@ -85,7 +89,9 @@ fun HomeScreen(
             }
         }
         Button(onClick = onCreateRoomClick) { Text(stringResource(R.string.home_create_room)) }
-        Button(onClick = onLogout) { Text(stringResource(R.string.home_logout)) }
+        if (state != HomeUiState.Guest) {
+            Button(onClick = onLogout) { Text(stringResource(R.string.home_logout)) }
+        }
         PopularRooms(state = popular, onRoomClick = onRoomClick, modifier = Modifier.fillMaxWidth())
         RoomList(
             rooms, onRoomClick, Modifier
@@ -117,7 +123,8 @@ private fun HomeScreenLoadingPreview() {
             onRetry = {},
             onLogout = {},
             onRoomClick = {},
-            onCreateRoomClick = {})
+            onCreateRoomClick = {},
+            onLoginClick = {})
     }
 }
 
@@ -132,7 +139,8 @@ private fun HomeScreenLoadedPreview() {
             onRetry = {},
             onLogout = {},
             onRoomClick = {},
-            onCreateRoomClick = {})
+            onCreateRoomClick = {},
+            onLoginClick = {})
     }
 }
 
@@ -147,6 +155,23 @@ private fun HomeScreenErrorPreview() {
             onRetry = {},
             onLogout = {},
             onRoomClick = {},
-            onCreateRoomClick = {})
+            onCreateRoomClick = {},
+            onLoginClick = {})
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun HomeScreenGuestPreview() {
+    DanmakuTheme {
+        HomeScreen(
+            state = HomeUiState.Guest,
+            rooms = previewRooms(),
+            popular = PopularRoomsUiState.Hidden,
+            onRetry = {},
+            onLogout = {},
+            onRoomClick = {},
+            onCreateRoomClick = {},
+            onLoginClick = {})
     }
 }

@@ -22,18 +22,18 @@ fun DanmakuNavHost(
     session: SessionState,
     modifier: Modifier = Modifier,
 ) {
-    // state：冷啟動時依 session 決定第一頁（[Home] 或 [Login]）；之後的變化都經過 onEvent
-    val backStack = rememberAppBackStack(session.destination())
+    // state：永遠從 Home 開始（訪客可瀏覽）；之後的變化都經過 onEvent
+    val backStack = rememberAppBackStack(AppKey.Home)
 
     // 唯一寫入口：所有導航事件交給 reduce 算新的 stack，null 就不動（規則見 NavReducer.kt）
     fun onEvent(event: NavEvent) {
-        reduce(backStack, event)?.let {
+        reduce(backStack, session, event)?.let {
             backStack.clear()
             backStack.addAll(it)
         }
     }
 
-    // session 改變或畫面重建（旋轉、process death）時送 SessionChanged，檢查 stack 所在的區域
+    // session 改變或畫面重建（旋轉、process death）時送 SessionChanged，檢查 stack 和登入狀態是否一致
     LaunchedEffect(session) { onEvent(NavEvent.SessionChanged(session)) }
 
     // render：NavDisplay 依 backStack 畫畫面；每種 key 畫成什麼見 appEntries
@@ -52,13 +52,13 @@ fun DanmakuNavHost(
 
 // render：每種 key 畫成什麼畫面。刻意只拿得到 onEvent、拿不到 backStack，畫面只能送事件，不能繞過 reduce 直接改 stack
 private fun EntryProviderScope<AppKey>.appEntries(onEvent: (NavEvent) -> Unit) {
-    // 登出區
-    entry<AppKey.Login> { LoginRoute() }
-    // 登入區
+    // 登入頁：登入後的去向由 reducer 在 SessionChanged 處理，這裡不需要 redirectTo
+    entry<AppKey.Login> { LoginRoute(onBack = { onEvent(NavEvent.Back) }) }
     entry<AppKey.Home> {
         HomeRoute(
             onRoomClick = { id -> onEvent(NavEvent.OpenRoom(id)) },
             onCreateRoomClick = { onEvent(NavEvent.OpenCreateRoom) },
+            onLoginClick = { onEvent(NavEvent.OpenLogin) },
         )
     }
     entry<AppKey.Room> { key -> RoomRoute(key.publicId, onBack = { onEvent(NavEvent.Back) }) }
@@ -75,9 +75,3 @@ private fun rememberAppBackStack(initial: AppKey): NavBackStack<AppKey> =
     rememberSerializable(serializer = NavBackStackSerializer(AppKey.serializer())) {
         NavBackStack(initial)
     }
-
-private fun SessionState.destination(): AppKey = when (this) {
-    SessionState.LoggedIn -> AppKey.Home
-    SessionState.Loading,
-    SessionState.LoggedOut -> AppKey.Login
-}

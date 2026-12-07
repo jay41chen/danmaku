@@ -11,7 +11,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -36,6 +43,7 @@ import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 
 @Composable
 fun LoginRoute(
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
@@ -46,21 +54,41 @@ fun LoginRoute(
         onUsernameChange = { name -> viewModel.onUsernameChange(name) },
         onPasswordChange = { pw -> viewModel.onPasswordChange(pw) },
         onLogin = { viewModel.onLogin() },
+        onBack = onBack,
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(
     state: LoginUiState,
     onUsernameChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onLogin: () -> Unit,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = {},
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.room_back),
+                        )
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
+            .padding(innerPadding)
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
@@ -109,6 +137,7 @@ fun LoginScreen(
             else Text(stringResource(R.string.login_button))
         }
     }
+    }
 }
 
 @Preview(showBackground = true)
@@ -120,6 +149,7 @@ private fun LoginScreenPreview() {
             onUsernameChange = {},
             onPasswordChange = {},
             onLogin = {},
+            onBack = {},
         )
     }
 }
@@ -133,6 +163,7 @@ private fun LoginScreenLoadingPreview() {
             onUsernameChange = {},
             onPasswordChange = {},
             onLogin = {},
+            onBack = {},
         )
     }
 }
