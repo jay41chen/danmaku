@@ -271,16 +271,17 @@
 - [x] C 清理（2026-12-02）：IME 送出、重複送出防護、DataStore 測試
 - [x] A 房間列表（2026-12-06 完成）：`GET /rooms` cursor 分頁 + `LazyColumn`、熱門區塊 30 秒輪詢、點進房間（帶參數的 route）、建立房間（`POST /rooms`，成功後 Home 列表自動重載）；Navigation 3 + 導航 reducer（[ADR 0027](docs/design/0027-android-navigation3-and-nav-reducer.md)）。第二個 feature 時評估拆 feature module（Q775）
 - MVP 範圍（2026-12-06 定，無期限，依序做）：
-  - [x] B0-1 WS 連線的 owner（2026-12-06，[ADR 0028](docs/design/0028-android-realtime-manager.md)）：`@Singleton` realtime manager，`shareIn` + `WhileSubscribed`（有人訂閱才連），身分跟著目前 token；它的帳號相關 state 怎麼重設在 U 決定
+  - [x] B0-1 WS 連線的 owner（2026-12-06，[ADR 0028](docs/design/0028-android-realtime-manager.md)）：`@Singleton` realtime manager，`shareIn` + `WhileSubscribed`（有人訂閱才連），身分跟著目前 token；B0-2（2026-12-07，ADR 0028 Amendment）帳號相關 state 也跟著 session 走、不用自訂 `UserComponent`：身分跟 token（換帳號 = token 換了 → 送 `auth`）、房間不算帳號 state；server 同一連線換 user 已查證（`Hub.Authenticate`）
   - [x] G 訪客模式（2026-12-07，[ADR 0029](docs/design/0029-android-guest-mode-and-current-user.md)）：一律從 Home 開始，Login 是 push 的一般頁、帶 `redirectTo`；登出只移除需登入的頁面；目前使用者由 `@Singleton UserRepository` 從登入狀態推出（`flatMapLatest` + `shareIn(Lazily)`）；模擬器 E2E 9 項
-  - [ ] U 多帳號切換：先 Think B0-2（`UserComponent` vs session 驅動 Flow）；token 每個帳號一份、interceptor / `/logout` 以目前帳號為準、擋住「A 的 refresh 蓋掉 B」；目前使用者跟 token 一起存（冷啟動不用等 `/me`）；讀 DataStore 丟 `IOException` 時 session 變成「讀取失敗」狀態、UI 可重試並重新讀檔（現在沒 catch，會 crash；官方 codelab 的 `catch` → `emptyPreferences()` 之後 flow 就結束，app scope 的 `Lazily` 不會重新訂閱）
-  - [ ] B1 房間頁：歷史訊息（`GET /rooms/{id}/messages`）＋發彈幕（`POST`），先不接 WS；訪客按發送導去登入
-  - [ ] B2 WebSocket 即時接收：`join`、連線內 auth frame（含切換帳號換身分；server 是否接受同一連線換 user 待查）、收 `message`、和自己 POST 的回應依 id 去重、`user_hidden` 移除被 ban 者的彈幕
+  - [x] B1 房間頁（2026-12-08）：歷史訊息（`GET /rooms/{id}/messages`）＋發彈幕（`POST`），先不接 WS；訪客按發送導去登入。房間＋歷史 `async` 平行載入；訊息 list 暫放 RoomViewModel（`mergeMessages` 純函式：id 去重、排序、上限 500）；內容按 code point 算 100；`LazyColumn(reverseLayout = true)`；順手修全 app 的 insets 重複套用（外層 Scaffold 沒 `consumeWindowInsets`）。另修 G 的 bug：在 Home 登出後按鈕仍讀到舊 session（Nav3 只在 back stack 變時重建 entry → `rememberUpdatedState`）。模擬器 E2E 通過
+  - [ ] B2 WebSocket 即時接收：`join`、連線內 auth frame（身分跟著目前 token、level-triggered，U 才能不改 manager 就加切換）、收 `message`、和自己 POST 的回應依 id 去重、`user_hidden` 移除被 ban 者的彈幕；訊息 list（排序、去重、累加，B1 暫放 RoomViewModel）先決定搬到 data 層（repository 回傳跟著訂閱走的 Flow，use case 不能持有可變資料）；`RoomUiState` 的 input / 送出狀態從 `Loaded` 拆出來、跟載入狀態互不影響（現在回到 Loading 會丟掉草稿）
   - [ ] B3 重連與 `resync` 補撈（對照 [ADR 0011](docs/design/0011-message-delivery-recovery.md)）、進背景斷線 / 回前景重連
+  - [ ] U 多帳號切換：2026-12-07 決定移到 B3 之後（demo 需要即時彈幕；B2 已不依賴它）；Think 已談定（未實作）：每帳號 `StoredAccount(user, token)` 存 JSON DataStore、request tag 標 userId 且 `refresh(userId, failedAccessToken)` 不換帳號（擋「A 的 401 用 B 重送」）、登入成功改送 `LoginSucceeded` 導航事件（要改 ADR 0029 一條）；token 每個帳號一份、interceptor / `/logout` 以目前帳號為準、擋住「A 的 refresh 蓋掉 B」；目前使用者跟 token 一起存（冷啟動不用等 `/me`）；讀 DataStore 丟 `IOException` 時 session 變成「讀取失敗」狀態、UI 可重試並重新讀檔（現在沒 catch，會 crash；官方 codelab 的 `catch` → `emptyPreferences()` 之後 flow 就結束，app scope 的 `Lazily` 不會重新訂閱）
   - [ ] D demo：release build 指向部署的 server、冷啟動先打 `/ping`（同 web `WakeGate`）、README 補 APK 或 GIF
   - [ ] B4 飛的彈幕（可砍）：Compose 軌道動畫，規則照 web 彈幕層
 - 不進 MVP：註冊頁（用 web 註冊；學習價值低，做法同 Login）、房管介面（角色 / ban）、錯誤回報服務（新套件）；MVP 後用 Builder 一次清 known issues
-- Known issues（2026-12-02）：`/logout` 可能因 Home 被 pop 而取消（接受，best-effort）；refresh 成功但存檔失敗會遺失 token（接受）；沒有 Compose UI 測試（要新依賴）；compileSdk 37 未升（要下載 SDK）
+- Known issues（2026-12-02）：`/logout` 可能因 Home 被 pop 而取消（接受，best-effort）；refresh 成功但存檔失敗會遺失 token（接受）；沒有 Compose UI 測試（要新依賴；導航接線層因此沒有自動化測試，例如 2026-12-08 修的「登出後 Home 按鈕讀到舊 session」只靠 E2E + 突變驗證）；compileSdk 37 未升（要下載 SDK）
+- Known issues（2026-12-08，B1）：OkHttp 預設 `retryOnConnectionFailure` 可能在 POST 已到 server 後自動重送 → 彈幕重複（接受；根治是 server idempotency key，兩端一起做）；ViewModel 在 `init { load() }` 啟動非同步工作，官方 state production 指南建議 `stateIn` 懶啟動或 idempotent `initialize()`（之後統一處理所有 ViewModel）
 
 ## Backlog
 

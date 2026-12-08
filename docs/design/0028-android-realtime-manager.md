@@ -1,9 +1,9 @@
 # 0028 — Android: one app-scoped realtime manager owns the WebSocket, connected only while someone subscribes, with its identity following the current token
 
-**Status**: Accepted (2026-12-06). Covers where the realtime connection lives. How the manager's account-bound state is
-reset when the account changes (custom Hilt component vs session-driven Flow) is decided in the multi-account task
-(U), before B2 is implemented. The "Account-bound state" rule is amended by
-[0029](0029-android-guest-mode-and-current-user.md): the current user is held in a `@Singleton` as a session-driven Flow.
+**Status**: Accepted (2026-12-06). Covers where the realtime connection lives. The "Account-bound state" rule is
+amended by [0029](0029-android-guest-mode-and-current-user.md): the current user is held in a `@Singleton` as a
+session-driven Flow. Amended 2026-12-07 (see the last section): the manager's account-bound state follows the session
+as well, no custom Hilt component, and the server check on switching users within one connection is done.
 
 ## Context
 
@@ -69,6 +69,31 @@ Facts that shaped the decision:
   in B3.
 - Not verified yet: whether the server accepts a second `auth` for a different user on an already authenticated
   connection (needed for switching accounts inside a room). This must be checked in `Hub.Authenticate` before U or B2
-  relies on it.
+  relies on it. (Checked 2026-12-07: it does; see the amendment below.)
 - If realtime events outside rooms are added later (for example notifications on Home), the manager can expose them
   without changing ownership.
+
+## Amendment (2026-12-07): resetting account-bound state, and the server check
+
+**Server check.** `Hub.Authenticate` (`server/internal/ws/hub.go`) compares the connection's current user with the one
+in the new token. A different user replaces the old one on the same connection: the old member leaves, the new one
+joins, presence is updated, and the expiry timer is rescheduled for the new token. Anonymous → user and same-user
+renewal go through the same function. So an account switch inside a room needs only another `auth` frame.
+
+**Decision.** The manager's account-bound state follows the session; no custom Hilt `UserComponent`.
+
+| State | How it follows an account change |
+|---|---|
+| Identity | Already level-triggered on the current token (table above). A switched account is a changed token, so the manager sends `auth` with the new access token. Logout of the last account is a disappearing token: close and reconnect as a guest. |
+| Joined room | Not account-bound. Rooms are readable by guests, and the room screen does not require a login, so it stays open across a switch and keeps its subscription. The server keeps the connection in the room while the identity changes. |
+
+The reasons are the ones that already ruled out `UserComponent` above (an `EntryPoints` bridge for every ViewModel, no
+component for guests, hand-written build and release code). With identity derived from the token and the room owned
+by subscribers, there is no state left that needs an explicit reset.
+
+**Order.** Multi-account switching (U) is moved after realtime (B1 → B2 → B3), because nothing in B2 depends on it any
+more. B2 must keep identity level-triggered on the current token, so that U can add switching without changing the
+manager.
+
+**Not verified yet.** Switching accounts inside a room end to end (Android client against the server) is tested in U,
+not in B2.
