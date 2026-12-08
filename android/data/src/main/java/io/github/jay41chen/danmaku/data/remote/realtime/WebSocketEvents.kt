@@ -40,7 +40,8 @@ internal fun OkHttpClient.webSocketEvents(request: Request): Flow<SocketEvent> {
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 // server 要關：回應關閉握手；flow 等 onClosed 才結束
-                webSocket.close(code, null)
+                // 固定回 1000 不回 code：對方沒帶狀態碼時 code 是 1005，close(1005) 會丟 IllegalArgumentException
+                webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
