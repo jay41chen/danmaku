@@ -2,6 +2,8 @@ package io.github.jay41chen.danmaku.ui.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSerializable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
@@ -24,10 +26,12 @@ fun DanmakuNavHost(
 ) {
     // state：永遠從 Home 開始（訪客可瀏覽）；之後的變化都經過 onEvent
     val backStack = rememberAppBackStack(AppKey.Home)
+    // entry 只在 back stack 變時重建；Home 的按鈕 lambda 會活過 session 變化，所以 reduce 要在呼叫時讀最新的 session
+    val currentSession by rememberUpdatedState(session)
 
     // 唯一寫入口：所有導航事件交給 reduce 算新的 stack，null 就不動（規則見 NavReducer.kt）
     fun onEvent(event: NavEvent) {
-        reduce(backStack, session, event)?.let {
+        reduce(backStack, currentSession, event)?.let {
             backStack.clear()
             backStack.addAll(it)
         }
