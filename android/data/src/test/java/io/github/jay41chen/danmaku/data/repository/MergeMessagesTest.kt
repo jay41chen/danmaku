@@ -1,5 +1,6 @@
-package io.github.jay41chen.danmaku.domain.model
+package io.github.jay41chen.danmaku.data.repository
 
+import io.github.jay41chen.danmaku.domain.model.Message
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

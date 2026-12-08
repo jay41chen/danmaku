@@ -13,14 +13,16 @@ import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.RoomResult
 import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.domain.model.User
-import io.github.jay41chen.danmaku.domain.usecase.GetRoomMessagesUseCase
 import io.github.jay41chen.danmaku.domain.usecase.GetRoomUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomMessagesUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SendMessageUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -42,47 +44,47 @@ class RoomViewModelTest {
     private val detail = RoomDetail(Room("a1", "聊天室"), "jay", Instant.parse("2026-12-04T01:02:03Z"))
     private val user = User(7, "jay")
 
-    // server 回傳新的在前
-    private val newestFirst = listOf(msg(3), msg(2), msg(1))
+    // repository 已經排好（依 id 由小到大）的 list；排序是 repository 的工作，ViewModel 原樣顯示
+    private val ascending = listOf(msg(1), msg(2), msg(3))
 
     private fun msg(id: Long, content: String = "m$id") = Message(id, 7, "jay", content)
 
-    // init 就會 load，所以每個 test 在 runTest 內才建立
+    // 每個 test 在 runTest 內才建立
     private fun newViewModel() = RoomViewModel(
         "a1",
         GetRoomUseCase(roomRepo),
-        GetRoomMessagesUseCase(messageRepo),
+        ObserveRoomMessagesUseCase(messageRepo),
         SendMessageUseCase(messageRepo),
         ObserveCurrentUserUseCase(userRepo),
     )
 
-    // 兩個請求都成功完成並跑完
-    private fun TestScope.completeLoad(messages: List<Message> = newestFirst) {
+    // 房間請求成功、messages flow emit 一份 list，並跑完
+    private fun TestScope.completeLoad(messages: List<Message> = ascending) {
         runCurrent()
         roomRepo.completeRoom(RoomResult.Success(detail))
-        messageRepo.completeHistory(RoomMessagesResult.Success(messages))
+        messageRepo.emitMessages(RoomMessagesResult.Success(messages))
         advanceUntilIdle()
     }
 
     // uiState 可能用 stateIn（WhileSubscribed / Lazily）實作，沒有 collector 時不會更新；
     // 所以每個 ViewModel 測試建立 ViewModel 後都先在 backgroundScope 開一個 collector
-    private fun TestScope.collectUiState(viewModel: RoomViewModel) {
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+    private fun TestScope.collectUiState(viewModel: RoomViewModel): Job {
+        return backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect { }
         }
     }
 
-    private fun RoomViewModel.loaded() = uiState.value as RoomUiState.Loaded
+    private fun RoomViewModel.loaded() = uiState.value.content as RoomContent.Loaded
 
-    // ---- RoomUiState.Loaded.sendEnabled（直接測） ----
+    // ---- RoomUiState.sendEnabled（直接測） ----
 
     private fun loadedState(
         input: String,
         isSending: Boolean = false,
         availability: SendAvailability = SendAvailability.Allowed,
-    ) = RoomUiState.Loaded(
-        detail = detail,
-        messages = emptyList(),
+        content: RoomContent = RoomContent.Loaded(detail, emptyList()),
+    ) = RoomUiState(
+        content = content,
         input = input,
         isSending = isSending,
         availability = availability,
@@ -119,10 +121,16 @@ class RoomViewModelTest {
         assertFalse(loadedState("hi", availability = SendAvailability.LoginRequired).sendEnabled)
     }
 
+    // 內容還沒載入（其他條件都合法）：不能送出
+    @Test
+    fun sendEnabled_contentNotLoaded_isFalse() {
+        assertFalse(loadedState("hi", content = RoomContent.Loading).sendEnabled)
+    }
+
     // ---- 載入 ----
 
     @Test
-    fun load_success_showsLoadedWithMessagesAscending() = runTest(mainDispatcherRule.testDispatcher) {
+    fun load_success_showsMessagesFromRepository() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
@@ -132,16 +140,16 @@ class RoomViewModelTest {
         assertEquals(listOf(1L, 2L, 3L), state.messages.map { it.id })
     }
 
-    // 兩個請求要同時發出：在任何一個完成之前，room 與 history 都已經開始
+    // 兩個請求要同時發出：在任何一個完成之前，room 與 messages 都已經開始
     @Test
     fun load_startsRoomAndMessagesInParallel() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         runCurrent()
 
-        assertEquals(RoomUiState.Loading, viewModel.uiState.value)
+        assertEquals(RoomContent.Loading, viewModel.uiState.value.content)
         assertEquals(listOf("a1"), roomRepo.roomCalls)
-        assertEquals(listOf("a1"), messageRepo.historyCalls)
+        assertEquals(listOf("a1"), messageRepo.roomMessagesCalls)
     }
 
     @Test
@@ -150,10 +158,10 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.NotFound)
-        messageRepo.completeHistory(RoomMessagesResult.Success(emptyList()))
+        messageRepo.emitMessages(RoomMessagesResult.Success(emptyList()))
         advanceUntilIdle()
 
-        assertEquals(RoomUiState.NotFound, viewModel.uiState.value)
+        assertEquals(RoomContent.NotFound, viewModel.uiState.value.content)
     }
 
     @Test
@@ -162,10 +170,10 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Success(detail))
-        messageRepo.completeHistory(RoomMessagesResult.NotFound)
+        messageRepo.emitMessages(RoomMessagesResult.NotFound)
         advanceUntilIdle()
 
-        assertEquals(RoomUiState.NotFound, viewModel.uiState.value)
+        assertEquals(RoomContent.NotFound, viewModel.uiState.value.content)
     }
 
     @Test
@@ -174,10 +182,10 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Failure(ApiError.NetworkError))
-        messageRepo.completeHistory(RoomMessagesResult.Success(emptyList()))
+        messageRepo.emitMessages(RoomMessagesResult.Success(emptyList()))
         advanceUntilIdle()
 
-        assertEquals(RoomUiState.Error, viewModel.uiState.value)
+        assertEquals(RoomContent.Error, viewModel.uiState.value.content)
     }
 
     @Test
@@ -186,10 +194,10 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Success(detail))
-        messageRepo.completeHistory(RoomMessagesResult.Failure(ApiError.NetworkError))
+        messageRepo.emitMessages(RoomMessagesResult.Failure(ApiError.NetworkError))
         advanceUntilIdle()
 
-        assertEquals(RoomUiState.Error, viewModel.uiState.value)
+        assertEquals(RoomContent.Error, viewModel.uiState.value.content)
     }
 
     @Test
@@ -198,16 +206,16 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Failure(ApiError.NetworkError))
-        messageRepo.completeHistory(RoomMessagesResult.Success(emptyList()))
+        messageRepo.emitMessages(RoomMessagesResult.Success(emptyList()))
         advanceUntilIdle()
-        assertEquals(RoomUiState.Error, viewModel.uiState.value)
+        assertEquals(RoomContent.Error, viewModel.uiState.value.content)
 
         viewModel.retry()
         runCurrent()
-        assertEquals(RoomUiState.Loading, viewModel.uiState.value)
+        assertEquals(RoomContent.Loading, viewModel.uiState.value.content)
 
         roomRepo.completeRoom(RoomResult.Success(detail))
-        messageRepo.completeHistory(RoomMessagesResult.Success(newestFirst))
+        messageRepo.emitMessages(RoomMessagesResult.Success(ascending))
         advanceUntilIdle()
 
         assertEquals(listOf(1L, 2L, 3L), viewModel.loaded().messages.map { it.id })
@@ -223,7 +231,44 @@ class RoomViewModelTest {
         runCurrent()
 
         assertEquals(1, roomRepo.roomCalls.size)
-        assertEquals(1, messageRepo.historyCalls.size)
+        assertEquals(1, messageRepo.roomMessagesCalls.size)
+    }
+
+    // B2a 的目標：回到 Loading 不會丟掉草稿
+    @Test
+    fun input_survivesRetry() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = newViewModel()
+        collectUiState(viewModel)
+        runCurrent()
+        roomRepo.completeRoom(RoomResult.Failure(ApiError.NetworkError))
+        messageRepo.emitMessages(RoomMessagesResult.Success(emptyList()))
+        advanceUntilIdle()
+        assertEquals(RoomContent.Error, viewModel.uiState.value.content)
+        viewModel.onInputChange("draft")
+        runCurrent()
+
+        viewModel.retry()
+        runCurrent()
+
+        assertEquals(RoomContent.Loading, viewModel.uiState.value.content)
+        assertEquals("draft", viewModel.uiState.value.input)
+    }
+
+    // 進背景（collector 停止超過 5 秒）再回來：content 用 Lazily，不重抓、不閃 Loading
+    @Test
+    fun background_returnDoesNotReload() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = newViewModel()
+        val collector = collectUiState(viewModel)
+        completeLoad()
+        assertTrue(viewModel.uiState.value.content is RoomContent.Loaded)
+
+        collector.cancel()
+        advanceTimeBy(10_000)
+        collectUiState(viewModel)
+        runCurrent()
+
+        assertTrue(viewModel.uiState.value.content is RoomContent.Loaded)
+        assertEquals(1, roomRepo.roomCalls.size)
     }
 
     // ---- availability ----
@@ -235,7 +280,7 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         completeLoad()
 
-        assertEquals(SendAvailability.Allowed, viewModel.loaded().availability)
+        assertEquals(SendAvailability.Allowed, viewModel.uiState.value.availability)
     }
 
     @Test
@@ -245,7 +290,7 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         completeLoad()
 
-        assertEquals(SendAvailability.LoginRequired, viewModel.loaded().availability)
+        assertEquals(SendAvailability.LoginRequired, viewModel.uiState.value.availability)
     }
 
     @Test
@@ -254,11 +299,11 @@ class RoomViewModelTest {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
-        assertEquals(SendAvailability.Unavailable, viewModel.loaded().availability)
+        assertEquals(SendAvailability.Unavailable, viewModel.uiState.value.availability)
 
         userRepo.current.value = CurrentUser.Failed(ApiError.NetworkError)
         advanceUntilIdle()
-        assertEquals(SendAvailability.Unavailable, viewModel.loaded().availability)
+        assertEquals(SendAvailability.Unavailable, viewModel.uiState.value.availability)
     }
 
     // 登入後 Guest → Loaded：availability 跟著變，訊息和輸入不能掉
@@ -273,10 +318,9 @@ class RoomViewModelTest {
         userRepo.current.value = CurrentUser.Loaded(user)
         advanceUntilIdle()
 
-        val state = viewModel.loaded()
-        assertEquals(SendAvailability.Allowed, state.availability)
-        assertEquals("draft", state.input)
-        assertEquals(listOf(1L, 2L, 3L), state.messages.map { it.id })
+        assertEquals(SendAvailability.Allowed, viewModel.uiState.value.availability)
+        assertEquals("draft", viewModel.uiState.value.input)
+        assertEquals(listOf(1L, 2L, 3L), viewModel.loaded().messages.map { it.id })
     }
 
     // ---- send ----
@@ -290,22 +334,27 @@ class RoomViewModelTest {
     }
 
     @Test
-    fun send_success_mergesMessageAndClearsInput() = runTest(mainDispatcherRule.testDispatcher) {
+    fun send_success_clearsInputAndListComesFromRepository() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
         viewModel.onInputChange("  hi  ")
 
         viewModel.send()
         runCurrent()
-        assertTrue(viewModel.loaded().isSending)
+        assertTrue(viewModel.uiState.value.isSending)
         assertEquals(listOf("a1" to "  hi  "), messageRepo.sendCalls)
 
         messageRepo.completeSend(SendMessageResult.Success(msg(4, "  hi  ")))
         advanceUntilIdle()
 
-        val state = viewModel.loaded()
-        assertEquals(listOf(1L, 2L, 3L, 4L), state.messages.map { it.id })
-        assertEquals("", state.input)
-        assertFalse(state.isSending)
+        assertEquals("", viewModel.uiState.value.input)
+        assertFalse(viewModel.uiState.value.isSending)
+        // ViewModel 自己不合併：repository emit 之前 list 不變
+        assertEquals(listOf(1L, 2L, 3L), viewModel.loaded().messages.map { it.id })
+
+        // list 由 repository 自己 emit 新的，不是 ViewModel 合併
+        messageRepo.emitMessages(RoomMessagesResult.Success(listOf(msg(1), msg(2), msg(3), msg(4, "  hi  "))))
+        advanceUntilIdle()
+        assertEquals(listOf(1L, 2L, 3L, 4L), viewModel.loaded().messages.map { it.id })
     }
 
     @Test
@@ -319,7 +368,7 @@ class RoomViewModelTest {
         messageRepo.completeSend(error)
         advanceUntilIdle()
 
-        val state = viewModel.loaded()
+        val state = viewModel.uiState.value
         assertEquals(error, state.sendError)
         assertEquals("hi", state.input)
         assertFalse(state.isSending)
@@ -336,9 +385,28 @@ class RoomViewModelTest {
         messageRepo.completeSend(error)
         advanceUntilIdle()
 
-        val state = viewModel.loaded()
+        val state = viewModel.uiState.value
         assertEquals(error, state.sendError)
         assertEquals("hi", state.input)
+    }
+
+    // 送出失敗後 sendError 還在、輸入沒改：可以直接再送（sendEnabled 不看 sendError）
+    @Test
+    fun send_afterError_canSendAgainWithoutEditing() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedAsUser()
+        viewModel.onInputChange("hi")
+        viewModel.send()
+        runCurrent()
+        messageRepo.completeSend(SendMessageResult.RateLimited(30))
+        advanceUntilIdle()
+        assertEquals(SendMessageResult.RateLimited(30), viewModel.uiState.value.sendError)
+
+        viewModel.send()
+        runCurrent()
+
+        // 再送一次時，上一次的錯誤要先清掉
+        assertEquals(null, viewModel.uiState.value.sendError)
+        assertEquals(listOf("a1" to "hi", "a1" to "hi"), messageRepo.sendCalls)
     }
 
     // RoomNotFound 只顯示錯誤，不把整頁切成 NotFound
@@ -352,7 +420,7 @@ class RoomViewModelTest {
         messageRepo.completeSend(SendMessageResult.RoomNotFound)
         advanceUntilIdle()
 
-        assertEquals(SendMessageResult.RoomNotFound, viewModel.loaded().sendError)
+        assertEquals(SendMessageResult.RoomNotFound, viewModel.uiState.value.sendError)
     }
 
     @Test
@@ -366,7 +434,7 @@ class RoomViewModelTest {
         messageRepo.completeSend(error)
         advanceUntilIdle()
 
-        val state = viewModel.loaded()
+        val state = viewModel.uiState.value
         assertEquals(error, state.sendError)
         assertEquals("hi", state.input)
     }
@@ -389,6 +457,21 @@ class RoomViewModelTest {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
+        viewModel.onInputChange("hi")
+
+        viewModel.send()
+        runCurrent()
+
+        assertEquals(0, messageRepo.sendCalls.size)
+    }
+
+    // 內容還在載入：send() 不能打 use case（和送出按鈕同一套 sendEnabled）
+    @Test
+    fun send_whileLoading_doesNotCallUseCase() = runTest(mainDispatcherRule.testDispatcher) {
+        userRepo.current.value = CurrentUser.Loaded(user)
+        val viewModel = newViewModel()
+        collectUiState(viewModel)
+        runCurrent()
         viewModel.onInputChange("hi")
 
         viewModel.send()
@@ -444,13 +527,13 @@ class RoomViewModelTest {
         runCurrent()
         messageRepo.completeSend(SendMessageResult.RoomNotFound)
         advanceUntilIdle()
-        assertEquals(SendMessageResult.RoomNotFound, viewModel.loaded().sendError)
+        assertEquals(SendMessageResult.RoomNotFound, viewModel.uiState.value.sendError)
 
         viewModel.onInputChange("hi!")
         // uiState 可能是 combine + stateIn 出來的，要讓 dispatcher 跑過才會反映剛寫入的值
         runCurrent()
 
-        assertEquals(null, viewModel.loaded().sendError)
-        assertEquals("hi!", viewModel.loaded().input)
+        assertEquals(null, viewModel.uiState.value.sendError)
+        assertEquals("hi!", viewModel.uiState.value.input)
     }
 }

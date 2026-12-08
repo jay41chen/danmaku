@@ -58,8 +58,8 @@ internal class MessageRepositoryImpl @Inject constructor(
             .filterNotNull()
     }
 
-    // 歷史訊息：保留 server 的順序（新的在前）；404 room_not_found 轉成 NotFound，其他失敗原樣帶上去
-    override suspend fun history(publicId: String): RoomMessagesResult {
+    // 歷史訊息（只給 roomMessages 與測試用，不是 domain 介面的一部分）：保留 server 的順序（新的在前）；404 room_not_found 轉成 NotFound，其他失敗原樣帶上去
+    internal suspend fun history(publicId: String): RoomMessagesResult {
         return when (val result = remoteSource.history(publicId)) {
             is ApiResult.Success -> RoomMessagesResult.Success(result.value.map { it.toMessage() })
             is ApiResult.Failure -> {

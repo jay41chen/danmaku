@@ -7,6 +7,7 @@ import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -18,6 +19,7 @@ import org.junit.Test
 
 // 用 fake AuthRepository 驅動登入狀態與 /me 的完成時機；application scope 用 backgroundScope
 // backgroundScope 的工作不會被 advanceUntilIdle 執行（它只等前景工作），所以推進一律用 runCurrent
+@OptIn(ExperimentalCoroutinesApi::class)
 class UserRepositoryImplTest {
 
     // isLoggedIn 用 SharedFlow（不是 StateFlow），這樣才能重複發出同樣的 true；

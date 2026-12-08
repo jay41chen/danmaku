@@ -81,12 +81,13 @@ fun RoomScreen(
     onLoginClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val content = state.content
     Scaffold(
         modifier = modifier,
         topBar = {
             TopAppBar(
                 title = {
-                    if (state is RoomUiState.Loaded) Text(state.detail.room.name)
+                    if (content is RoomContent.Loaded) Text(content.detail.room.name)
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -99,7 +100,7 @@ fun RoomScreen(
             )
         },
     ) { innerPadding ->
-        if (state is RoomUiState.Loaded) {
+        if (content is RoomContent.Loaded) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -108,11 +109,11 @@ fun RoomScreen(
                     .imePadding(),
             ) {
                 Text(
-                    text = stringResource(R.string.room_owner, state.detail.ownerUsername),
+                    text = stringResource(R.string.room_owner, content.detail.ownerUsername),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
-                MessageList(messages = state.messages, modifier = Modifier.weight(1f))
+                MessageList(messages = content.messages, modifier = Modifier.weight(1f))
                 Composer(
                     input = state.input,
                     isSending = state.isSending,
@@ -133,10 +134,10 @@ fun RoomScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                when (state) {
-                    RoomUiState.Loading -> CircularProgressIndicator()
-                    RoomUiState.NotFound -> Text(stringResource(R.string.room_not_found))
-                    RoomUiState.Error -> {
+                when (content) {
+                    RoomContent.Loading -> CircularProgressIndicator()
+                    RoomContent.NotFound -> Text(stringResource(R.string.room_not_found))
+                    RoomContent.Error -> {
                         Text(
                             text = stringResource(R.string.room_error),
                             color = MaterialTheme.colorScheme.error,
@@ -144,7 +145,7 @@ fun RoomScreen(
                         Button(onClick = onRetry) { Text(stringResource(R.string.home_retry)) }
                     }
 
-                    is RoomUiState.Loaded -> Unit
+                    is RoomContent.Loaded -> Unit
                 }
             }
         }
@@ -283,7 +284,7 @@ private val previewMessages = listOf(
 private fun RoomScreenLoadingPreview() {
     DanmakuTheme {
         RoomScreen(
-            state = RoomUiState.Loading,
+            state = RoomUiState(content = RoomContent.Loading),
             onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
         )
     }
@@ -294,9 +295,8 @@ private fun RoomScreenLoadingPreview() {
 private fun RoomScreenLoadedPreview() {
     DanmakuTheme {
         RoomScreen(
-            state = RoomUiState.Loaded(
-                previewDetail,
-                previewMessages,
+            state = RoomUiState(
+                content = RoomContent.Loaded(previewDetail, previewMessages),
                 input = "hi",
                 availability = SendAvailability.Allowed,
             ),
@@ -310,9 +310,8 @@ private fun RoomScreenLoadedPreview() {
 private fun RoomScreenGuestPreview() {
     DanmakuTheme {
         RoomScreen(
-            state = RoomUiState.Loaded(
-                previewDetail,
-                previewMessages,
+            state = RoomUiState(
+                content = RoomContent.Loaded(previewDetail, previewMessages),
                 availability = SendAvailability.LoginRequired,
             ),
             onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
@@ -325,7 +324,7 @@ private fun RoomScreenGuestPreview() {
 private fun RoomScreenNotFoundPreview() {
     DanmakuTheme {
         RoomScreen(
-            state = RoomUiState.NotFound,
+            state = RoomUiState(content = RoomContent.NotFound),
             onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
         )
     }
@@ -336,7 +335,7 @@ private fun RoomScreenNotFoundPreview() {
 private fun RoomScreenErrorPreview() {
     DanmakuTheme {
         RoomScreen(
-            state = RoomUiState.Error,
+            state = RoomUiState(content = RoomContent.Error),
             onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
         )
     }

@@ -1,9 +1,9 @@
 package io.github.jay41chen.danmaku.domain.model
 
-// 作為 roomMessages 的元素時，Success 會重複 emit，且 list 依 id 由小到大排序；
-// 由 history() 回傳時仍保留 server 順序（新的在前）
+// roomMessages 的元素：Success 的 messages 依 id 由小到大排序（由 data 層排序），每次有變動就重新 emit；
+// NotFound 表示房間不存在；Failure 帶 ApiError
 sealed interface RoomMessagesResult {
-    // server 回傳的順序（新的在前）原樣帶上去，排序由 mergeMessages 處理
+    // messages 依 id 由小到大排序，由 data 層處理
     data class Success(val messages: List<Message>) : RoomMessagesResult
     // server 回 404 room_not_found：房間不存在（與一般失敗分開，UI 不給重試）
     data object NotFound : RoomMessagesResult

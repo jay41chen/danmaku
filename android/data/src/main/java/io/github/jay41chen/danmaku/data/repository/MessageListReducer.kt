@@ -2,7 +2,6 @@ package io.github.jay41chen.danmaku.data.repository
 
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
-import io.github.jay41chen.danmaku.domain.model.mergeMessages
 
 // 會改變房間訊息 list 的事件（roomMessages 管線的輸入），用「發生了什麼事」命名
 internal sealed interface MessageEvent {
