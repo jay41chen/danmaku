@@ -4,6 +4,8 @@ import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 // ViewModel 測試共用：history(publicId)、send(publicId, content) 會卡在 deferred 上，
 // 等測試用 completeHistory、completeSend 手動完成；calls 記錄每次收到的參數
@@ -38,4 +40,7 @@ class FakeMessageRepository : MessageRepository {
         pendingSend.complete(result)
         pendingSend = CompletableDeferred()
     }
+
+    // B2a-2 再補
+    override fun roomMessages(publicId: String): Flow<RoomMessagesResult> = emptyFlow()
 }

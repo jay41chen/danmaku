@@ -28,7 +28,8 @@ abstract class DataModule {
     @Singleton
     internal abstract fun bindRoomRepository(roomRepo: RoomRepositoryImpl): RoomRepository
 
-    // 訊息歷史與發送是無狀態的呼叫，沒有要共用的快取，生命週期跟 RoomRepository 一樣取整個 app
+    // 必須 @Singleton：send() 與 roomMessages() 要共用同一條 localSends 管道；
+    // 沒有 @Singleton 的話，send 會送進另一個 instance 的管道，訊息永遠不會出現在 list；單元測試測不出少了 @Singleton
     @Binds
     @Singleton
     internal abstract fun bindMessageRepository(impl: MessageRepositoryImpl): MessageRepository
