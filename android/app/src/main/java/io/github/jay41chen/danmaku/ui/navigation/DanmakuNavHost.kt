@@ -65,7 +65,13 @@ private fun EntryProviderScope<AppKey>.appEntries(onEvent: (NavEvent) -> Unit) {
             onLoginClick = { onEvent(NavEvent.OpenLogin) },
         )
     }
-    entry<AppKey.Room> { key -> RoomRoute(key.publicId, onBack = { onEvent(NavEvent.Back) }) }
+    entry<AppKey.Room> { key ->
+        RoomRoute(
+            key.publicId,
+            onBack = { onEvent(NavEvent.Back) },
+            onLoginClick = { onEvent(NavEvent.OpenLogin) },
+        )
+    }
     entry<AppKey.CreateRoom> {
         CreateRoomRoute(
             onBack = { onEvent(NavEvent.Back) },

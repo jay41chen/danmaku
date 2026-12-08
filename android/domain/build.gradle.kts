@@ -24,4 +24,5 @@ dependencies {
     // PagingData 出現在 domain 的公開介面（RoomRepository.rooms），依賴 domain 的模組也要看得到 → api
     // paging-common 是純 Kotlin、不含 Android（Compose 用的 paging-compose 才在 app）
     api(libs.androidx.paging.common)
+    testImplementation(libs.junit)
 }

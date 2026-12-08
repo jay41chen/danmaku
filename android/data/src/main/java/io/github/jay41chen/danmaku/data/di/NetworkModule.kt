@@ -6,6 +6,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.github.jay41chen.danmaku.data.BuildConfig
 import io.github.jay41chen.danmaku.data.remote.AuthApi
+import io.github.jay41chen.danmaku.data.remote.MessageApi
 import io.github.jay41chen.danmaku.data.remote.RoomApi
 import io.github.jay41chen.danmaku.data.remote.TokenApi
 import io.github.jay41chen.danmaku.data.remote.adapter.ApiResultCallAdapterFactory
@@ -97,6 +98,12 @@ object NetworkModule {
     @Singleton
     fun provideRoomApi(@ApiClient retrofit: Retrofit): RoomApi {
         return retrofit.create(RoomApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideMessageApi(@ApiClient retrofit: Retrofit): MessageApi {
+        return retrofit.create(MessageApi::class.java)
     }
 
     @Provides

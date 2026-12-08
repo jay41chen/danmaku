@@ -7,9 +7,11 @@ import dagger.hilt.components.SingletonComponent
 import io.github.jay41chen.danmaku.data.local.DataStoreTokenLocalDataSource
 import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.repository.AuthRepositoryImpl
+import io.github.jay41chen.danmaku.data.repository.MessageRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.RoomRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.UserRepositoryImpl
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
+import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import io.github.jay41chen.danmaku.domain.repository.RoomRepository
 import io.github.jay41chen.danmaku.domain.repository.UserRepository
 import javax.inject.Singleton
@@ -25,6 +27,11 @@ abstract class DataModule {
     @Binds
     @Singleton
     internal abstract fun bindRoomRepository(roomRepo: RoomRepositoryImpl): RoomRepository
+
+    // 訊息歷史與發送是無狀態的呼叫，沒有要共用的快取，生命週期跟 RoomRepository 一樣取整個 app
+    @Binds
+    @Singleton
+    internal abstract fun bindMessageRepository(impl: MessageRepositoryImpl): MessageRepository
 
     @Binds
     @Singleton
