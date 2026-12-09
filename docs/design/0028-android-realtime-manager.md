@@ -3,7 +3,9 @@
 **Status**: Accepted (2026-12-06). Covers where the realtime connection lives. The "Account-bound state" rule is
 amended by [0029](0029-android-guest-mode-and-current-user.md): the current user is held in a `@Singleton` as a
 session-driven Flow. Amended 2026-12-07 (see the last section): the manager's account-bound state follows the session
-as well, no custom Hilt component, and the server check on switching users within one connection is done.
+as well, no custom Hilt component, and the server check on switching users within one connection is done. How ViewModels consume room events
+(left to B2 in the table below) is settled in [0030](0030-android-room-message-pipeline.md): `roomEvents(publicId)`, with
+frames tagged by the room confirmed in `join_ok` / `leave_ok`.
 
 ## Context
 
