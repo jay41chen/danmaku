@@ -7,6 +7,7 @@ import io.github.jay41chen.danmaku.data.remote.TokenApi
 import io.github.jay41chen.danmaku.data.remote.dto.RefreshRequest
 import io.github.jay41chen.danmaku.data.remote.dto.TokenResponse
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
+import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.Message
 import kotlinx.coroutines.CancellationException
@@ -128,9 +129,14 @@ class RealtimeManagerTest {
         @Volatile
         var gate: CompletableDeferred<Unit>? = null
 
+        // true 時 refresh 回暫時性失敗（沒網路），token 不會變
+        @Volatile
+        var failRefresh = false
+
         override suspend fun refresh(request: RefreshRequest): ApiResult<TokenResponse> {
             refreshCalls.trySend(request.refreshToken)
             gate?.await()
+            if (failRefresh) return ApiResult.Failure(ApiError.NetworkError)
             return ApiResult.Success(TokenResponse("t2", "r2", 900))
         }
 
@@ -383,6 +389,70 @@ class RealtimeManagerTest {
             conn.sendText("""{"type":"error","payload":{"code":"ws_auth_expired","message":"x"}}""")
             assertEquals("r1", fakeTokenApi.refreshCalls.receive())
             assertEquals("t2", conn.expect("auth").field("token"))
+        } finally {
+            collected.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證 server 拒絕 auth、refresh 成功後新 auth 又被拒絕（中間沒有 AuthOk）：只 refresh 一次，不會無限迴圈
+    @Test
+    fun authRejectedTwiceWithoutAuthOk_refreshesOnlyOnce() = runWs {
+        tokenSource.save(AuthToken("t1", "r1", 0L))
+        val conn = enqueueConn()
+        val collected = collectRoom("A")
+        try {
+            conn.expect("auth")
+            conn.expect("join")
+            conn.sendText("""{"type":"error","payload":{"code":"ws_auth_expired","message":"x"}}""")
+            assertEquals("r1", fakeTokenApi.refreshCalls.receive())
+            assertEquals("t2", conn.expect("auth").field("token"))
+            conn.sendText("""{"type":"error","payload":{"code":"ws_auth_expired","message":"x"}}""")
+            // 等一段時間，確認沒有第二次 refresh
+            assertNull(withTimeoutOrNull(QUIET_MS) { fakeTokenApi.refreshCalls.receive() })
+        } finally {
+            collected.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證中間收到 AuthOk 之後，再被拒絕時又可以 refresh
+    @Test
+    fun authOkBetweenRejections_refreshesAgain() = runWs {
+        tokenSource.save(AuthToken("t1", "r1", 0L))
+        val conn = enqueueConn()
+        val collected = collectRoom("A")
+        try {
+            conn.expect("auth")
+            conn.expect("join")
+            conn.sendText("""{"type":"error","payload":{"code":"ws_auth_expired","message":"x"}}""")
+            assertEquals("r1", fakeTokenApi.refreshCalls.receive())
+            assertEquals("t2", conn.expect("auth").field("token"))
+            conn.sendText("""{"type":"auth_ok","payload":{}}""")
+            conn.sendText("""{"type":"error","payload":{"code":"ws_auth_expired","message":"x"}}""")
+            assertEquals("r2", fakeTokenApi.refreshCalls.receive())
+        } finally {
+            collected.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證 refresh 失敗（沒網路）時額度會還回去：之後拿到新 token、新 auth 又被拒絕，可以再 refresh
+    @Test
+    fun refreshFailed_quotaReturned_refreshesAgainAfterNewToken() = runWs {
+        tokenSource.save(AuthToken("t1", "r1", 0L))
+        fakeTokenApi.failRefresh = true
+        val conn = enqueueConn()
+        val collected = collectRoom("A")
+        try {
+            conn.expect("auth")
+            conn.expect("join")
+            conn.sendText("""{"type":"error","payload":{"code":"ws_auth_expired","message":"x"}}""")
+            assertEquals("r1", fakeTokenApi.refreshCalls.receive())
+            // 失敗時 token 沒變 → 不會送新 auth
+            conn.assertQuiet()
+            // 新 token 進來（例如 HTTP 那邊 refresh 成功）→ 送新 auth，又被拒絕 → 額度已還，可以再 refresh
+            tokenSource.save(AuthToken("t3", "r3", 0L))
+            assertEquals("t3", conn.expect("auth").field("token"))
+            conn.sendText("""{"type":"error","payload":{"code":"ws_auth_expired","message":"x"}}""")
+            assertEquals("r3", fakeTokenApi.refreshCalls.receive())
         } finally {
             collected.job.cancelAndJoin()
         }

@@ -1,5 +1,6 @@
 package io.github.jay41chen.danmaku.data.remote.realtime
 
+import android.util.Log
 import io.github.jay41chen.danmaku.data.di.ApplicationScope
 import io.github.jay41chen.danmaku.data.di.BaseUrl
 import io.github.jay41chen.danmaku.data.di.TokenClient
@@ -9,7 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,10 +40,14 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
+
+private const val TAG = "RealtimeManager"
 
 // 全 app 共用的一條即時連線（ADR 0028）：有人 collect roomEvents 時開連線、都沒人時關
 @Singleton
@@ -154,10 +161,19 @@ internal class RealtimeManager @Inject constructor(
                 }
             }
             .retryWhen { cause, _ ->
+                // collector 已經被取消就在這裡停下，不要再多開一條 socket：
+                // ReconnectAsGuest 分支沒有 suspension point（沒有 delay），登出重連跟取消同時發生時會直接重新訂閱 oneSocket()；
+                // 另一個分支的 delay 本來就會檢查取消
+                currentCoroutineContext().ensureActive()
                 when (cause) {
                     // 登出是正常操作不是失敗：立刻重連、不 backoff、計數不變
                     is ReconnectAsGuest -> {}
                     else -> {
+                        // 預期內的失敗不 log：連線失敗（OkHttp 的 IOException，含非 101 的 upgrade ProtocolException）、server 關閉都是常態，log 會刷屏；
+                        // 其他例外多半是程式 bug，不 log 的話會被無限重試而完全看不到
+                        if (cause !is IOException && cause !is ServerClosed) {
+                            Log.e(TAG, "realtime connection failed unexpectedly", cause)
+                        }
                         // 先 delay 再加：第一次失敗等 backoff(0)
                         delay(config.backoff(failTimes))
                         failTimes += 1
@@ -266,6 +282,9 @@ internal class RealtimeManager @Inject constructor(
         val rejectedRoom = MutableStateFlow<String?>(null)
         // 同步 coroutine 永遠不會自己結束；要留著 Job，socket 結束時才能取消它
         var syncJob: Job? = null
+        // 這條連線自上次 AuthOk 之後是否已經 refresh 過：
+        // 要用 AtomicBoolean，因為有兩個 coroutine 會寫它：frame handler（設 true / AuthOk 時設 false），以及 app scope 裡的 refresh coroutine（refresh 失敗時還回額度）
+        val refreshedSinceAuthOk = AtomicBoolean(false)
 
         // 這個 collect 被取消時，callbackFlow 停在 awaitClose 的地方被取消 → 執行 awaitClose 的 lambda → socket.close(1000)（見 WebSocketEvents.kt）
         wsClient.webSocketEvents(request).collect { event ->
@@ -279,7 +298,7 @@ internal class RealtimeManager @Inject constructor(
                 }
 
                 is SocketEvent.TextReceived -> {
-                    // 解不出來的 frame 直接略過（data 層不用 Android Log；也絕不能把 token 印出來）
+                    // 解不出來的 frame 直接略過（絕不能把 token 印出來）
                     val frame = decodeServerFrame(json, event.text) ?: return@collect
 
                     if (frame is ServerFrame.Error && frame.code in AUTH_ERROR_CODES) {
@@ -289,8 +308,20 @@ internal class RealtimeManager @Inject constructor(
                         val sentToken = socketState.value.sentToken
                         // 用 app scope 而不是 channelFlow 的 scope：socket 隨時可能被取消（最後一個 collector 離開、重連、失敗）；
                         // refresh 做到一半被取消，若 server 已輪替 refresh token 但還沒存到本機，下次會拿舊的去 refresh，被 server 當成盜用而撤銷全部 session
-                        if (sentToken != null) scope.launch { tokenSessionManager.refresh(sentToken) }
+                        // 每條連線在收到 AuthOk 之前最多 refresh 一次：server 一直拒絕、/refresh 卻一直成功時，
+                        // 不擋的話會變成 auth ↔ refresh 無限迴圈，而且每圈都輪替 refresh token；
+                        // 已 refresh 過就不再 refresh，這條連線維持訪客，直到重連，或新 token 的 auth 被 server 接受（收到 AuthOk 才重設）
+                        if (sentToken != null && refreshedSinceAuthOk.compareAndSet(false, true)) {
+                            scope.launch {
+                                // refresh 失敗（回 null，例如沒網路）要把額度還回去，否則一次暫時性失敗就用掉這條連線唯一的機會；
+                                // 還額度不會重啟迴圈：失敗時 token 沒變，reconcile 只在 desired.token != sentToken 時才送 auth，所以不會有新的 auth，也就不會再收到新的拒絕
+                                if (tokenSessionManager.refresh(sentToken) == null) refreshedSinceAuthOk.set(false)
+                            }
+                        }
                     }
+
+                    // server 接受 auth 了：之後再被拒絕才又允許 refresh 一次
+                    if (frame is ServerFrame.AuthOk) refreshedSinceAuthOk.set(false)
 
                     // 先套用 frame 再標記房間：JoinOk(B) 要標成 B，B2c 靠它知道該重抓歷史
                     confirmedRoom.value = nextConfirmedRoom(confirmedRoom.value, frame)
@@ -317,7 +348,7 @@ internal class RealtimeManager @Inject constructor(
         syncJob?.cancel()
         // 讓 connection() 的 retryWhen 看到「這條連線結束了」，而不是上游正常完成
         // 通常 collector 取消時不會跑到這裡：取消會讓上面的 collect 丟 CancellationException，直接跳出 channelFlow；
-        // 就算取消剛好發生在 collect 返回之後、這行 throw 之前，retryWhen 的 delay 在已取消的 coroutine 上會丟 CancellationException，所以一樣不會重連
+        // 就算取消剛好發生在 collect 返回之後、這行 throw 之前，retryWhen 第一行的 ensureActive() 會先停下（delay 也會丟 CancellationException），所以一樣不會重連
         throw ServerClosed()
     }
 
