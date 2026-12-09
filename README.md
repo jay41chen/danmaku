@@ -174,8 +174,9 @@ rotation, rooms with a paginated room list, cross-server viewer counts with a po
 roles and shadow bans, rate limiting, observability, a load-test baseline (writes stay synchronous), server
 CI, scripted fault scenarios with fixes for each, the hardening described above, and an Android client
 (Compose, Hilt) with login, token refresh, session-driven navigation, a room list with create room, guest
-browsing, and a room page with message history and sending. Next: real-time messages over WebSocket and the danmaku
-layer on the client, then bringing production back with minimal monitoring. See the
+browsing, and a room page with message history, sending, and real-time messages over WebSocket (shadow-ban removal
+included). Next: reconnection and background handling on the client and the danmaku layer, then bringing production
+back with minimal monitoring. See the
 [milestones in ROADMAP.md](ROADMAP.md#milestones2026-11-03-訂暫定) (in Chinese).
 
 ## Getting started

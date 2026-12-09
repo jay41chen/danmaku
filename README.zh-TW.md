@@ -126,7 +126,7 @@ flowchart LR
 
 ## 進度
 
-2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正、上面那些強化，以及 Android client（Compose、Hilt）的登入、token refresh、由登入狀態驅動的導航、房間列表與建房、訪客瀏覽，以及房間頁的歷史訊息與發彈幕。接下來：client 透過 WebSocket 即時收彈幕和彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
+2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正、上面那些強化，以及 Android client（Compose、Hilt）的登入、token refresh、由登入狀態驅動的導航、房間列表與建房、訪客瀏覽，以及房間頁的歷史訊息、發彈幕與透過 WebSocket 即時收彈幕（含 shadow ban 移除）。接下來：client 的重連與背景處理、彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
 
 ## Tech Stack
 
