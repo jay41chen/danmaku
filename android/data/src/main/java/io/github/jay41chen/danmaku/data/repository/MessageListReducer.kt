@@ -21,81 +21,114 @@ internal sealed interface MessageEvent {
     data class UserHidden(val userId: Long) : MessageEvent
 }
 
+// 房間訊息 list 的完整狀態（scan 的累加值）；除了畫面上的 list，還記住「順序不同也要算出同一份結果」需要的資訊
+internal data class RoomMessagesState(
+    // 畫面上的結果；null = 還沒有 list（歷史還沒回來）
+    val result: RoomMessagesResult?,
+    // 在這間房被 user_hidden 的使用者；之後才回來的歷史要把他們的訊息濾掉
+    val hiddenUserIds: Set<Long>,
+    // 還沒有 list 時收到的 Sent / Received 訊息；歷史回來時一起併進去
+    val pending: List<Message>,
+) {
+    companion object {
+        val Initial = RoomMessagesState(null, emptySet(), emptyList())
+    }
+}
+
 /**
- * 把一個事件套用到房間的訊息 list 上，算出新的狀態。
+ * 把一個事件套用到房間的訊息狀態上，算出新的狀態。
  *
- * 用法：[MessageRepositoryImpl.roomMessages] 裡給 `scan` 當累加函式，每收到一個事件就呼叫一次，
- * 回傳值 emit 給 ViewModel 顯示：
- * ```
- * events.scan(null) { previous, event -> applyMessageEvent(previous, event) }.filterNotNull()
- * ```
- *
- * @param previous 上一次的回傳值；null 代表歷史還沒回來。
+ * @param previous 上一次的回傳值；[RoomMessagesState.Initial] 代表什麼都還沒收到。
  * @param event 這次收到的事件；只會是這間房的（依房間過濾是呼叫端的工作，這裡不看 [MessageEvent.Sent.publicId]）。
- * @return 新的狀態；null 代表還沒有東西可以顯示（呼叫端會濾掉）。
+ * @return 新的狀態；其中 result 為 null 代表還沒有東西可以顯示（呼叫端會濾掉）。
  * @see ApplyMessageEventTest 各種情況的輸入和輸出範例
  */
 internal fun applyMessageEvent(
-    previous: RoomMessagesResult?,
+    previous: RoomMessagesState,
     event: MessageEvent,
-): RoomMessagesResult? {
-    // currentMsgs 的三種值代表三種畫面狀態，不能混用：
-    //   null           → 畫面上沒有 list（previous 是 null / NotFound / Failure）：失敗要顯示出來、送出不能套
-    //   emptyList()    → 有 list 但還沒有訊息（Success([])，例如還沒人說話的房間）：失敗要忽略、送出可以加進去
-    //   有內容的 list  → 有 list 有訊息：同上
-    // 所以「沒有 list」只能用 null 表示。如果用 emptyList() 代表沒有，空房間重抓失敗時會被當成「沒有 list」而變成錯誤頁，
-    // 送出也會在沒有歷史時建出一份只有一則訊息、看起來卻像完整的 list。
-    val currentMsgs = if (previous is RoomMessagesResult.Success) {
-        previous.messages
+): RoomMessagesState {
+    // 目前畫面上的訊息；null = 還沒有 list（歷史還沒回來，或抓失敗後只有錯誤頁）、emptyList = 有 list 但房間沒有訊息、非空 = 有訊息，三者是不同的畫面狀態
+    val currentMsgs = if (previous.result is RoomMessagesResult.Success) {
+        previous.result.messages
     } else {
         null
     }
-    return when (event) {
-        is MessageEvent.HistoryFailed -> {
-            // 抓歷史失敗：畫面上已經有 list 就維持那份 list，不能因為一次失敗（例如 B2c 的 resync 重抓）把已經顯示的訊息換成錯誤頁；
-            // 還沒有 list（載入中、找不到房間、上次也失敗）才把這次的失敗顯示出來
-            if (currentMsgs != null) {
-                RoomMessagesResult.Success(currentMsgs)
-            } else {
-                event.result
-            }
+    val result = when (event) {
+        is MessageEvent.HistoryFailed -> if (currentMsgs != null) {
+            // 已經有 list 就保留：一次失敗（例如 resync 重抓）不能把顯示中的訊息換成錯誤頁
+            previous
+        } else {
+            previous.copy(
+                result = event.result
+            )
         }
 
         is MessageEvent.HistoryLoaded -> {
-            // 歷史是快照（整間房最新的訊息），所以不管之前有沒有 list 都能用：沒有就從空的開始，有就合併（同 id 以這次為準）
-            RoomMessagesResult.Success(mergeMessages(currentMsgs ?: emptyList(), event.messages))
+            // 歷史是快照，有沒有 list 都能用（沒有 list 時 currentMsgs 當空的）；
+            // 合併前先濾掉被隱藏者：晚回來的 GET 可能是 server 在 ban 之前就處理好的，不濾會把已移除的訊息加回來；
+            // pending 一起併入（list 第一次出現的時刻）
+            val incoming = (event.messages + previous.pending)
+                .filterNot { msg -> previous.hiddenUserIds.contains(msg.userId) }
+            val merged = mergeMessages(currentMsgs ?: emptyList(), incoming)
+
+            previous.copy(
+                result = RoomMessagesResult.Success(messages = merged),
+                // pending 已併進 list，清空
+                pending = emptyList(),
+            )
         }
 
         is MessageEvent.Sent -> {
-            // Sent 只是增加一則訊息（增量），要有 list 才能加：畫面上還沒有 list（載入中、找不到房間、載入失敗）就忽略這則，維持 previous。
-            // 用它從空的建出 list 會缺歷史、看起來卻像完整的
-            if (currentMsgs == null) {
+            // 加進來的訊息一律先過名單：server 沒有 unban frame（解除 ban 只是刪 role、不廣播），所以名單一直留到離開房間，
+            // 不做「收到他的訊息就推論已解除 ban」這種隱含邏輯；代價：被解除 ban 的人新舊訊息都要重新進房才看得到；
+            // 順便擋掉 ban 前一瞬間發出、廣播卻晚於 user_hidden 到的訊息
+            if (previous.hiddenUserIds.contains(event.message.userId)) {
                 previous
+            } else if (currentMsgs == null) {
+                // 畫面上還沒有 list（歷史還沒回來），先放 pending：增量不能自己建出 list，看起來會像完整的；用 mergeMessages 去重
+                val pendingIds = mergeMessages(previous.pending, listOf(event.message))
+                previous.copy(
+                    pending = pendingIds,
+                )
             } else {
-                RoomMessagesResult.Success(mergeMessages(currentMsgs, listOf(event.message)))
+                val msg = mergeMessages(currentMsgs, listOf(event.message))
+                previous.copy(result = RoomMessagesResult.Success(messages = msg))
             }
         }
 
         is MessageEvent.Received -> {
-            // WS 收到的訊息是增量，同 Sent：畫面上沒有 list 就忽略；有就合併。自己送出的會同時從 POST 回應和 WS 回送進來，靠 mergeMessages 依 id 去重
-            if (currentMsgs == null) {
+            // 同 Sent：先過名單（名單不會解除，理由見 Sent）
+            if (previous.hiddenUserIds.contains(event.message.userId)) {
                 previous
+            } else if (currentMsgs == null) {
+                // 同 Sent：沒有 list 時放 pending
+                val pendingIds = mergeMessages(previous.pending, listOf(event.message))
+                previous.copy(
+                    pending = pendingIds,
+                )
             } else {
-                RoomMessagesResult.Success(mergeMessages(currentMsgs, listOf(event.message)))
+                // 有 list：直接加進去（mergeMessages 依 id 去重）
+                val msg = mergeMessages(currentMsgs, listOf(event.message))
+                previous.copy(result = RoomMessagesResult.Success(messages = msg))
             }
         }
 
         is MessageEvent.UserHidden -> {
-            // 沒有 list 就沒有東西可移除，回傳 previous（不能回 null：會把 NotFound / Failure 清成「還沒載入」）
-            if (currentMsgs == null) {
-                previous
+            // 記進名單，之後晚回來的歷史與新訊息才會被擋（見 HistoryLoaded / Sent）
+            val hiddenUserIds = previous.hiddenUserIds + event.userId
+            // 立刻移除 list 與 pending 裡他的訊息：這個 frame 的目的就是移除畫面上的彈幕（server ws_protocol.go）
+            val newResult = if (currentMsgs != null) {
+                RoomMessagesResult.Success(currentMsgs.filterNot { it.userId == event.userId })
             } else {
-                RoomMessagesResult.Success(
-                    currentMsgs
-                        // 移除被 ban 那個人的訊息；userId 為 null 的訪客訊息不會被誤刪（null 不等於任何 id）
-                        .filterNot { msg -> msg.userId == event.userId }
-                )
+                // 沒有 list 時 result 不動：不能把 NotFound / Failure 清成 null
+                previous.result
             }
+            previous.copy(
+                result = newResult,
+                hiddenUserIds = hiddenUserIds,
+                pending = previous.pending.filterNot { it.userId == event.userId },
+            )
         }
     }
+    return result
 }

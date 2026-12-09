@@ -18,23 +18,34 @@ class ApplyMessageEventTest {
 
     private fun failed(result: RoomMessagesResult) = MessageEvent.HistoryFailed(result)
 
+    // 只有 result 的狀態（hidden、pending 都是空的）
+    private fun stateOf(result: RoomMessagesResult?) = RoomMessagesState(result, emptySet(), emptyList())
+
+    // 套用事件後只看畫面上的結果；previous 只給 result 時，hidden / pending 都是空的
+    private fun applyResult(previous: RoomMessagesResult?, event: MessageEvent): RoomMessagesResult? =
+        applyMessageEvent(stateOf(previous), event).result
+
+    // 依序套用多個事件，回傳最後的狀態
+    private fun applyAll(start: RoomMessagesState, vararg events: MessageEvent): RoomMessagesState =
+        events.fold(start) { state, event -> applyMessageEvent(state, event) }
+
     // 規則：歷史回來時 list 依 id 由小到大排序
     @Test
     fun nullState_historySuccess_isSortedAscending() {
-        assertEquals(success(1, 2, 3), applyMessageEvent(null, loaded(3, 1, 2)))
+        assertEquals(success(1, 2, 3), applyResult(null, loaded(3, 1, 2)))
     }
 
     // 規則：還沒有 list 時，歷史 NotFound 就是 NotFound
     @Test
     fun nullState_historyNotFound_isNotFound() {
-        assertEquals(RoomMessagesResult.NotFound, applyMessageEvent(null, failed(RoomMessagesResult.NotFound)))
+        assertEquals(RoomMessagesResult.NotFound, applyResult(null, failed(RoomMessagesResult.NotFound)))
     }
 
     // 規則：還沒有 list 時，歷史 Failure 就是該 Failure
     @Test
     fun nullState_historyFailure_isThatFailure() {
         val failure = RoomMessagesResult.Failure(ApiError.NetworkError)
-        assertEquals(failure, applyMessageEvent(null, failed(failure)))
+        assertEquals(failure, applyResult(null, failed(failure)))
     }
 
     // 規則：同 id 以新來的為準，其餘合併後排序
@@ -45,40 +56,40 @@ class ApplyMessageEventTest {
 
         assertEquals(
             RoomMessagesResult.Success(listOf(msg(1), msg(2, "new"), msg(3))),
-            applyMessageEvent(state, MessageEvent.HistoryLoaded(incoming.messages)),
+            applyResult(state, MessageEvent.HistoryLoaded(incoming.messages)),
         )
     }
 
     // 規則：已顯示 list 時，refetch 回 NotFound 不能洗掉 list
     @Test
     fun success_historyNotFound_unchanged() {
-        assertEquals(success(1), applyMessageEvent(success(1), failed(RoomMessagesResult.NotFound)))
+        assertEquals(success(1), applyResult(success(1), failed(RoomMessagesResult.NotFound)))
     }
 
     // 規則：已顯示 list 時，refetch 回 Failure 不能洗掉 list
     @Test
     fun success_historyFailure_unchanged() {
         val failure = RoomMessagesResult.Failure(ApiError.NetworkError)
-        assertEquals(success(1), applyMessageEvent(success(1), failed(failure)))
+        assertEquals(success(1), applyResult(success(1), failed(failure)))
     }
 
     // 規則：先前失敗、之後歷史成功，就變成 Success
     @Test
     fun failure_historySuccess_becomesSuccess() {
         val state = RoomMessagesResult.Failure(ApiError.NetworkError)
-        assertEquals(success(1), applyMessageEvent(state, loaded(1)))
+        assertEquals(success(1), applyResult(state, loaded(1)))
     }
 
     // 規則：Success 時收到 Sent，把新訊息併進 list
     @Test
     fun success_sent_appendsMessage() {
-        assertEquals(success(1, 2), applyMessageEvent(success(1), MessageEvent.Sent("p1", msg(2))))
+        assertEquals(success(1, 2), applyResult(success(1), MessageEvent.Sent("p1", msg(2))))
     }
 
     // 規則：Sent 的 id 已在 list 裡就去重
     @Test
     fun success_sentSameId_deduped() {
-        val result = applyMessageEvent(success(1, 2), MessageEvent.Sent("p1", msg(2)))
+        val result = applyResult(success(1, 2), MessageEvent.Sent("p1", msg(2)))
 
         assertEquals(success(1, 2), result)
         assertEquals(2, (result as RoomMessagesResult.Success).messages.size)
@@ -87,7 +98,7 @@ class ApplyMessageEventTest {
     // 規則：歷史還沒回來（null）時收到 Sent 不變，仍是 null
     @Test
     fun nullState_sent_staysNull() {
-        assertNull(applyMessageEvent(null, MessageEvent.Sent("p1", msg(1))))
+        assertNull(applyResult(null, MessageEvent.Sent("p1", msg(1))))
     }
 
     // 規則：NotFound 時收到 Sent 不變
@@ -95,7 +106,7 @@ class ApplyMessageEventTest {
     fun notFound_sent_unchanged() {
         assertEquals(
             RoomMessagesResult.NotFound,
-            applyMessageEvent(RoomMessagesResult.NotFound, MessageEvent.Sent("p1", msg(1))),
+            applyResult(RoomMessagesResult.NotFound, MessageEvent.Sent("p1", msg(1))),
         )
     }
 
@@ -104,7 +115,7 @@ class ApplyMessageEventTest {
     fun emptySuccess_historyFailed_unchanged() {
         assertEquals(
             RoomMessagesResult.Success(emptyList()),
-            applyMessageEvent(RoomMessagesResult.Success(emptyList()), MessageEvent.HistoryFailed(RoomMessagesResult.Failure(ApiError.NetworkError))),
+            applyResult(RoomMessagesResult.Success(emptyList()), MessageEvent.HistoryFailed(RoomMessagesResult.Failure(ApiError.NetworkError))),
         )
     }
 
@@ -115,13 +126,13 @@ class ApplyMessageEventTest {
     // 規則：有 list 時，Received 併進去並依 id 排序
     @Test
     fun success_received_mergedAndSorted() {
-        assertEquals(success(1, 2, 3), applyMessageEvent(success(1, 3), MessageEvent.Received(msg(2))))
+        assertEquals(success(1, 2, 3), applyResult(success(1, 3), MessageEvent.Received(msg(2))))
     }
 
     // 規則：Received 的 id 已在 list 裡就去重
     @Test
     fun success_receivedSameId_deduped() {
-        val result = applyMessageEvent(success(1, 2), MessageEvent.Received(msg(2)))
+        val result = applyResult(success(1, 2), MessageEvent.Received(msg(2)))
 
         assertEquals(success(1, 2), result)
         assertEquals(2, (result as RoomMessagesResult.Success).messages.size)
@@ -130,13 +141,13 @@ class ApplyMessageEventTest {
     // 規則：沒有 list（null / NotFound / Failure）時收到 Received 不變
     @Test
     fun noList_received_returnsPrevious() {
-        assertNull(applyMessageEvent(null, MessageEvent.Received(msg(1))))
+        assertNull(applyResult(null, MessageEvent.Received(msg(1))))
         assertEquals(
             RoomMessagesResult.NotFound,
-            applyMessageEvent(RoomMessagesResult.NotFound, MessageEvent.Received(msg(1))),
+            applyResult(RoomMessagesResult.NotFound, MessageEvent.Received(msg(1))),
         )
         val failure = RoomMessagesResult.Failure(ApiError.NetworkError)
-        assertEquals(failure, applyMessageEvent(failure, MessageEvent.Received(msg(1))))
+        assertEquals(failure, applyResult(failure, MessageEvent.Received(msg(1))))
     }
 
     // --- UserHidden（使用者被封鎖）---
@@ -148,7 +159,7 @@ class ApplyMessageEventTest {
 
         assertEquals(
             RoomMessagesResult.Success(listOf(msgBy(2, 8), msgBy(3, null))),
-            applyMessageEvent(state, MessageEvent.UserHidden(7)),
+            applyResult(state, MessageEvent.UserHidden(7)),
         )
     }
 
@@ -157,18 +168,152 @@ class ApplyMessageEventTest {
     fun success_userHiddenWithNoMessages_sameList() {
         val state = RoomMessagesResult.Success(listOf(msgBy(1, 8), msgBy(2, null)))
 
-        assertEquals(state, applyMessageEvent(state, MessageEvent.UserHidden(7)))
+        assertEquals(state, applyResult(state, MessageEvent.UserHidden(7)))
     }
 
     // 規則：沒有 list（null / NotFound / Failure）時收到 UserHidden 不變
     @Test
     fun noList_userHidden_returnsPrevious() {
-        assertNull(applyMessageEvent(null, MessageEvent.UserHidden(7)))
+        assertNull(applyResult(null, MessageEvent.UserHidden(7)))
         assertEquals(
             RoomMessagesResult.NotFound,
-            applyMessageEvent(RoomMessagesResult.NotFound, MessageEvent.UserHidden(7)),
+            applyResult(RoomMessagesResult.NotFound, MessageEvent.UserHidden(7)),
         )
         val failure = RoomMessagesResult.Failure(ApiError.NetworkError)
-        assertEquals(failure, applyMessageEvent(failure, MessageEvent.UserHidden(7)))
+        assertEquals(failure, applyResult(failure, MessageEvent.UserHidden(7)))
+    }
+
+    // --- B3b-1：順序無關（hiddenUserIds / pending）---
+
+    private fun msgOf(id: Long, userId: Long?) = Message(id, userId, "u", "m$id")
+
+    private fun loadedBy(vararg pairs: Pair<Long, Long?>) =
+        MessageEvent.HistoryLoaded(pairs.map { (id, userId) -> msgOf(id, userId) })
+
+    private fun successBy(vararg pairs: Pair<Long, Long?>) =
+        RoomMessagesResult.Success(pairs.map { (id, userId) -> msgOf(id, userId) })
+
+    // a. 先被隱藏、之後才回來的歷史要把該使用者的訊息濾掉
+    @Test
+    fun userHiddenThenHistoryLoaded_excludesHiddenUsersMessages() {
+        val state = applyAll(
+            RoomMessagesState.Initial,
+            MessageEvent.UserHidden(42),
+            loadedBy(1L to 7L, 2L to 42L, 3L to 42L),
+        )
+
+        assertEquals(successBy(1L to 7L), state.result)
+        assertEquals(setOf(42L), state.hiddenUserIds)
+    }
+
+    // b. 還沒有 list 時 Received 放進 pending，result 不變；歷史回來時併進去並清空 pending
+    @Test
+    fun receivedBeforeList_goesToPending_thenMergedOnHistory() {
+        val afterReceived = applyMessageEvent(RoomMessagesState.Initial, MessageEvent.Received(msg(5)))
+
+        assertNull(afterReceived.result)
+        assertEquals(listOf(msg(5)), afterReceived.pending)
+
+        val afterHistory = applyMessageEvent(afterReceived, loaded(1))
+
+        assertEquals(success(1, 5), afterHistory.result)
+        assertEquals(emptyList<Message>(), afterHistory.pending)
+    }
+
+    // c. 同 b，但來源是 Sent
+    @Test
+    fun sentBeforeList_goesToPending_thenMergedOnHistory() {
+        val afterSent = applyMessageEvent(RoomMessagesState.Initial, MessageEvent.Sent("p1", msg(5)))
+
+        assertNull(afterSent.result)
+        assertEquals(listOf(msg(5)), afterSent.pending)
+
+        val afterHistory = applyMessageEvent(afterSent, loaded(1))
+
+        assertEquals(success(1, 5), afterHistory.result)
+        assertEquals(emptyList<Message>(), afterHistory.pending)
+    }
+
+    // d. UserHidden 也要把 pending 裡該使用者的訊息拿掉
+    @Test
+    fun userHidden_removesHiddenUsersMessagesFromPending() {
+        val state = applyAll(
+            RoomMessagesState.Initial,
+            MessageEvent.Received(msgOf(5, 42)),
+            MessageEvent.Received(msgOf(6, 7)),
+            MessageEvent.UserHidden(42),
+        )
+
+        assertNull(state.result)
+        assertEquals(listOf(msgOf(6, 7)), state.pending)
+    }
+
+    // e. server 沒有 unban frame，使用者只會在離開房間時從名單清掉，所以被隱藏的人之後的廣播訊息也不會因此解除隱藏；
+    //    加進 list 的訊息（Received、歷史）一律先過 hiddenUserIds 濾掉
+    @Test
+    fun receivedFromHiddenUser_filteredAndStaysHidden() {
+        val start = RoomMessagesState(successBy(1L to 9L), setOf(42L), emptyList())
+
+        val afterReceived = applyMessageEvent(start, MessageEvent.Received(msgOf(6, 42)))
+
+        assertEquals(successBy(1L to 9L), afterReceived.result)
+        assertEquals(setOf(42L), afterReceived.hiddenUserIds)
+
+        val afterHistory = applyMessageEvent(afterReceived, loadedBy(2L to 42L, 3L to 9L))
+
+        assertEquals(successBy(1L to 9L, 3L to 9L), afterHistory.result)
+        assertEquals(setOf(42L), afterHistory.hiddenUserIds)
+    }
+
+    // f. 歷史失敗時 pending 保留；之後歷史成功再併進去
+    @Test
+    fun historyFailedWithNoList_keepsPending_thenHistoryMerges() {
+        val afterFailed = applyAll(
+            RoomMessagesState.Initial,
+            MessageEvent.Received(msg(5)),
+            failed(RoomMessagesResult.Failure(ApiError.NetworkError)),
+        )
+
+        assertEquals(RoomMessagesResult.Failure(ApiError.NetworkError), afterFailed.result)
+        assertEquals(listOf(msg(5)), afterFailed.pending)
+
+        val afterHistory = applyMessageEvent(afterFailed, loaded(1))
+
+        assertEquals(success(1, 5), afterHistory.result)
+        assertEquals(emptyList<Message>(), afterHistory.pending)
+    }
+
+    // g. 歷史和 UserHidden 不管誰先到，result 都一樣
+    @Test
+    fun historyAndUserHidden_sameResultInAnyOrder() {
+        val history = loadedBy(1L to 7L, 2L to 42L)
+        val hidden = MessageEvent.UserHidden(42)
+
+        val historyFirst = applyAll(RoomMessagesState.Initial, history, hidden)
+        val hiddenFirst = applyAll(RoomMessagesState.Initial, hidden, history)
+
+        assertEquals(successBy(1L to 7L), historyFirst.result)
+        assertEquals(historyFirst.result, hiddenFirst.result)
+    }
+
+    // h. pending 裡同 id 只留一份
+    @Test
+    fun pendingDuplicateId_keptOnce() {
+        val state = applyAll(
+            RoomMessagesState.Initial,
+            MessageEvent.Received(msg(5)),
+            MessageEvent.Sent("p1", msg(5)),
+        )
+
+        assertEquals(listOf(msg(5)), state.pending)
+    }
+
+    // i. 結果是 NotFound 時收到 UserHidden：result 不變，但 hidden 要記住
+    @Test
+    fun notFound_userHidden_resultUnchangedButHiddenRecorded() {
+        val state = applyMessageEvent(stateOf(RoomMessagesResult.NotFound), MessageEvent.UserHidden(42))
+
+        assertEquals(RoomMessagesResult.NotFound, state.result)
+        assertEquals(setOf(42L), state.hiddenUserIds)
     }
 }

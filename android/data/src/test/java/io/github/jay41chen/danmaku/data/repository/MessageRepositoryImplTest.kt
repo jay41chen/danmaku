@@ -3,6 +3,7 @@ package io.github.jay41chen.danmaku.data.repository
 import io.github.jay41chen.danmaku.data.remote.MessageApi
 import io.github.jay41chen.danmaku.data.remote.dto.MessageDto
 import io.github.jay41chen.danmaku.data.remote.dto.SendMessageRequest
+import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeConfig
 import io.github.jay41chen.danmaku.data.remote.realtime.RoomEventSource
 import io.github.jay41chen.danmaku.data.remote.realtime.ServerFrame
 import io.github.jay41chen.danmaku.domain.model.ApiError
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -37,6 +39,10 @@ import org.junit.Test
 //   | 其他（Other("invalid_json")、Other(null)、Unauthorized、NetworkError、Unavailable） | Failure(error) |
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessageRepositoryImplTest {
+
+    private companion object {
+        const val RESYNC_DELAY_MS = 3_000L
+    }
 
     // 固定回傳指定結果，並記錄收到的 publicId 與 request body；
     // historyGate 不為 null 時，history() 會先等它完成（模擬很慢的 GET）
@@ -91,8 +97,15 @@ class MessageRepositoryImplTest {
         }
     }
 
+    // resync 重抓延遲固定 3 秒（虛擬時間），測試才能精準檢查 2_999 ms / 3_000 ms
+    private val testConfig = RealtimeConfig(
+        backoff = { 1_000L },
+        backgroundGraceMillis = 5_000L,
+        resyncDelayMillis = { RESYNC_DELAY_MS },
+    )
+
     private fun repo(api: MessageApi, source: RoomEventSource = FakeRoomEventSource()) =
-        MessageRepositoryImpl(api, source)
+        MessageRepositoryImpl(api, source, testConfig)
 
     private suspend fun sendWith(result: ApiResult<MessageDto>): SendMessageResult =
         repo(FakeMessageApi(sendResult = result)).send("p1", "hi")
@@ -459,22 +472,26 @@ class MessageRepositoryImplTest {
         assertEquals(success(1, 2, 3), ws.results.last())
     }
 
-    // Q852：JoinOk 重抓歷史很慢時，期間收到的 user_hidden / 新訊息不能被舊歷史蓋掉或掉掉：
-    // 重抓是在同一條 flow 裡依序做的，慢 GET 回來之前後面的 frame 要等，回來之後依序套用
+    // JoinOk 重抓歷史很慢（GET 還沒回來）時，後面的 frame 不會被擋住：新訊息馬上出現、user_hidden 馬上生效；
+    // GET 回來（帶著 42 的訊息）之後，最終的 list 仍然不含 42、且含新訊息（reducer 不依賴順序）
     @Test
-    fun roomMessages_joinOkSlowHistory_userHiddenAndNewMessageStillApplied() = runTest {
+    fun roomMessages_joinOkSlowHistory_laterFramesNotBlockedAndFinalListCorrect() = runTest {
         val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dtoBy(1, 7))))
         val ws = startWs(api)
 
         val gate = CompletableDeferred<Unit>()
         api.nextHistoryGate = gate
         api.currentHistoryResult = ApiResult.Success(listOf(dtoBy(2, 42), dtoBy(1, 7)))
-        // emit 會卡到 collector 接收；用 launch 讓它在背景等
-        launch { ws.source.emit(ServerFrame.JoinOk("p1")) }
+        ws.source.emit(ServerFrame.JoinOk("p1"))
         runCurrent()
-        launch { ws.source.emit(ServerFrame.UserHidden(42)) }
-        launch { ws.source.emit(ServerFrame.NewMessage(msgBy(3, 8))) }
+
+        ws.source.emit(ServerFrame.NewMessage(msgBy(3, 8)))
         runCurrent()
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))), ws.results.last())
+
+        ws.source.emit(ServerFrame.UserHidden(42))
+        runCurrent()
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))), ws.results.last())
 
         gate.complete(Unit)
         runCurrent()
@@ -482,17 +499,144 @@ class MessageRepositoryImplTest {
         assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))), ws.results.last())
     }
 
+    // 第一次歷史很慢時收到 user_hidden：歷史回來（帶著 42 的訊息）之後最終 list 不含 42 的訊息
     @Test
-    fun roomMessages_resync_noRefetchAndListUnchanged() = runTest {
+    fun roomMessages_firstHistorySlow_userHiddenBeforeReturn_excludedInFinalList() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val source = FakeRoomEventSource()
+        val api = FakeMessageApi(
+            historyResult = ApiResult.Success(listOf(dtoBy(1, 7), dtoBy(2, 42))),
+            historyGate = gate,
+        )
+        val repo = repo(api, source)
+        val results = mutableListOf<RoomMessagesResult>()
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        runCurrent()
+
+        source.emit(ServerFrame.UserHidden(42))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7))), results.last())
+    }
+
+    // 第一次歷史很慢時收到新訊息：歷史回來之後，那則訊息在 list 裡
+    @Test
+    fun roomMessages_firstHistorySlow_newMessageBeforeReturn_inListAfterHistory() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val source = FakeRoomEventSource()
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))), historyGate = gate)
+        val repo = repo(api, source)
+        val results = mutableListOf<RoomMessagesResult>()
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        runCurrent()
+
+        source.emit(ServerFrame.NewMessage(msg(2)))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(success(1, 2), results.last())
+    }
+
+    // resync 要延遲 3 秒才重抓：2_999 ms 還沒抓、3_000 ms 抓，結果併進 list
+    @Test
+    fun roomMessages_resync_refetchesAfterDelayAndMerges() = runTest {
         val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))))
         val ws = startWs(api)
-        val countBefore = ws.results.size
+        assertEquals(1, api.historyCalls)
+
+        api.currentHistoryResult = ApiResult.Success(listOf(dto(2), dto(1)))
+        ws.source.emit(ServerFrame.Resync("p1"))
+        runCurrent()
+        advanceTimeBy(RESYNC_DELAY_MS - 1)
+        runCurrent()
+        assertEquals(1, api.historyCalls)
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, api.historyCalls)
+        assertEquals(success(1, 2), ws.results.last())
+    }
+
+    // 延遲期間內的多個 resync 合併成一次重抓
+    @Test
+    fun roomMessages_twoResyncsWithinDelay_oneExtraFetch() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))))
+        val ws = startWs(api)
 
         ws.source.emit(ServerFrame.Resync("p1"))
         runCurrent()
+        advanceTimeBy(800)
+        ws.source.emit(ServerFrame.Resync("p1"))
+        runCurrent()
+        advanceTimeBy(RESYNC_DELAY_MS * 2)
+        runCurrent()
+
+        assertEquals(2, api.historyCalls)
+    }
+
+    // resync 的 GET 還在途中時又收到 resync：要再排一次，一個延遲後再抓（共 3 次）
+    @Test
+    fun roomMessages_resyncWhileResyncGetInFlight_schedulesAnotherFetch() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))))
+        val ws = startWs(api)
+
+        val gate = CompletableDeferred<Unit>()
+        api.nextHistoryGate = gate
+        ws.source.emit(ServerFrame.Resync("p1"))
+        runCurrent()
+        advanceTimeBy(RESYNC_DELAY_MS)
+        runCurrent()
+        assertEquals(2, api.historyCalls)
+
+        // 第二次 GET 還卡在 gate
+        ws.source.emit(ServerFrame.Resync("p1"))
+        runCurrent()
+        advanceTimeBy(RESYNC_DELAY_MS - 1)
+        runCurrent()
+        assertEquals(2, api.historyCalls)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(3, api.historyCalls)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(3, api.historyCalls)
+    }
+
+    // resync 排程中收到新訊息：訊息馬上出現，不受 resync 延遲影響
+    @Test
+    fun roomMessages_newMessageRightAfterResync_appearsImmediately() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))))
+        val ws = startWs(api)
+
+        ws.source.emit(ServerFrame.Resync("p1"))
+        runCurrent()
+        ws.source.emit(ServerFrame.NewMessage(msg(2)))
+        runCurrent()
+
+        assertEquals(success(1, 2), ws.results.last())
+        assertEquals(1, api.historyCalls)
+    }
+
+    // collect 被取消時，已排程還沒開始的 resync 重抓不能再執行
+    @Test
+    fun roomMessages_collectorCancelledWhileResyncScheduled_noFetch() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))))
+        val source = FakeRoomEventSource()
+        val repo = repo(api, source)
+        val job = launch { repo.roomMessages("p1", null).toList(mutableListOf()) }
+        runCurrent()
+
+        source.emit(ServerFrame.Resync("p1"))
+        runCurrent()
+        job.cancel()
+        runCurrent()
+        advanceTimeBy(RESYNC_DELAY_MS * 2)
+        runCurrent()
 
         assertEquals(1, api.historyCalls)
-        assertEquals(countBefore, ws.results.size)
-        assertEquals(success(1), ws.results.last())
     }
 }

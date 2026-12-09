@@ -163,6 +163,7 @@ class RealtimeManagerTest {
                     backoffMillis
                 },
                 backgroundGraceMillis = GRACE_MS,
+                resyncDelayMillis = { 0L },
             ),
         )
     }
