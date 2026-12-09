@@ -8,4 +8,6 @@ internal data class RealtimeConfig(
     val backgroundGraceMillis: Long,
     // 收到 resync 後，等多久才重抓歷史；每次呼叫可以回傳不同的值
     val resyncDelayMillis: () -> Long,
+    // 送出 join 後，等多久收不到 join_ok 就當作這次 join 失敗；server join 約 400 ms（查房間 GetRoom、加入 JoinRoom 各有 200 ms 的 wsJoinTimeout）、驗證查 DB 最多 3 秒（wsAuthDBTimeout），所以 5 秒夠安全（跟 web 的 JOIN_TIMEOUT_MS 一致）
+    val joinTimeoutMillis: Long,
 )

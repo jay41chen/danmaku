@@ -102,6 +102,7 @@ class MessageRepositoryImplTest {
         backoff = { 1_000L },
         backgroundGraceMillis = 5_000L,
         resyncDelayMillis = { RESYNC_DELAY_MS },
+        joinTimeoutMillis = 5_000L,
     )
 
     private fun repo(api: MessageApi, source: RoomEventSource = FakeRoomEventSource()) =

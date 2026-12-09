@@ -42,6 +42,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.time.Clock
@@ -61,6 +62,11 @@ class RealtimeManagerTest {
         // 測試跑真實時間：寬限時間設短一點；backoff 預設也只等一下
         const val GRACE_MS = 200L
         const val DEFAULT_BACKOFF_MS = 20L
+
+        // 既有測試用的 join 逾時（大到不會碰到）；join 重送的測試用 SHORT_JOIN_TIMEOUT_MS + JOIN_BACKOFF_MS
+        const val DEFAULT_JOIN_TIMEOUT_MS = 60_000L
+        const val SHORT_JOIN_TIMEOUT_MS = 300L
+        const val JOIN_BACKOFF_MS = 50L
     }
 
     // 測試用的前景狀態：預設在前景
@@ -145,28 +151,32 @@ class RealtimeManagerTest {
         tokenSource = InMemoryTokenLocalDataSource()
         fakeTokenApi = FakeTokenApi()
         foreground = FakeAppForegroundSource()
-        manager = RealtimeManager(
-            okHttp = OkHttpClient(),
-            baseUrl = server.url("/").toString(),
-            tokenSource = tokenSource,
-            tokenSessionManager = TokenSessionManager(
-                fakeTokenApi,
-                tokenSource,
-                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC),
-            ),
-            json = json,
-            scope = managerScope,
-            foregroundSource = foreground,
-            config = RealtimeConfig(
-                backoff = { attempt ->
-                    backoffAttempts.add(attempt)
-                    backoffMillis
-                },
-                backgroundGraceMillis = GRACE_MS,
-                resyncDelayMillis = { 0L },
-            ),
-        )
+        manager = buildManager(DEFAULT_JOIN_TIMEOUT_MS)
     }
+
+    // join 逾時預設很大，既有的測試不會碰到；join 重送的測試才換短的
+    private fun buildManager(joinTimeoutMillis: Long) = RealtimeManager(
+        okHttp = OkHttpClient(),
+        baseUrl = server.url("/").toString(),
+        tokenSource = tokenSource,
+        tokenSessionManager = TokenSessionManager(
+            fakeTokenApi,
+            tokenSource,
+            Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC),
+        ),
+        json = json,
+        scope = managerScope,
+        foregroundSource = foreground,
+        config = RealtimeConfig(
+            backoff = { attempt ->
+                backoffAttempts.add(attempt)
+                backoffMillis
+            },
+            backgroundGraceMillis = GRACE_MS,
+            resyncDelayMillis = { 0L },
+            joinTimeoutMillis = joinTimeoutMillis,
+        ),
+    )
 
     @After
     fun tearDown() {
@@ -625,6 +635,164 @@ class RealtimeManagerTest {
         } finally {
             a.job.cancelAndJoin()
             b.job.cancelAndJoin()
+        }
+    }
+
+    private fun errorText(code: String) = """{"type":"error","payload":{"code":"$code","message":"x"}}"""
+
+    // ---- B3b-2：join 在同一條連線上重送 ----
+
+    private fun useShortJoinTimeout() {
+        manager = buildManager(SHORT_JOIN_TIMEOUT_MS)
+        backoffMillis = JOIN_BACKOFF_MS
+    }
+
+    // 驗證 server 一直不回 join：逾時 + backoff 後再送一次 join，而且前面沒有 leave
+    @Test
+    fun joinNeverAnswered_clientResendsJoin_withoutLeave() = runWs {
+        useShortJoinTimeout()
+        val conn = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            assertEquals("A", conn.expect("join").field("room"))
+            assertEquals("A", conn.expect("join").field("room"))
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證 ws_join_unavailable：第一次 join 失敗、第二次 join_ok，總共 2 個 join，join_ok 之後不再送
+    @Test
+    fun joinUnavailableThenJoinOk_exactlyTwoJoins_noMoreAfterJoinOk() = runWs {
+        useShortJoinTimeout()
+        val conn = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            conn.expect("join")
+            conn.sendText(errorText("ws_join_unavailable"))
+            conn.expect("join")
+            conn.sendText(joinOk("A"))
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+            delay(SHORT_JOIN_TIMEOUT_MS * 3)
+            assertNull(conn.frames.tryReceive().getOrNull()?.type)
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證 Leave 被丟掉：server 回 ws_already_in_room，逾時後 client 要重送 leave + join
+    @Test
+    fun leaveDropped_alreadyInRoom_clientResendsLeaveAndJoin() = runWs {
+        useShortJoinTimeout()
+        val conn = enqueueConn()
+        val b = collectRoom("b")
+        try {
+            assertEquals("b", conn.expect("join").field("room"))
+            conn.sendText(joinOk("b"))
+            assertEquals(ServerFrame.JoinOk("b"), b.events.receive())
+            val c = collectRoom("c")
+            try {
+                // 第一輪的 leave 和 join(c)：server 假裝 leave 被丟掉，所以 join(c) 回 ws_already_in_room
+                conn.expect("leave")
+                assertEquals("c", conn.expect("join").field("room"))
+                conn.sendText(errorText("ws_already_in_room"))
+                // 逾時 + backoff 後：requestedRoom 退回 b → 再送 leave + join(c)
+                conn.expect("leave")
+                assertEquals("c", conn.expect("join").field("room"))
+                conn.sendText(leaveOk("b"))
+                conn.sendText(joinOk("c"))
+                conn.sendText(messageText(11))
+                assertEquals(ServerFrame.JoinOk("c"), c.events.receive())
+                assertEquals(expectedMessage(11), c.events.receive())
+            } finally {
+                c.job.cancelAndJoin()
+            }
+        } finally {
+            b.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證 ws_room_not_found：不再重送 join
+    @Test
+    fun roomNotFound_noResend() = runWs {
+        useShortJoinTimeout()
+        val conn = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            conn.expect("join")
+            conn.sendText(errorText("ws_room_not_found"))
+            delay(SHORT_JOIN_TIMEOUT_MS * 3)
+            assertNull(conn.frames.tryReceive().getOrNull()?.type)
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證 join_ok 比逾時晚到：client 可以重送一次，但總共最多 2 個 join、絕不送 leave，之後的訊息還收得到
+    @Test
+    fun lateJoinOk_atMostTwoJoins_neverLeave_messagesStillArrive() = runWs {
+        useShortJoinTimeout()
+        val conn = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            assertEquals("join", conn.expect("join").type)
+            delay(SHORT_JOIN_TIMEOUT_MS * 3 / 2)
+            conn.sendText(joinOk("A"))
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+            // 如果 client 已經重送了 join，server 對重送的回 ws_already_in_room
+            conn.sendText(errorText("ws_already_in_room"))
+            conn.sendText(messageText(21))
+            assertEquals(expectedMessage(21), a.events.receive())
+            delay(SHORT_JOIN_TIMEOUT_MS * 3)
+            val rest = generateSequence { conn.frames.tryReceive().getOrNull() }.map { it.type }.toList()
+            assertFalse("不該送 leave：$rest", "leave" in rest)
+            assertTrue("join 總數（含第一個）最多 2：$rest", rest.count { it == "join" } <= 1)
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 失敗次數是每一輪自己的：切房間後新房間的退避從第 0 次開始（守 keepInSync 裡 joinFailTimes 放在 collectLatest 內）
+    @Test
+    fun roomSwitchDuringRetry_backoffRestartsAt0() = runWs {
+        useShortJoinTimeout()
+        val conn = enqueueConn()
+        val a = collectRoom("A")
+        var b: Collected? = null
+        try {
+            // A 的 join 沒被回答，重送一次 → A 已經失敗過至少一次（backoff attempt 0）
+            assertEquals("A", conn.expect("join").field("room"))
+            assertEquals("A", conn.expect("join").field("room"))
+            b = collectRoom("B")
+            conn.expect("leave")
+            assertEquals("B", conn.expect("join").field("room"))
+            // 切房之後才開始記：B 沒被回答、重送 join → 第一個 backoff 要從 0 開始
+            val before = backoffAttempts.size
+            assertEquals("B", conn.expect("join").field("room"))
+            assertEquals(0, backoffAttempts.toList().drop(before).first())
+        } finally {
+            a.job.cancelAndJoin()
+            b?.job?.cancelAndJoin()
+        }
+    }
+
+    // 驗證連續 join 失敗次數：不回兩次、第三次 join_ok → 因 join 重送而呼叫的 backoff 是 attempt 0、1
+    // （這個測試沒有連線失敗，所以 backoffAttempts 裡只會有 join 重送的呼叫）
+    @Test
+    fun joinFailCounter_backoffAttemptsAre0Then1() = runWs {
+        useShortJoinTimeout()
+        val conn = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            conn.expect("join")
+            conn.expect("join")
+            conn.expect("join")
+            conn.sendText(joinOk("A"))
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+            delay(SHORT_JOIN_TIMEOUT_MS * 3)
+            assertEquals(listOf(0, 1), backoffAttempts.toList())
+        } finally {
+            a.job.cancelAndJoin()
         }
     }
 }

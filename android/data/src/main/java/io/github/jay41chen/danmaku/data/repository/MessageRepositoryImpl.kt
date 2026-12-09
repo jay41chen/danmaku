@@ -38,7 +38,7 @@ internal class MessageRepositoryImpl @Inject constructor(
 
     /**
      * 房間頁的訊息 list：collect 後先拿到歷史，之後自己每送出成功一則、或 WebSocket 收到事件，就再拿到一次更新後的完整 list。
-     * WebSocket 事件：別人的新訊息會加進來、被封鎖的使用者的訊息會被移除、（重新）加入房間時會再抓一次歷史合併；其他事件目前忽略。
+     * WebSocket 事件：別人的新訊息會加進來、被封鎖的使用者的訊息會被移除、（重新）加入房間時會再抓一次歷史合併；resync 會延遲（2.5 秒＋隨機 0–2 秒）、合併後再抓一次歷史合併；其他事件忽略。
      * 每個 collector 各自有一份 list（cold flow）；ViewModel 停止 collect（離開房間）時這份 list 就丟掉，不用手動清。
      *
      * @param publicId 房間的 public id；只收這間房的送出事件與 WebSocket 事件。

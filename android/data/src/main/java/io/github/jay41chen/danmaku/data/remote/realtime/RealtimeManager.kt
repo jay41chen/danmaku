@@ -14,12 +14,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
@@ -29,12 +32,15 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.WebSocket
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.milliseconds
 
 // 全 app 共用的一條即時連線（ADR 0028）：有人 collect roomEvents 時開連線、都沒人時關
 @Singleton
@@ -163,38 +169,113 @@ internal class RealtimeManager @Inject constructor(
         return flow
     }
 
+    // 使用者「想要」的狀態：token 或房間任一改變就更新
+    private fun desiredState(): Flow<DesiredState> =
+        combine(
+            tokenSource.token.map { it?.accessToken },
+            roomSubscribers.map { it.lastOrNull() },
+        ) { token, room -> DesiredState(token, room) }
+
+    /**
+     * 讓這條連線持續追上 [desiredState]：補送 auth / join / leave；join 在期限內沒被 server 回答就退避、回退重送。
+     * 永遠不會自己結束；要結束只能被取消，或丟 [ReconnectAsGuest]。
+     *
+     * @param socket 這條連線，frame 從這裡送出。
+     * @param socketState 這條連線「已經送出去」的狀態；只有這個函式寫它，frame handler 會讀。
+     * @param confirmedRoom server 目前確認這條連線在哪間房（JoinOk / LeaveOk 之後會變）；送出 join 後觀察它，等到 server 回答或逾時。
+     * @param rejectedRoom server 回 ws_room_not_found 的那間房；null = 沒有被拒絕過；同樣送出 join 後觀察它，等到 server 回答或逾時。
+     */
+    private suspend fun keepInSync(
+        socket: WebSocket,
+        socketState: MutableStateFlow<SocketState>,
+        confirmedRoom: StateFlow<String?>,
+        rejectedRoom: StateFlow<String?>,
+    ) {
+        desiredState()
+            .distinctUntilChanged()
+            .collectLatest { desired ->
+                var joinFailTimes = 0
+                // 離開只有兩種：return（對上了／沒要進房）或 desired 變了被 collectLatest 取消
+                while (true) {
+                    // 補送「想要的」跟「已送出的」之間缺的 frame（auth / leave / join），回傳送完之後的狀態
+                    // 「已送出的」每圈從 socketState.value 讀最新的
+                    // 上一圈失敗時把 requestedRoom 退回過，這圈要照退回後的狀態補送
+                    val afterSend = sendMissingFrames(
+                        socket = socket,
+                        desired = desired,
+                        sent = socketState.value,
+                    )
+                    socketState.value = afterSend
+                    // 不用驗收：沒有要進任何房間（auth / leave 送出就算完成，不重試）
+                    if (afterSend.requestedRoom == null) {
+                        return@collectLatest
+                    }
+                    // 等到 server 回答（JoinOk 或 ws_room_not_found），最多等 joinTimeoutMillis；逾時回 null
+                    // 用 combine + first 觀察兩個 StateFlow，不是等完再讀一次 .value：JoinOk 一到就離開，開始等之前就到了也會馬上拿到
+                    val answered = withTimeoutOrNull(config.joinTimeoutMillis.milliseconds) {
+                        combine(confirmedRoom, rejectedRoom) { confirmed, rejected ->
+                            joinSettled(afterSend, confirmed, rejected)
+                        }.first { it }
+                    }
+                    // 驗收通過：server 確認進房，或明確說房間不存在（不必再試）
+                    if (answered != null) {
+                        return@collectLatest
+                    }
+                    // 沒對上：退避一下再重送，避免一直打 server
+                    delay(config.backoff(joinFailTimes).milliseconds)
+                    joinFailTimes += 1
+                    //「已請求的房間」改回 server 確認的那間 → 下一圈 sendMissingFrames 會重送（需要時先 Leave 再 Join）
+                    // 改回 confirmedRoom 不是 null：server 漏掉 Leave 時，requestedRoom 要留著舊房間，reconcile 才會補送 Leave
+                    socketState.value = afterSend.copy(requestedRoom = confirmedRoom.value)
+                }
+            }
+    }
+
+    /**
+     * 把「想要的」跟「已經送出去的」之間還沒送的 frame（auth / leave / join）補送出去。
+     * reconcile 維持獨立的純函式，規則才能單獨做單元測試（ReconcileTest）；呼叫端用這個函式。
+     *
+     * @param socket 這條連線，frame 從這裡送出。
+     * @param desired 使用者現在想要的 token 和房間。
+     * @param sent 這條連線已經送出去的 token 和房間。
+     * @return 送完之後「已經送出去的」狀態。
+     */
+    private fun sendMissingFrames(
+        socket: WebSocket,
+        desired: DesiredState,
+        sent: SocketState
+    ): SocketState =
+        when (val plan = reconcile(desired, sent)) {
+            // 變回訪客沒有 logout frame，要換一條新連線才行：
+            // 丟出去會取消父 channelFlow → webSocketEvents → awaitClose 關掉 socket；connection() 的 retryWhen 立刻重連
+            ReconcilePlan.Reconnect -> throw ReconnectAsGuest()
+
+            is ReconcilePlan.Send -> {
+                plan.frames.forEach { socket.send(it.encode(json)) }
+                plan.next
+            }
+        }
+
     // 一條連線的完整生命週期；每次 collect 開一條新連線，連線結束 flow 就結束
     private fun oneSocket(): Flow<RoomFrame> = channelFlow {
         // 同步的 coroutine 和收 frame 的 handler 都會碰它，用 StateFlow 確保跨 thread 看得到最新值；新連線從空狀態開始
         val socketState = MutableStateFlow(SocketState(sentToken = null, requestedRoom = null))
-        // 只在下面的 collect lambda 裡讀寫（同一個 coroutine、依序執行），不用同步
-        var confirmedRoom: String? = null
+        // server 目前確認這條連線在哪間房：由 frame handler 寫（nextConfirmedRoom），keepInSync 讀
+        val confirmedRoom = MutableStateFlow<String?>(null)
+        // server 回 ws_room_not_found 的那間房：由 frame handler 寫，keepInSync 讀（不用再等、也不重送）
+        val rejectedRoom = MutableStateFlow<String?>(null)
         // 同步 coroutine 永遠不會自己結束；要留著 Job，socket 結束時才能取消它
         var syncJob: Job? = null
 
         // 這個 collect 被取消時，callbackFlow 停在 awaitClose 的地方被取消 → 執行 awaitClose 的 lambda → socket.close(1000)（見 WebSocketEvents.kt）
         wsClient.webSocketEvents(request).collect { event ->
             when (event) {
+                // 同步 coroutine 的失敗會一路傳回來：
+                // keepInSync 丟 ReconnectAsGuest（變回訪客沒有 logout frame）→ 子 coroutine 失敗 → 父 channelFlow 被取消 → 連帶取消兄弟：正在 collect 的 webSocketEvents（見上方 collect）；
+                // 之後 connection() 的 retryWhen 看到 ReconnectAsGuest，關掉這條、立刻重開一條
+                // 新連線的 SocketState 是空的，所以會重送 auth / join
                 is SocketEvent.Opened -> syncJob = launch {
-                    val socket = event.socket
-                    // level-triggered：token 或想要的房間任一改變就重跑 reconcile，不管是哪個事件造成的；
-                    // 新連線的 SocketState 是空的，所以會重送 auth / join
-                    combine(
-                        tokenSource.token.map { it?.accessToken },
-                        roomSubscribers.map { it.lastOrNull() },
-                    ) { token, room -> DesiredState(token, room) }
-                        .distinctUntilChanged()
-                        .collect { desired ->
-                            when (val plan = reconcile(desired, socketState.value)) {
-                                // 變回訪客沒有 logout frame：丟出去讓 connection() 的 retry 關掉這條、重開一條
-                                // 子 coroutine 失敗 → 父 channelFlow 被取消 → 連帶取消兄弟：正在 collect 的 webSocketEvents（見上方 collect）
-                                ReconcilePlan.Reconnect -> throw ReconnectAsGuest()
-                                is ReconcilePlan.Send -> {
-                                    plan.frames.forEach { socket.send(it.encode(json)) }
-                                    socketState.value = plan.next
-                                }
-                            }
-                        }
+                    keepInSync(event.socket, socketState, confirmedRoom, rejectedRoom)
                 }
 
                 is SocketEvent.TextReceived -> {
@@ -212,14 +293,19 @@ internal class RealtimeManager @Inject constructor(
                     }
 
                     // 先套用 frame 再標記房間：JoinOk(B) 要標成 B，B2c 靠它知道該重抓歷史
-                    confirmedRoom = nextConfirmedRoom(confirmedRoom, frame)
+                    confirmedRoom.value = nextConfirmedRoom(confirmedRoom.value, frame)
+
+                    if (frame is ServerFrame.Error && frame.code == "ws_room_not_found") {
+                        // 房間不存在，重送 join 沒有意義；房間畫面的 NotFound 由歷史訊息的 GET 負責
+                        rejectedRoom.value = socketState.value.requestedRoom
+                    }
 
                     // 只有跟房間有關的 frame 往下游送；其他（AuthOk、LeaveOk、Error、Other）在這裡處理完或略過
                     when (frame) {
                         is ServerFrame.NewMessage,
                         is ServerFrame.UserHidden,
                         is ServerFrame.Resync,
-                        is ServerFrame.JoinOk -> send(RoomFrame(confirmedRoom, frame))
+                        is ServerFrame.JoinOk -> send(RoomFrame(confirmedRoom.value, frame))
 
                         else -> Unit
                     }

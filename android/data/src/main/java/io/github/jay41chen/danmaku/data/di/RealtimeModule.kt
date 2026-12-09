@@ -19,5 +19,6 @@ internal object RealtimeModule {
         // resync 後重抓歷史的延遲：固定 2.5 秒是為了把 Redis 恢復後約 2.5 秒內每個 viewer 會收到的約 3 次 resync 合併成一次
         // （web M10d 實測 p95 約 2.3 秒，見 client/src/realtime/connection.ts:21-29）；再加隨機 0–2 秒，讓同一間房的 viewer 不要同時打 GET
         resyncDelayMillis = { 2_500L + Random.nextLong(2_000) },
+        joinTimeoutMillis = 5_000,
     )
 }
