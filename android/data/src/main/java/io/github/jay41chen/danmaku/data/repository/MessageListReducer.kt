@@ -13,6 +13,12 @@ internal sealed interface MessageEvent {
 
     // 自己送出成功的訊息（增量：只多了這一則）；publicId 用來在管線裡只留下這間房的
     data class Sent(val publicId: String, val message: Message) : MessageEvent
+
+    // 從 WebSocket 收到的訊息（增量：只多了這一則）；來源已經只含這間房的，所以沒有 publicId
+    data class Received(val message: Message) : MessageEvent
+
+    // 這個使用者在這間房被封鎖了：要把他的訊息從 list 移除
+    data class UserHidden(val userId: Long) : MessageEvent
 }
 
 /**
@@ -67,6 +73,28 @@ internal fun applyMessageEvent(
                 previous
             } else {
                 RoomMessagesResult.Success(mergeMessages(currentMsgs, listOf(event.message)))
+            }
+        }
+
+        is MessageEvent.Received -> {
+            // WS 收到的訊息是增量，同 Sent：畫面上沒有 list 就忽略；有就合併。自己送出的會同時從 POST 回應和 WS 回送進來，靠 mergeMessages 依 id 去重
+            if (currentMsgs == null) {
+                previous
+            } else {
+                RoomMessagesResult.Success(mergeMessages(currentMsgs, listOf(event.message)))
+            }
+        }
+
+        is MessageEvent.UserHidden -> {
+            // 沒有 list 就沒有東西可移除，回傳 previous（不能回 null：會把 NotFound / Failure 清成「還沒載入」）
+            if (currentMsgs == null) {
+                previous
+            } else {
+                RoomMessagesResult.Success(
+                    currentMsgs
+                        // 移除被 ban 那個人的訊息；userId 為 null 的訪客訊息不會被誤刪（null 不等於任何 id）
+                        .filterNot { msg -> msg.userId == event.userId }
+                )
             }
         }
     }

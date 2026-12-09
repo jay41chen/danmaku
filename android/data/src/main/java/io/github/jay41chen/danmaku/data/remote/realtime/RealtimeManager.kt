@@ -38,7 +38,7 @@ internal class RealtimeManager @Inject constructor(
     private val tokenSessionManager: TokenSessionManager,
     private val json: Json,
     @param:ApplicationScope private val scope: CoroutineScope,
-) {
+) : RoomEventSource {
     private val request = Request.Builder().url(baseUrl + "ws").build()
 
     // 目前每個 roomEvents collector 各佔一筆（依訂閱順序）；想要的房間是最後一筆，空 list = 不在任何房
@@ -56,7 +56,7 @@ internal class RealtimeManager @Inject constructor(
      * @param publicId 房間的 public id。
      * @return 這間房的 [ServerFrame]（JoinOk、NewMessage、UserHidden、Resync）；collect 結束時自動離開房間。
      */
-    fun roomEvents(publicId: String): Flow<ServerFrame> {
+    override fun roomEvents(publicId: String): Flow<ServerFrame> {
         // 用 onSubscription 不用 onStart：訂閱生效後才加進 list；onStart 在訂閱前就執行，那時讓連線啟動的訂閱還沒就位
         return roomFrames.onSubscription {
             roomSubscribers.update { it + publicId }

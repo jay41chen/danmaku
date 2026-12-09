@@ -53,7 +53,7 @@ class RoomViewModelTest {
     private fun newViewModel() = RoomViewModel(
         "a1",
         GetRoomUseCase(roomRepo),
-        ObserveRoomMessagesUseCase(messageRepo),
+        ObserveRoomMessagesUseCase(messageRepo, userRepo),
         SendMessageUseCase(messageRepo),
         ObserveCurrentUserUseCase(userRepo),
     )
@@ -504,13 +504,17 @@ class RoomViewModelTest {
         assertEquals(0, messageRepo.sendCalls.size)
     }
 
-    // 使用者資料還在載入（Unavailable）：內容合法也不能送出
+    // 使用者資料取得失敗（Unavailable）：內容已載入、輸入合法也不能送出
+    // 用 Failed 不用 Loading：Loading 時 ObserveRoomMessagesUseCase 不訂閱，content 會停在 Loading，擋住送出的就不是 availability 了
     @Test
     fun send_userUnavailable_doesNotCallUseCase() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Loading
+        userRepo.current.value = CurrentUser.Failed(ApiError.NetworkError)
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
+        // 先確認 content 真的載入了，才能說是 availability 擋住的
+        assertTrue(viewModel.uiState.value.content is RoomContent.Loaded)
+        assertEquals(SendAvailability.Unavailable, viewModel.uiState.value.availability)
         viewModel.onInputChange("hi")
 
         viewModel.send()

@@ -25,4 +25,5 @@ dependencies {
     // paging-common 是純 Kotlin、不含 Android（Compose 用的 paging-compose 才在 app）
     api(libs.androidx.paging.common)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

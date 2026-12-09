@@ -3,6 +3,8 @@ package io.github.jay41chen.danmaku.data.repository
 import io.github.jay41chen.danmaku.data.remote.MessageApi
 import io.github.jay41chen.danmaku.data.remote.dto.MessageDto
 import io.github.jay41chen.danmaku.data.remote.dto.SendMessageRequest
+import io.github.jay41chen.danmaku.data.remote.realtime.RoomEventSource
+import io.github.jay41chen.danmaku.data.remote.realtime.ServerFrame
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.Message
@@ -11,6 +13,8 @@ import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -44,10 +48,22 @@ class MessageRepositoryImplTest {
         var lastPublicId: String? = null
         var lastBody: SendMessageRequest? = null
 
+        // history() 被呼叫的次數；historyResult 可以在兩次呼叫之間改
+        var historyCalls = 0
+            private set
+        var currentHistoryResult: ApiResult<List<MessageDto>> = historyResult
+
+        // 只對下一次 history() 生效的 gate（第一次呼叫不被擋，由 historyGate 控制）；用來模擬 JoinOk 重抓時很慢的 GET
+        var nextHistoryGate: CompletableDeferred<Unit>? = null
+
         override suspend fun history(publicId: String): ApiResult<List<MessageDto>> {
+            historyCalls++
             historyGate?.await()
+            val gate = nextHistoryGate
+            nextHistoryGate = null
+            gate?.await()
             lastPublicId = publicId
-            return historyResult
+            return currentHistoryResult
         }
 
         override suspend fun send(publicId: String, body: SendMessageRequest): ApiResult<MessageDto> {
@@ -57,7 +73,26 @@ class MessageRepositoryImplTest {
         }
     }
 
-    private fun repo(api: MessageApi) = MessageRepositoryImpl(api)
+    // 每次 roomEvents 都建一條新的 MutableSharedFlow（測試用 emit 送 frame），並記錄訂閱的 publicId；預設什麼都不 emit
+    private class FakeRoomEventSource : RoomEventSource {
+        val subscribedIds = mutableListOf<String>()
+        val flows = mutableListOf<MutableSharedFlow<ServerFrame>>()
+
+        override fun roomEvents(publicId: String): Flow<ServerFrame> {
+            subscribedIds += publicId
+            val flow = MutableSharedFlow<ServerFrame>()
+            flows += flow
+            return flow
+        }
+
+        // emit 會 suspend 到所有 collector 收下為止（沒有 buffer）；collector 卡住時（例如在等很慢的歷史）要用 launch 包起來
+        suspend fun emit(frame: ServerFrame) {
+            flows.last().emit(frame)
+        }
+    }
+
+    private fun repo(api: MessageApi, source: RoomEventSource = FakeRoomEventSource()) =
+        MessageRepositoryImpl(api, source)
 
     private suspend fun sendWith(result: ApiResult<MessageDto>): SendMessageResult =
         repo(FakeMessageApi(sendResult = result)).send("p1", "hi")
@@ -171,7 +206,7 @@ class MessageRepositoryImplTest {
         // server 回新的在前
         val repo = repo(FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(2), dto(1)))))
         val results = mutableListOf<RoomMessagesResult>()
-        backgroundScope.launch { repo.roomMessages("p1").toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
         assertEquals(success(1, 2), results.last())
@@ -181,7 +216,7 @@ class MessageRepositoryImplTest {
     fun roomMessages_historyNotFound_emitsNotFound() = runTest {
         val repo = repo(FakeMessageApi(historyResult = ApiResult.Failure(ApiError.Other("room_not_found"))))
         val results = mutableListOf<RoomMessagesResult>()
-        backgroundScope.launch { repo.roomMessages("p1").toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
         assertEquals(listOf<RoomMessagesResult>(RoomMessagesResult.NotFound), results)
@@ -191,7 +226,7 @@ class MessageRepositoryImplTest {
     fun roomMessages_historyFailure_emitsFailure() = runTest {
         val repo = repo(FakeMessageApi(historyResult = ApiResult.Failure(ApiError.NetworkError)))
         val results = mutableListOf<RoomMessagesResult>()
-        backgroundScope.launch { repo.roomMessages("p1").toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
         assertEquals(listOf<RoomMessagesResult>(RoomMessagesResult.Failure(ApiError.NetworkError)), results)
@@ -206,7 +241,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesResult>()
-        backgroundScope.launch { repo.roomMessages("p1").toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
         launch { repo.send("p1", "x") }
@@ -224,7 +259,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesResult>()
-        backgroundScope.launch { repo.roomMessages("p1").toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
         val countBefore = results.size
 
@@ -244,7 +279,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesResult>()
-        backgroundScope.launch { repo.roomMessages("p1").toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
         val countBefore = results.size
 
@@ -263,7 +298,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesResult>()
-        backgroundScope.launch { repo.roomMessages("p1").toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
         launch { repo.send("p1", "x") }
@@ -285,7 +320,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesResult>()
-        backgroundScope.launch { repo.roomMessages("p1").toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
         // send 會卡在 emit，直到 collector 接收；這是預期的
@@ -305,5 +340,159 @@ class MessageRepositoryImplTest {
         val repo = repo(FakeMessageApi(sendResult = ApiResult.Success(dto(5))))
 
         assertEquals(SendMessageResult.Success(msg(5)), repo.send("p1", "x"))
+    }
+
+    // --- roomMessages 加上 WebSocket 事件 ---
+
+    private fun msgBy(id: Long, userId: Long?) = Message(id, userId, "u", "m$id")
+
+    private fun dtoBy(id: Long, userId: Long?) = MessageDto(id, userId, "u", "m$id")
+
+    // 測試要的東西：repo、fake source、api、收到的結果
+    private class WsSetup(
+        val repo: MessageRepositoryImpl,
+        val source: FakeRoomEventSource,
+        val api: FakeMessageApi,
+        val results: MutableList<RoomMessagesResult>,
+    )
+
+    private fun kotlinx.coroutines.test.TestScope.startWs(
+        api: FakeMessageApi,
+        selfId: Long? = null,
+        publicId: String = "p1",
+    ): WsSetup {
+        val source = FakeRoomEventSource()
+        val repo = repo(api, source)
+        val results = mutableListOf<RoomMessagesResult>()
+        backgroundScope.launch { repo.roomMessages(publicId, selfId).toList(results) }
+        runCurrent()
+        return WsSetup(repo, source, api, results)
+    }
+
+    @Test
+    fun roomMessages_subscribesRoomEventsWithPublicId() = runTest {
+        val ws = startWs(FakeMessageApi(), publicId = "abc")
+
+        assertEquals(listOf("abc"), ws.source.subscribedIds)
+    }
+
+    @Test
+    fun roomMessages_newMessageAfterHistory_appears() = runTest {
+        val ws = startWs(FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1)))))
+
+        ws.source.emit(ServerFrame.NewMessage(msg(2)))
+        runCurrent()
+
+        assertEquals(success(1, 2), ws.results.last())
+    }
+
+    @Test
+    fun roomMessages_newMessageSameIdAsSent_oneCopy() = runTest {
+        val ws = startWs(
+            FakeMessageApi(
+                historyResult = ApiResult.Success(listOf(dto(1))),
+                sendResult = ApiResult.Success(dto(5)),
+            )
+        )
+
+        launch { ws.repo.send("p1", "x") }
+        runCurrent()
+        ws.source.emit(ServerFrame.NewMessage(msg(5)))
+        runCurrent()
+
+        assertEquals(success(1, 5), ws.results.last())
+    }
+
+    @Test
+    fun roomMessages_userHiddenOther_removesTheirMessages() = runTest {
+        val ws = startWs(
+            FakeMessageApi(historyResult = ApiResult.Success(listOf(dtoBy(1, 7), dtoBy(2, 42)))),
+            selfId = 7,
+        )
+
+        ws.source.emit(ServerFrame.UserHidden(42))
+        runCurrent()
+
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7))), ws.results.last())
+    }
+
+    // shadow-ban：關於自己的 user_hidden 要忽略（server 沒擋到以訪客身分重連的那條連線）
+    @Test
+    fun roomMessages_userHiddenSelf_ignored() = runTest {
+        val ws = startWs(
+            FakeMessageApi(historyResult = ApiResult.Success(listOf(dtoBy(1, 7), dtoBy(2, 42)))),
+            selfId = 7,
+        )
+        val countBefore = ws.results.size
+
+        ws.source.emit(ServerFrame.UserHidden(7))
+        runCurrent()
+
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(2, 42))), ws.results.last())
+        assertEquals(countBefore, ws.results.size)
+    }
+
+    @Test
+    fun roomMessages_selfIdNull_userHiddenApplied() = runTest {
+        val ws = startWs(
+            FakeMessageApi(historyResult = ApiResult.Success(listOf(dtoBy(1, 7), dtoBy(2, 42)))),
+            selfId = null,
+        )
+
+        ws.source.emit(ServerFrame.UserHidden(7))
+        runCurrent()
+
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(2, 42))), ws.results.last())
+    }
+
+    @Test
+    fun roomMessages_joinOk_refetchesHistoryAndMerges() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))))
+        val ws = startWs(api)
+        assertEquals(1, api.historyCalls)
+
+        api.currentHistoryResult = ApiResult.Success(listOf(dto(3), dto(2)))
+        ws.source.emit(ServerFrame.JoinOk("p1"))
+        runCurrent()
+
+        assertEquals(2, api.historyCalls)
+        assertEquals(success(1, 2, 3), ws.results.last())
+    }
+
+    // Q852：JoinOk 重抓歷史很慢時，期間收到的 user_hidden / 新訊息不能被舊歷史蓋掉或掉掉：
+    // 重抓是在同一條 flow 裡依序做的，慢 GET 回來之前後面的 frame 要等，回來之後依序套用
+    @Test
+    fun roomMessages_joinOkSlowHistory_userHiddenAndNewMessageStillApplied() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dtoBy(1, 7))))
+        val ws = startWs(api)
+
+        val gate = CompletableDeferred<Unit>()
+        api.nextHistoryGate = gate
+        api.currentHistoryResult = ApiResult.Success(listOf(dtoBy(2, 42), dtoBy(1, 7)))
+        // emit 會卡到 collector 接收；用 launch 讓它在背景等
+        launch { ws.source.emit(ServerFrame.JoinOk("p1")) }
+        runCurrent()
+        launch { ws.source.emit(ServerFrame.UserHidden(42)) }
+        launch { ws.source.emit(ServerFrame.NewMessage(msgBy(3, 8))) }
+        runCurrent()
+
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))), ws.results.last())
+    }
+
+    @Test
+    fun roomMessages_resync_noRefetchAndListUnchanged() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))))
+        val ws = startWs(api)
+        val countBefore = ws.results.size
+
+        ws.source.emit(ServerFrame.Resync("p1"))
+        runCurrent()
+
+        assertEquals(1, api.historyCalls)
+        assertEquals(countBefore, ws.results.size)
+        assertEquals(success(1), ws.results.last())
     }
 }

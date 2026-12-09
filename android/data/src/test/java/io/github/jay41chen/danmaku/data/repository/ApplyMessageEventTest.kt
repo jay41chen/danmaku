@@ -107,4 +107,68 @@ class ApplyMessageEventTest {
             applyMessageEvent(RoomMessagesResult.Success(emptyList()), MessageEvent.HistoryFailed(RoomMessagesResult.Failure(ApiError.NetworkError))),
         )
     }
+
+    // --- Received（WebSocket 收到的訊息）---
+
+    private fun msgBy(id: Long, userId: Long?) = Message(id, userId, "u", "m$id")
+
+    // 規則：有 list 時，Received 併進去並依 id 排序
+    @Test
+    fun success_received_mergedAndSorted() {
+        assertEquals(success(1, 2, 3), applyMessageEvent(success(1, 3), MessageEvent.Received(msg(2))))
+    }
+
+    // 規則：Received 的 id 已在 list 裡就去重
+    @Test
+    fun success_receivedSameId_deduped() {
+        val result = applyMessageEvent(success(1, 2), MessageEvent.Received(msg(2)))
+
+        assertEquals(success(1, 2), result)
+        assertEquals(2, (result as RoomMessagesResult.Success).messages.size)
+    }
+
+    // 規則：沒有 list（null / NotFound / Failure）時收到 Received 不變
+    @Test
+    fun noList_received_returnsPrevious() {
+        assertNull(applyMessageEvent(null, MessageEvent.Received(msg(1))))
+        assertEquals(
+            RoomMessagesResult.NotFound,
+            applyMessageEvent(RoomMessagesResult.NotFound, MessageEvent.Received(msg(1))),
+        )
+        val failure = RoomMessagesResult.Failure(ApiError.NetworkError)
+        assertEquals(failure, applyMessageEvent(failure, MessageEvent.Received(msg(1))))
+    }
+
+    // --- UserHidden（使用者被封鎖）---
+
+    // 規則：有 list 時只移除該使用者的訊息；其他人與 userId 為 null 的（訪客）訊息保留
+    @Test
+    fun success_userHidden_removesOnlyThatUsersMessages() {
+        val state = RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(2, 8), msgBy(3, null), msgBy(4, 7)))
+
+        assertEquals(
+            RoomMessagesResult.Success(listOf(msgBy(2, 8), msgBy(3, null))),
+            applyMessageEvent(state, MessageEvent.UserHidden(7)),
+        )
+    }
+
+    // 規則：該使用者沒有訊息時，list 不變
+    @Test
+    fun success_userHiddenWithNoMessages_sameList() {
+        val state = RoomMessagesResult.Success(listOf(msgBy(1, 8), msgBy(2, null)))
+
+        assertEquals(state, applyMessageEvent(state, MessageEvent.UserHidden(7)))
+    }
+
+    // 規則：沒有 list（null / NotFound / Failure）時收到 UserHidden 不變
+    @Test
+    fun noList_userHidden_returnsPrevious() {
+        assertNull(applyMessageEvent(null, MessageEvent.UserHidden(7)))
+        assertEquals(
+            RoomMessagesResult.NotFound,
+            applyMessageEvent(RoomMessagesResult.NotFound, MessageEvent.UserHidden(7)),
+        )
+        val failure = RoomMessagesResult.Failure(ApiError.NetworkError)
+        assertEquals(failure, applyMessageEvent(failure, MessageEvent.UserHidden(7)))
+    }
 }

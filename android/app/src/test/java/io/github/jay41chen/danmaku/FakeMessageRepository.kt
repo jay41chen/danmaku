@@ -17,7 +17,7 @@ class FakeMessageRepository : MessageRepository {
     private var latestFlow = MutableSharedFlow<RoomMessagesResult>(replay = 1)
 
     // 記錄 publicId，回傳這次 call 專屬的 flow（和真的一樣不會結束）
-    override fun roomMessages(publicId: String): Flow<RoomMessagesResult> {
+    override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesResult> {
         roomMessagesCalls += publicId
         latestFlow = MutableSharedFlow(replay = 1)
         return latestFlow

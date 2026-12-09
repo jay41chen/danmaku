@@ -6,6 +6,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.github.jay41chen.danmaku.data.local.DataStoreTokenLocalDataSource
 import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
+import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeManager
+import io.github.jay41chen.danmaku.data.remote.realtime.RoomEventSource
 import io.github.jay41chen.danmaku.data.repository.AuthRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.MessageRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.RoomRepositoryImpl
@@ -42,4 +44,8 @@ abstract class DataModule {
     @Binds
     @Singleton
     internal abstract fun bindUserRepository(impl: UserRepositoryImpl): UserRepository
+
+    // MessageRepositoryImpl 只依賴 RoomEventSource 介面（測試可換假的）；實作是全 app 共用的 RealtimeManager（它自己已是 @Singleton）
+    @Binds
+    internal abstract fun bindRoomEventSource(impl: RealtimeManager): RoomEventSource
 }
