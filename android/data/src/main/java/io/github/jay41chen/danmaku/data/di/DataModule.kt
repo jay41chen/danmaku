@@ -6,6 +6,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.github.jay41chen.danmaku.data.local.DataStoreTokenLocalDataSource
 import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
+import io.github.jay41chen.danmaku.data.remote.realtime.AppForegroundSource
+import io.github.jay41chen.danmaku.data.remote.realtime.ProcessLifecycleForegroundSource
 import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeManager
 import io.github.jay41chen.danmaku.data.remote.realtime.RoomEventSource
 import io.github.jay41chen.danmaku.data.repository.AuthRepositoryImpl
@@ -48,4 +50,8 @@ abstract class DataModule {
     // MessageRepositoryImpl 只依賴 RoomEventSource 介面（測試可換假的）；實作是全 app 共用的 RealtimeManager（它自己已是 @Singleton）
     @Binds
     internal abstract fun bindRoomEventSource(impl: RealtimeManager): RoomEventSource
+
+    // RealtimeManager 靠它知道 app 在前景還是背景；測試換成假的
+    @Binds
+    internal abstract fun bindAppForegroundSource(impl: ProcessLifecycleForegroundSource): AppForegroundSource
 }

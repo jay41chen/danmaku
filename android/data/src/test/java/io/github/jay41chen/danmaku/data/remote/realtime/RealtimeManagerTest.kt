@@ -22,8 +22,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.onCompletion
-import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -41,13 +40,14 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.Collections
 
 // 真的 socket、真的 thread：跟 WebSocketEventsTest 一樣用 runBlocking + 真實時間的 withTimeout
 class RealtimeManagerTest {
@@ -57,15 +57,32 @@ class RealtimeManagerTest {
 
         // 用來斷言「之後沒有再收到東西」的等待時間
         const val QUIET_MS = 300L
+
+        // 測試跑真實時間：寬限時間設短一點；backoff 預設也只等一下
+        const val GRACE_MS = 200L
+        const val DEFAULT_BACKOFF_MS = 20L
+    }
+
+    // 測試用的前景狀態：預設在前景
+    private class FakeAppForegroundSource : AppForegroundSource {
+        val state = MutableStateFlow(true)
+        override val isForeground: Flow<Boolean> = state
     }
 
     private val json = Json { ignoreUnknownKeys = true }
     private lateinit var server: MockWebServer
     private lateinit var managerScope: CoroutineScope
     private lateinit var collectorScope: CoroutineScope
-    private lateinit var tokenSource: CountingTokenSource
+    private lateinit var tokenSource: InMemoryTokenLocalDataSource
     private lateinit var fakeTokenApi: FakeTokenApi
     private lateinit var manager: RealtimeManager
+    private lateinit var foreground: FakeAppForegroundSource
+
+    // 每次呼叫 backoff 的 attempt 依序記在這裡；backoffMillis 可以在測試裡調整
+    private val backoffAttempts: MutableList<Int> = Collections.synchronizedList(mutableListOf())
+
+    @Volatile
+    private var backoffMillis = DEFAULT_BACKOFF_MS
 
     // collector 失敗（例如 roomEvents 還是 TODO()）時讓測試立刻失敗，不用等 timeout
     private val collectorFailure = CompletableDeferred<Unit>()
@@ -98,17 +115,6 @@ class RealtimeManagerTest {
         suspend fun sendText(text: String) = socket.await().send(text)
     }
 
-    // 數有幾個人正在 collect token：manager 的同步 coroutine 還活著就 > 0，用來觀察 oneSocket 有沒有結束
-    private class CountingTokenSource(
-        private val inner: InMemoryTokenLocalDataSource = InMemoryTokenLocalDataSource(),
-    ) : TokenLocalDataSource by inner {
-        val collectors = AtomicInteger(0)
-
-        override val token: Flow<AuthToken?> = inner.token
-            .onStart { collectors.incrementAndGet() }
-            .onCompletion { collectors.decrementAndGet() }
-    }
-
     private class FakeTokenApi : TokenApi {
         val refreshCalls = Channel<String>(Channel.UNLIMITED)
 
@@ -136,8 +142,9 @@ class RealtimeManagerTest {
             SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> collectorFailure.completeExceptionally(e) },
         )
         collectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        tokenSource = CountingTokenSource()
+        tokenSource = InMemoryTokenLocalDataSource()
         fakeTokenApi = FakeTokenApi()
+        foreground = FakeAppForegroundSource()
         manager = RealtimeManager(
             okHttp = OkHttpClient(),
             baseUrl = server.url("/").toString(),
@@ -149,6 +156,14 @@ class RealtimeManagerTest {
             ),
             json = json,
             scope = managerScope,
+            foregroundSource = foreground,
+            config = RealtimeConfig(
+                backoff = { attempt ->
+                    backoffAttempts.add(attempt)
+                    backoffMillis
+                },
+                backgroundGraceMillis = GRACE_MS,
+            ),
         )
     }
 
@@ -207,9 +222,9 @@ class RealtimeManagerTest {
         assertNull(withTimeoutOrNull(QUIET_MS) { frames.receive() }?.type)
     }
 
-    // 等到沒人 collect token = oneSocket 的同步 coroutine 已經結束
-    private suspend fun awaitSyncStopped() {
-        while (tokenSource.collectors.get() != 0) delay(20)
+    // 等到 server 收到第 count 個連線請求（含被切斷的）
+    private suspend fun awaitRequestCount(count: Int) {
+        while (server.requestCount < count) delay(10)
     }
 
     private fun joinOk(room: String) = """{"type":"join_ok","payload":{"room":"$room"}}"""
@@ -324,7 +339,7 @@ class RealtimeManagerTest {
         }
     }
 
-    // 驗證登出（token 變 null）：舊連線被關掉、開第二條連線，只送 join 不送 auth
+    // 驗證登出（token 變 null）：舊連線被關掉、開第二條連線，只送 join 不送 auth；而且不算失敗（backoff 沒被呼叫）
     @Test
     fun logout_reconnectsAsGuest() = runWs {
         tokenSource.save(AuthToken("t1", "r1", 0L))
@@ -338,6 +353,8 @@ class RealtimeManagerTest {
             assertEquals(1000, first.closed.await())
             assertEquals("A", second.expect("join").field("room"))
             second.assertQuiet()
+            // 登出是正常操作不是失敗：backoff 完全沒被呼叫
+            assertEquals(emptyList<Int>(), backoffAttempts.toList())
         } finally {
             collected.job.cancelAndJoin()
         }
@@ -369,50 +386,172 @@ class RealtimeManagerTest {
             conn.expect("join")
             collected.job.cancelAndJoin()
             assertEquals(1000, conn.closed.await())
+            // 沒人訂閱了：不會重連
+            delay(QUIET_MS)
+            assertEquals(1, server.requestCount)
         } finally {
             collected.job.cancelAndJoin()
         }
     }
 
-    // 驗證連線被 server 直接切斷（沒有 close frame）：沒有未接住的例外；所有人離開後再 collect 會開新連線、送 join
+    // 驗證等 backoff 時最後一個 collector 離開：之後不會重連
     @Test
-    fun socketFailure_noCrash_nextSubscriptionReconnects() = runWs {
+    fun collectorLeavesDuringBackoff_noReconnect() = runWs {
+        backoffMillis = 300L
         enqueueDroppedConn()
-        val second = enqueueConn()
+        enqueueConn()
         val a = collectRoom("A")
         try {
-            // 等失敗發生；上游結束了（失敗被 catch 吞掉），sharing coroutine 還活著；有沒有未接住的例外由 managerScope 的 handler 判定
-            delay(QUIET_MS)
+            awaitRequestCount(1)
             a.job.cancelAndJoin()
-            val again = collectRoom("A")
-            try {
-                assertEquals("A", second.expect("join").field("room"))
-            } finally {
-                again.job.cancelAndJoin()
-            }
+            // 超過 backoff（300 ms）：若 delay 之後還會重連，這時早就連了
+            delay(backoffMillis + QUIET_MS)
+            assertEquals(1, server.requestCount)
         } finally {
             a.job.cancelAndJoin()
         }
     }
 
-    // 驗證 server 正常關閉：oneSocket 會結束（同步 coroutine 被取消）；之後再 collect 會開新連線、送 join
+    // 驗證連線被 server 直接切斷（沒有 close frame）：沒有未接住的例外；不用重新訂閱，manager 自己重連、送 join
     @Test
-    fun serverClosesNormally_oneSocketEnds_nextSubscriptionReconnects() = runWs {
+    fun socketFailure_noCrash_reconnectsWithoutResubscribe() = runWs {
+        enqueueDroppedConn()
+        val second = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            assertEquals("A", second.expect("join").field("room"))
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證 server 正常關閉：不用重新訂閱，manager 自己重連、送 join
+    @Test
+    fun serverClosesNormally_reconnectsWithoutResubscribe() = runWs {
         val first = enqueueConn()
         val second = enqueueConn()
         val a = collectRoom("A")
         try {
             first.expect("join")
             first.socket.await().close(1000, null)
-            // collector 還在，但沒人再 collect token：同步 coroutine 已經結束
-            awaitSyncStopped()
+            assertEquals("A", second.expect("join").field("room"))
+        } finally {
             a.job.cancelAndJoin()
-            val again = collectRoom("A")
-            try {
-                assertEquals("A", second.expect("join").field("room"))
-            } finally {
-                again.job.cancelAndJoin()
-            }
+        }
+    }
+
+    // 驗證連續兩次失敗：backoff 依序以 attempt 0、1 被呼叫，然後連上
+    @Test
+    fun twoConsecutiveFailures_backoffCalledWithAttempts0And1() = runWs {
+        enqueueDroppedConn()
+        enqueueDroppedConn()
+        val third = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            assertEquals("A", third.expect("join").field("room"))
+            assertEquals(listOf(0, 1), backoffAttempts.toList())
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證失敗後連上並收到 join_ok，之後被 server 正常關閉：重連，而且失敗次數已歸 0（下一次 backoff 的 attempt 是 0）
+    @Test
+    fun failureThenJoinOkThenServerClose_reconnectsAndBackoffResetsToZero() = runWs {
+        enqueueDroppedConn()
+        val second = enqueueConn()
+        val third = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            second.expect("join")
+            second.sendText(joinOk("A"))
+            // 收到下游的 JoinOk 時，上游已經把失敗次數歸 0
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+            second.socket.await().close(1000, null)
+            assertEquals("A", third.expect("join").field("room"))
+            assertEquals(listOf(0, 0), backoffAttempts.toList())
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證 socket 開了但沒收到 JoinOk 仍算失敗：其他 frame 也不會歸零，backoff 的 attempt 是 0、1
+    @Test
+    fun socketOpenedWithoutJoinOk_stillCountsAsFailure() = runWs {
+        val first = enqueueConn()
+        val second = enqueueConn()
+        val third = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            first.expect("join")
+            first.socket.await().close(1000, null)
+            second.expect("join")
+            // 非 JoinOk 的 frame 不會讓失敗次數歸零
+            second.sendText(messageText(1))
+            second.socket.await().close(1000, null)
+            assertEquals("A", third.expect("join").field("room"))
+            assertEquals(listOf(0, 1), backoffAttempts.toList())
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證進背景超過寬限時間：server 看到連線關閉；回前景開新連線、對同一間房送 join，原本的 collector 收到新的 join_ok
+    @Test
+    fun backgroundLongerThanGrace_closes_foregroundReconnectsAndRejoins() = runWs {
+        val first = enqueueConn()
+        val second = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            first.expect("join")
+            first.sendText(joinOk("A"))
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+            foreground.state.value = false
+            assertEquals(1000, first.closed.await())
+            foreground.state.value = true
+            assertEquals("A", second.expect("join").field("room"))
+            second.sendText(joinOk("A"))
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證進背景的時間比寬限時間短就回前景：連線沒被關、也沒開第二條
+    @Test
+    fun backgroundShorterThanGrace_thenForeground_noCloseNoSecondConnection() = runWs {
+        val first = enqueueConn()
+        enqueueConn()
+        val a = collectRoom("A")
+        try {
+            first.expect("join")
+            foreground.state.value = false
+            delay(GRACE_MS / 4)
+            foreground.state.value = true
+            // 等超過寬限時間，確認原本會在這時候執行的關閉沒有發生
+            delay(QUIET_MS)
+            assertFalse(first.closed.isCompleted)
+            assertEquals(1, server.requestCount)
+        } finally {
+            a.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證失敗後在等 backoff 時進背景：寬限時間過後不會重連；回前景才連
+    @Test
+    fun failureThenBackground_noReconnectWhileInBackground() = runWs {
+        backoffMillis = 600L
+        enqueueDroppedConn()
+        val second = enqueueConn()
+        val a = collectRoom("A")
+        try {
+            awaitRequestCount(1)
+            foreground.state.value = false
+            // 超過 backoff（600 ms）：若沒有被背景擋住，這時早就重連了
+            delay(backoffMillis + QUIET_MS)
+            assertEquals(1, server.requestCount)
+            foreground.state.value = true
+            assertEquals("A", second.expect("join").field("room"))
         } finally {
             a.job.cancelAndJoin()
         }

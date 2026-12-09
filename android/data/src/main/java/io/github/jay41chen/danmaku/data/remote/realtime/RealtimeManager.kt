@@ -6,26 +6,33 @@ import io.github.jay41chen.danmaku.data.di.TokenClient
 import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onSubscription
-import kotlinx.coroutines.flow.retry
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,15 +45,27 @@ internal class RealtimeManager @Inject constructor(
     private val tokenSessionManager: TokenSessionManager,
     private val json: Json,
     @param:ApplicationScope private val scope: CoroutineScope,
+    private val foregroundSource: AppForegroundSource,
+    private val config: RealtimeConfig,
 ) : RoomEventSource {
     private val request = Request.Builder().url(baseUrl + "ws").build()
+
+    // 只給 webSocketEvents 用的 client：加上 protocol-level ping（心跳）。
+    // PING_INTERVAL_SECONDS 要跟 server/internal/handler/ws.go 的 wsPingPeriod 一致。
+    // ping 是 WebSocket 的 control frame：gorilla 預設的 ping handler 會自動回 pong（gorilla/websocket v1.5.3 conn.go:1158-1170），
+    // 而且 control frame 不算進 server 每條連線每秒 5 個 frame 的限流（限流在 onMessage 才套用，見 server/internal/ws/client.go 的 ReadLoop）；
+    // 下一次 ping 時還沒收到上一次的 pong，OkHttp 就會讓 socket 失敗（onFailure），之後走 backoff 重連
+    private val wsClient: OkHttpClient = okHttp.newBuilder()
+        .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
+        .build()
 
     // 目前每個 roomEvents collector 各佔一筆（依訂閱順序）；想要的房間是最後一筆，空 list = 不在任何房
     private val roomSubscribers = MutableStateFlow<List<String>>(emptyList())
 
     // replay = 0：晚來的人不會收到舊的 frame；WhileSubscribed() 的寬限時間（切房時要不要先不斷線）等 B3 決定，見 ADR 0028
+    // 前景 / 背景的切換在 foregroundGatedFrames() 裡處理，roomSubscribers 不受影響（所以回前景時新連線會重送 join）
     private val roomFrames: SharedFlow<RoomFrame> =
-        connection().shareIn(scope, SharingStarted.WhileSubscribed(), replay = 0)
+        foregroundGatedFrames().shareIn(scope, SharingStarted.WhileSubscribed(), replay = 0)
 
     /**
      * 收某一間房的即時事件。房間畫面的資料層（B2c）會 collect 它。
@@ -70,18 +89,79 @@ internal class RealtimeManager @Inject constructor(
             .map { it.frame }
     }
 
-    // 不是 CancellationException：要讓它被 retry 接住，而不是被當成 collector 取消
+    // 不是 CancellationException：要讓它被 retryWhen 接住，而不是被當成 collector 取消
     private class ReconnectAsGuest : Exception()
 
-    // B3 會把這裡換成「網路錯誤時 backoff 重連」；目前其他失敗（斷線、upgrade 失敗、token 來源丟例外）由 catch 吞掉，
-    // 只讓這一輪上游正常結束：shareIn 的 sharing coroutine 還活著，不會把例外丟給 ApplicationScope 造成 crash；
-    // 但房間在上游結束後就收不到事件，要等所有訂閱者都離開、再有人訂閱（WhileSubscribed 的 0→1）才會重開連線
-    // channelFlow 取消完後把 ReconnectAsGuest 往下丟，在這裡被接住 → 重新 collect oneSocket() 開新 socket；
-    // retry 在 shareIn 上游，訂閱 roomEvents 的人看不到這個例外，roomSubscribers 沒變 → 新 socket 從空的 SocketState 重跑 reconcile、以訪客 join 同一間房
-    private fun connection(): Flow<RoomFrame> = oneSocket()
-        .retry { it is ReconnectAsGuest }
-        // 不吞 CancellationException：catch 對下游取消本來就不會觸發，這裡只接上游的真失敗
-        .catch { }
+    // server 正常關閉連線（close frame）時丟：webSocketEvents 對這種情況是正常結束，要變成例外 connection() 的 retryWhen 才會重連
+    // 不是 CancellationException：不然會被當成 collector 取消
+    private class ServerClosed : Exception()
+
+    /**
+     * 只在前景時開著連線；進背景超過寬限時間才關，回前景再開新的。
+     *
+     * @return 前景時等於 [connection] 的 frame；背景（超過寬限時間）時沒有 frame、連線已關閉。
+     */
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    private fun foregroundGatedFrames(): Flow<RoomFrame> {
+        val flow = foregroundSource.isForeground
+            // 只有「切到背景」要延遲：短暫離開 app（例如看通知）不會斷線；回前景（true → 0）立刻生效
+            .debounce { inForeground ->
+                if (inForeground) {
+                    0L
+                } else {
+                    config.backgroundGraceMillis
+                }
+            }
+            // 要放在 debounce 之後：前景 → 背景（短於寬限時間，被 debounce 丟掉）→ 前景 會變成連續兩個 true，
+            // 不擋掉的話 flatMapLatest 會取消再重開 socket；放在 debounce 前面沒用，因為那裡的值有變（true, false, true）
+            .distinctUntilChanged()
+            // 新值進來時 flatMapLatest 會先取消前一個內部 flow：false 取消 connection()，socket 就關了（取消會傳到 WebSocketEvents.kt 的 awaitClose）；
+            // 所以寬限時間一定要在 flatMapLatest 之前套用（放在 false 分支裡 delay，socket 早就關了）
+            // 背景時 roomSubscribers 不動；回前景的新 socket 從空的 SocketState 開始，reconcile 會重送 auth / join，
+            // server 回的 JoinOk 會讓房間訊息 pipeline 重抓歷史（ADR 0030），背景漏掉的訊息就是這樣補回來的；
+            // ViewModel 用 SharingStarted.Lazily，所以背景期間畫面上的清單還在
+            .flatMapLatest { inForeground ->
+                if (inForeground) {
+                    connection()
+                } else {
+                    // 背景：沒有 socket、也不重連（省電、省流量）
+                    emptyFlow()
+                }
+            }
+        return flow
+    }
+
+    // 連線中斷後的重連策略（B3a）；一條連線的生命週期在 oneSocket()
+    private fun connection(): Flow<RoomFrame> {
+        // 每次呼叫 connection() 各自一份：flatMapLatest 每次回前景都會重新呼叫，所以計數從 0 開始
+        // 注意：不要把回傳的 Flow 存起來 collect 兩次，兩次 collect 會共用這個計數
+        // 不用 retryWhen 自己的 attempt 參數：它不會歸零，而且 ReconnectAsGuest 也會被算進去
+        var failTimes = 0
+        val flow = oneSocket()
+            // onEach 和 retryWhen 在同一個 collector coroutine 裡依序執行，所以普通的 var 就夠，不用 atomic
+            .onEach {
+                when (it.frame) {
+                    // 收到 JoinOk 才歸零，不是 socket 一開就歸零：server 先 upgrade WebSocket 才檢查連線數上限，
+                    // 開起來的 socket 仍可能被拒絕；只有 JoinOk 能證明連線真的可用（跟 web client 同規則，client/src/realtime/connection.ts 約第 338 行）
+                    is ServerFrame.JoinOk -> failTimes = 0
+                    else -> {}
+                }
+            }
+            .retryWhen { cause, _ ->
+                when (cause) {
+                    // 登出是正常操作不是失敗：立刻重連、不 backoff、計數不變
+                    is ReconnectAsGuest -> {}
+                    else -> {
+                        // 先 delay 再加：第一次失敗等 backoff(0)
+                        delay(config.backoff(failTimes))
+                        failTimes += 1
+                    }
+                }
+                // 永遠 true：前景時絕不放棄；進背景時由 flatMapLatest 取消這條 flow 來停止重試
+                return@retryWhen true
+            }
+        return flow
+    }
 
     // 一條連線的完整生命週期；每次 collect 開一條新連線，連線結束 flow 就結束
     private fun oneSocket(): Flow<RoomFrame> = channelFlow {
@@ -93,7 +173,7 @@ internal class RealtimeManager @Inject constructor(
         var syncJob: Job? = null
 
         // 這個 collect 被取消時，callbackFlow 停在 awaitClose 的地方被取消 → 執行 awaitClose 的 lambda → socket.close(1000)（見 WebSocketEvents.kt）
-        okHttp.webSocketEvents(request).collect { event ->
+        wsClient.webSocketEvents(request).collect { event ->
             when (event) {
                 is SocketEvent.Opened -> syncJob = launch {
                     val socket = event.socket
@@ -149,9 +229,16 @@ internal class RealtimeManager @Inject constructor(
         // webSocketEvents 正常結束（server 正常關閉）：channelFlow 要等所有子 coroutine 結束才會完成，
         // 同步 coroutine 不會自己結束，不取消的話 oneSocket 會卡住、上游永遠不結束
         syncJob?.cancel()
+        // 讓 connection() 的 retryWhen 看到「這條連線結束了」，而不是上游正常完成
+        // 通常 collector 取消時不會跑到這裡：取消會讓上面的 collect 丟 CancellationException，直接跳出 channelFlow；
+        // 就算取消剛好發生在 collect 返回之後、這行 throw 之前，retryWhen 的 delay 在已取消的 coroutine 上會丟 CancellationException，所以一樣不會重連
+        throw ServerClosed()
     }
 
     private companion object {
+        // 要跟 server 的 wsPingPeriod 一致（server/internal/handler/ws.go）
+        const val PING_INTERVAL_SECONDS = 25L
+
         val AUTH_ERROR_CODES = setOf("ws_auth_failed", "ws_auth_expired")
     }
 }
