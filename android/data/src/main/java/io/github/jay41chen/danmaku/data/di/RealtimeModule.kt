@@ -16,6 +16,8 @@ internal object RealtimeModule {
     fun provideRealtimeConfig(): RealtimeConfig = RealtimeConfig(
         backoff = { attempt -> equalJitter(attempt, 1_000, 32_000, Random.nextDouble()) },
         backgroundGraceMillis = 5_000,
+        // 離開房間後很快進另一間的經驗值；代價是離開房間後 socket 最多多開 5 秒、不在任何房間
+        roomSwitchGraceMillis = 5_000L,
         // resync 後重抓歷史的延遲：每個新 resync 都重新計時，所以是在「最後一個 resync」之後 2.5–4.5 秒才抓
         // 固定 2.5 秒要比一波 resync 裡「相鄰兩次」的間隔長，這波才會合併成一次 GET；ADR 0021 實測同一個 viewer 第一個到最後一個 resync 相隔 p95 2.3 秒、最大 2.5 秒，所以相鄰間隔一定更小
         // 隨機 0–2 秒讓同一間房的 viewer 不要同時打 GET

@@ -105,6 +105,7 @@ class MessageRepositoryImplTest {
     private val testConfig = RealtimeConfig(
         backoff = { 1_000L },
         backgroundGraceMillis = 5_000L,
+        roomSwitchGraceMillis = 0L,
         resyncDelayMillis = { RESYNC_DELAY_MS },
         joinTimeoutMillis = 5_000L,
     )
@@ -393,6 +394,23 @@ class MessageRepositoryImplTest {
         val ws = startWs(FakeMessageApi(), publicId = "abc")
 
         assertEquals(listOf("abc"), ws.source.subscribedIds)
+    }
+
+    // 新的 collector 不靠 JoinOk 也不會漏：先訂閱 WS frame 再抓歷史，之間的訊息都在 GET 範圍內，之後的由 socket 送來
+    @Test
+    fun roomMessages_subscribesRoomEventsBeforeInitialHistoryGet() = runTest {
+        val source = FakeRoomEventSource()
+        val api = FakeMessageApi()
+        var subscribedAtFirstHistory: Boolean? = null
+        api.historyCallOverrides[1] = {
+            subscribedAtFirstHistory = source.flows.lastOrNull()?.let { it.subscriptionCount.value > 0 } ?: false
+            ApiResult.Success(emptyList())
+        }
+        val results = mutableListOf<RoomMessagesResult>()
+        backgroundScope.launch { repo(api, source).roomMessages("p1", null).toList(results) }
+        runCurrent()
+
+        assertEquals(true, subscribedAtFirstHistory)
     }
 
     @Test

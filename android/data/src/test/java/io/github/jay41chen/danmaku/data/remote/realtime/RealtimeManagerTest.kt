@@ -68,6 +68,9 @@ class RealtimeManagerTest {
         const val DEFAULT_JOIN_TIMEOUT_MS = 60_000L
         const val SHORT_JOIN_TIMEOUT_MS = 300L
         const val JOIN_BACKOFF_MS = 50L
+
+        // 房間切換寬限的測試用值（既有測試用 0，行為不變）
+        const val ROOM_SWITCH_GRACE_MS = 300L
     }
 
     // 測試用的前景狀態：預設在前景
@@ -161,7 +164,7 @@ class RealtimeManagerTest {
     }
 
     // join 逾時預設很大，既有的測試不會碰到；join 重送的測試才換短的
-    private fun buildManager(joinTimeoutMillis: Long) = RealtimeManager(
+    private fun buildManager(joinTimeoutMillis: Long, roomSwitchGraceMillis: Long = 0L) = RealtimeManager(
         okHttp = OkHttpClient(),
         baseUrl = server.url("/").toString(),
         tokenSource = tokenSource,
@@ -179,6 +182,7 @@ class RealtimeManagerTest {
                 backoffMillis
             },
             backgroundGraceMillis = GRACE_MS,
+            roomSwitchGraceMillis = roomSwitchGraceMillis,
             resyncDelayMillis = { 0L },
             joinTimeoutMillis = joinTimeoutMillis,
         ),
@@ -863,6 +867,99 @@ class RealtimeManagerTest {
             assertEquals(listOf(0, 1), backoffAttempts.toList())
         } finally {
             a.job.cancelAndJoin()
+        }
+    }
+
+    // ---- B3c：離開房間後的連線寬限（roomSwitchGraceMillis）----
+
+    private fun useRoomSwitchGrace() {
+        manager = buildManager(DEFAULT_JOIN_TIMEOUT_MS, ROOM_SWITCH_GRACE_MS)
+    }
+
+    // 驗證離開 A 後在寬限內進 B：同一條連線先收到 leave、再收到 join B，沒有開新連線、沒有關連線
+    @Test
+    fun leaveAThenEnterBWithinGrace_sameSocket_leaveThenJoin() = runWs {
+        useRoomSwitchGrace()
+        val conn = enqueueConn()
+        val a = collectRoom("A")
+        var b: Collected? = null
+        try {
+            assertEquals("A", conn.expect("join").field("room"))
+            conn.sendText(joinOk("A"))
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+            a.job.cancelAndJoin()
+            conn.expect("leave")
+            delay(ROOM_SWITCH_GRACE_MS / 3)
+            b = collectRoom("B")
+            assertEquals("B", conn.expect("join").field("room"))
+            assertFalse(conn.closed.isCompleted)
+            assertEquals(1, server.requestCount)
+        } finally {
+            a.job.cancelAndJoin()
+            b?.job?.cancelAndJoin()
+        }
+    }
+
+    // 驗證離開房間超過寬限：寬限內連線還在、過了才關；之後進 B 要開新連線
+    @Test
+    fun leaveRoomLongerThanGrace_socketClosed_nextRoomOpensNewSocket() = runWs {
+        useRoomSwitchGrace()
+        val first = enqueueConn()
+        val second = enqueueConn()
+        val a = collectRoom("A")
+        var b: Collected? = null
+        try {
+            assertEquals("A", first.expect("join").field("room"))
+            first.sendText(joinOk("A"))
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+            a.job.cancelAndJoin()
+            delay(ROOM_SWITCH_GRACE_MS / 3)
+            assertFalse(first.closed.isCompleted)
+            first.closed.await()
+            b = collectRoom("B")
+            awaitRequestCount(2)
+            assertEquals("B", second.expect("join").field("room"))
+        } finally {
+            a.job.cancelAndJoin()
+            b?.job?.cancelAndJoin()
+        }
+    }
+
+    // 驗證 1→0→1（retry 重新訂閱同一間房）在寬限內：不開新連線，新的 collector 收得到之後的訊息
+    // （中間 leave / join 有沒有重送、JoinOk 有沒有重來，這裡不斷言）
+    @Test
+    fun resubscribeSameRoomWithinGrace_noNewSocket_newCollectorReceivesLaterMessages() = runWs {
+        useRoomSwitchGrace()
+        val conn = enqueueConn()
+        val a = collectRoom("A")
+        var again: Collected? = null
+        try {
+            assertEquals("A", conn.expect("join").field("room"))
+            conn.sendText(joinOk("A"))
+            assertEquals(ServerFrame.JoinOk("A"), a.events.receive())
+            a.job.cancelAndJoin()
+            again = collectRoom("A")
+            // 新 collector 何時真的訂閱到 roomFrames 不確定（replay = 0，訂閱前送的會掉），所以重複送直到它收到第一則 NewMessage
+            val received = withTimeout(TIMEOUT_MS) {
+                var n = 1
+                var got: ServerFrame? = null
+                while (got == null) {
+                    conn.sendText(messageText(n))
+                    got = withTimeoutOrNull(50) {
+                        var frame = again.events.receive()
+                        while (frame !is ServerFrame.NewMessage) frame = again.events.receive()
+                        frame
+                    }
+                    if (got == null) n++
+                }
+                got to n
+            }
+            assertEquals(expectedMessage(received.second), received.first)
+            assertEquals(1, server.requestCount)
+            assertFalse(conn.closed.isCompleted)
+        } finally {
+            a.job.cancelAndJoin()
+            again?.job?.cancelAndJoin()
         }
     }
 }
