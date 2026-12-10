@@ -2,6 +2,9 @@
 
 **Status**: Accepted (2026-12-09). Settles the B2 question left open in [0028](0028-android-realtime-manager.md)
 (how ViewModels consume realtime events). Reconnect, `resync` and background handling are left to B3.
+Partially superseded by [0032](0032-android-room-message-catch-up.md) (2026-12-10): the sequential `join_ok` refetch,
+the two unordered `merge` branches and the unhandled `resync` are replaced by an order-independent reducer and one
+fetch pipeline per collector. The text below is unchanged.
 
 ## Context
 

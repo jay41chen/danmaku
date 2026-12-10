@@ -52,7 +52,9 @@
 | Android 用 Navigation 2 時，登入狀態的規則藏在 graph 的巢狀結構裡：在房間頁旋轉會被踢回 Home；連點返回鍵會把 back stack pop 空而 crash | 改用 Navigation 3，由 app 持有唯一的 back stack；所有變化（點擊、系統返回、背景的登入狀態改變）都是事件，交給純函式 `reduce(stack, event)`，它是 stack 唯一的寫入口，畫面只拿得到 `onEvent`。`Back` 不 pop 最後一頁、房間只能從 Home 打開，所以連點不會有作用；登入狀態改變是冪等的檢查，整區替換，舊畫面的 ViewModel 跟著清掉 | [0027](docs/design/0027-android-navigation3-and-nav-reducer.md) |
 | Android 的即時連線要在沒人用時關掉（包含登出），重連、`auth`、`resync` 又要集中在一處；用 Hilt 自訂 `UserComponent` 的話，ViewModel 要透過 `EntryPoints` 才拿得到，而且訪客時它不存在 | 一個 `@Singleton` 的 realtime manager 用 `callbackFlow` 包 WebSocket，再用 `shareIn(…, WhileSubscribed)` 共用，只有畫面訂閱時 socket 才開著。先以訪客身分連，身分跟著目前的 token：出現或換新就送 `auth`，消失就以訪客重連。切換帳號就只是 token 換了（server 會在同一條連線上直接換人），所以不需要自訂 Hilt component | [0028](docs/design/0028-android-realtime-manager.md) |
 | Android 上訪客本來就能看房間，但 app 分成登出區和登入區，Home 又自己打 `/me`，訪客只會看到錯誤；之後的多帳號、發彈幕也都需要「目前使用者」 | 一律從 Home 開始；Login 是一般的 push 頁，帶 `redirectTo`，只有需要登入的動作才會打開，登出時只移除需要登入的頁面。目前使用者放在 `@Singleton` repository，是從登入狀態推出來的 Flow：`distinctUntilChanged`（refresh 會重發 true）、`flatMapLatest`（登出時取消進行中的 `/me`）、`shareIn(Lazily, replay = 1)`（回前景不重打、不閃）；重試只在 `Failed` 時重新觸發整條 pipeline | [0029](docs/design/0029-android-guest-mode-and-current-user.md) |
-| Android 房間的訊息 list 要合併歷史、自己送出的、即時訊息、移除被 ban 者的訊息和重抓，不能混到別間房，也不能讓被 shadow ban 的人看出來 | list 是每個 collector 一份的 cold flow（離開房間就丟），由純函式 reducer 依事件算出：歷史是快照，送出與即時訊息是增量、依 id 合併，`user_hidden` 移除。自己送出的保留成本地事件（被 ban 的人收不到回送）。frame 依 `join_ok` / `leave_ok` 確認的房間標記；`join_ok` 在同一條流裡依序重抓歷史，之後到的 `user_hidden` 一定在後面套用；client 忽略自己 id 的 `user_hidden`（降成訪客的連線也會收到）。自己的 id 由 use case 用 `flatMapLatest` 傳進去，不讓 repository 互相依賴 | [0030](docs/design/0030-android-room-message-pipeline.md) |
+| Android 房間的訊息 list 要合併歷史、自己送出的、即時訊息、移除被 ban 者的訊息和重抓，不能混到別間房，也不能讓被 shadow ban 的人看出來 | list 是每個 collector 一份的 cold flow（離開房間就丟），由純函式 reducer 依事件算出：歷史是快照，送出與即時訊息是增量、依 id 合併，`user_hidden` 移除。自己送出的保留成本地事件（被 ban 的人收不到回送）。frame 依 `join_ok` / `leave_ok` 確認的房間標記；client 忽略自己 id 的 `user_hidden`（降成訪客的連線也會收到）。自己的 id 由 use case 用 `flatMapLatest` 傳進去，不讓 repository 互相依賴 | [0030](docs/design/0030-android-room-message-pipeline.md)（順序與重抓的部分由 [0032](docs/design/0032-android-room-message-catch-up.md) 取代） |
+| Android 的即時連線在背景也一直開著、斷線後默默結束、偵測不到死掉的連線、假設每個 `join` 都送到了（server 每秒超過 5 個 frame 會直接丟掉）、token refresh 可能無限循環，而且每次換房都重新連線 | 只在前景連線（進背景 5 秒後關），斷線後用 equal jitter 退避一直重連，收到 `join_ok` 才歸零；OkHttp 每 25 秒 ping 一次。一個 level-triggered 迴圈補送缺的 `auth` / `leave` / `join`，最多等 server 回應 5 秒，沒回應就退避、退回 server 確認的房間再重送。同一條連線在收到 `auth_ok` 前最多 refresh 一次。離開房間後連線再留 5 秒，很快換房就在同一條連線上 `leave` + `join` | [0031](docs/design/0031-android-realtime-connection-lifetime.md) |
+| Android 訊息 list 的正確性依賴事件順序：重抓歷史時後面的 frame 都要排隊、第一次抓歷史可能把途中到的 ban 蓋回去、`resync` 沒處理、抓歷史失敗不重試 | reducer 記住被隱藏的人、暫存第一份 list 出現前收到的訊息，順序不再重要。進房、`join_ok`、`resync` 都只送「要抓歷史」的請求，每個 collector 只有一個 `collectLatest` 真的去抓，新的請求會取消舊的。`resync` 在最後一個之後 2.5–4.5 秒才抓；網路錯誤和 503 退避重試最多 3 次，只顯示最後的結果 | [0032](docs/design/0032-android-room-message-catch-up.md) |
 
 ## 架構
 
@@ -127,7 +129,7 @@ flowchart LR
 
 ## 進度
 
-2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正、上面那些強化，以及 Android client（Compose、Hilt）的登入、token refresh、由登入狀態驅動的導航、房間列表與建房、訪客瀏覽，以及房間頁的歷史訊息、發彈幕與透過 WebSocket 即時收彈幕（含 shadow ban 移除）。接下來：client 的重連與背景處理、彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
+2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正、上面那些強化，以及 Android client（Compose、Hilt）的登入、token refresh、由登入狀態驅動的導航、房間列表與建房、訪客瀏覽，以及房間頁的歷史訊息、發彈幕與透過 WebSocket 即時收彈幕（含 shadow ban 移除），連線會跟著 app 前景開關、斷線退避重連、補回漏掉的訊息。接下來：Android demo、多帳號切換、彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
 
 ## Tech Stack
 

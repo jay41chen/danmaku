@@ -5,7 +5,8 @@ amended by [0029](0029-android-guest-mode-and-current-user.md): the current user
 session-driven Flow. Amended 2026-12-07 (see the last section): the manager's account-bound state follows the session
 as well, no custom Hilt component, and the server check on switching users within one connection is done. How ViewModels consume room events
 (left to B2 in the table below) is settled in [0030](0030-android-room-message-pipeline.md): `roomEvents(publicId)`, with
-frames tagged by the room confirmed in `join_ok` / `leave_ok`.
+frames tagged by the room confirmed in `join_ok` / `leave_ok`. The grace period and reconnect handling left to B3 are
+decided in [0031](0031-android-realtime-connection-lifetime.md) (see the amendment at the end).
 
 ## Context
 
@@ -99,3 +100,15 @@ manager.
 
 **Not verified yet.** Switching accounts inside a room end to end (Android client against the server) is tested in U,
 not in B2.
+
+## Amendment (2026-12-10): grace period and connection lifetime
+
+[0031](0031-android-realtime-connection-lifetime.md) settles what this ADR left to B3:
+
+- **Grace period.** `WhileSubscribed(roomSwitchGraceMillis)`, 5 s: entering another room within 5 s of leaving one
+  sends `leave` + `join` on the same socket. Rotation was never the concern: the room ViewModel survives it and keeps
+  collecting.
+- **"Open only while someone subscribes"** now also requires the app to be in the foreground. The socket closes 5 s
+  after the app goes to the background, while the room screen keeps its subscription, and reconnects on return.
+- **Reconnect** happens inside the manager with backoff while subscribed and in the foreground, instead of waiting for
+  the next subscription.
