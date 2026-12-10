@@ -11,19 +11,28 @@ import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
+
+// 「要抓歷史」的原因：Initial = 剛開始 collect；JoinOk = 收到 join_ok；Resync = 收到 resync（要先延遲再抓）
+private enum class HistoryRequest { Initial, JoinOk, Resync }
+
+// 抓歷史失敗時，第一次之後最多再重試幾次（總共最多 4 次 GET）；web client/src/realtime/connection.ts 的 HISTORY_MAX_ATTEMPTS = 3 是含第一次的總次數，這裡刻意多一次
+private const val HISTORY_MAX_RETRIES = 3
 
 internal class MessageRepositoryImpl @Inject constructor(
     private val remoteSource: MessageApi,
@@ -38,121 +47,135 @@ internal class MessageRepositoryImpl @Inject constructor(
 
     /**
      * 房間頁的訊息 list：collect 後先拿到歷史，之後自己每送出成功一則、或 WebSocket 收到事件，就再拿到一次更新後的完整 list。
-     * WebSocket 事件：別人的新訊息會加進來、被封鎖的使用者的訊息會被移除、（重新）加入房間時會再抓一次歷史合併；resync 會延遲（2.5 秒＋隨機 0–2 秒）、合併後再抓一次歷史合併；其他事件忽略。
+     * WebSocket 事件：別人的新訊息會加進來、被封鎖的使用者的訊息會被移除、（重新）加入房間時會再抓一次歷史合併；
+     * resync 會在「最後一個 resync 之後」延遲（2.5 秒＋隨機 0–2 秒）再抓一次歷史合併（延遲內又來一個 resync 就重新計時）；其他事件忽略。
+     * 抓歷史的時機只在 [HistoryRequest] 的處理迴圈決定：新的抓取請求會取消還在等延遲或還在 GET 的舊請求（舊的不會 emit 任何東西）。
      * 每個 collector 各自有一份 list（cold flow）；ViewModel 停止 collect（離開房間）時這份 list 就丟掉，不用手動清。
      *
      * @param publicId 房間的 public id；只收這間房的送出事件與 WebSocket 事件。
      * @param selfId 目前使用者的 user id；null = 訪客或還不知道。用來忽略「關於自己」的 user_hidden（見 [realtimeEvents]）。
      * @return Success(依 id 由小到大的完整 list，每次變動 emit 一次) / NotFound（房間不存在）/ Failure（抓歷史失敗）。
+     * 實作用 channelFlow：每個 collector 各自一份 historyRequests 和處理迴圈（cold flow），而且可以在裡面 launch 子 coroutine 與主流程同時跑。
+     *
      * @see MessageRepositoryImplTest roomMessages_* 的情境
      */
-    override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesResult> {
-        // 源頭 1：自己送出成功的事件（整個 app 共用一條）
-        val local = localSends
-            // 訂閱 localSends 生效之後才抓歷史，結果插在最前面；用 onSubscription 不用 onStart：onStart 在訂閱之前跑，抓歷史期間 send() 的事件沒有訂閱者會直接丟掉（Q842）
-            .onSubscription { emit(historyEvent(publicId)) }
-            // localSends 是整個 app 共用的，別間房的 Sent 也會流過來（例如在別間房送出、POST 還沒回來就換到這間房），只留這間房的；
-            // Received / UserHidden 不會經過這裡（它們來自 realtime），新增走 localSends 的事件種類時要加進這裡，沒加會被擋掉
-            .filter { event -> event is MessageEvent.HistoryLoaded || event is MessageEvent.HistoryFailed || (event is MessageEvent.Sent && event.publicId == publicId) }
-        // 源頭 2：WebSocket 事件
-        val remote = realtimeEvents(publicId, selfId)
-        // 兩個獨立的來源合流。同一則訊息從兩邊各來一次只會留一份（mergeMessages 依 id 去重）；
-        // 兩邊之間仍沒有先後保證，但 reducer 不再依賴順序（被隱藏的使用者會被記住、list 出現之前的訊息先放在 pending），所以以前的 known issue 沒有了
-        return merge(local, remote)
+    override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesResult> =
+        channelFlow {
+            // 「要抓歷史」的請求管道；用 Channel 不用 MutableSharedFlow(replay = 0)：
+            // Initial 可能在下面的處理迴圈開始 collect 之前就送出，SharedFlow 會直接丟掉，Channel 會先存著（UNLIMITED 所以 send 不會卡住）
+            val historyRequests = Channel<HistoryRequest>(Channel.UNLIMITED)
+
+            // 唯一真的去抓歷史的地方：依序收請求，每個請求抓完把事件 send 給下游。
+            // 用 collectLatest：新請求進來時，前一個還在 delay 或 GET 的請求會被取消、不會 emit（RxJava 的 switchMap）
+            launch {
+                historyRequests.receiveAsFlow().collectLatest { request ->
+                    // resync 代表 server 的 PubSub 重建或 Redis 重連過，這段空窗的訊息不會補推，要自己抓歷史；
+                    // 正式值 2.5 秒＋隨機 0–2 秒（RealtimeModule）：固定的部分讓陸續到的 resync 合併（每個新 resync 取消前一個、重新計時），
+                    // 隨機的部分把同房觀眾的 GET 攤開；同 web client/src/realtime/connection.ts
+                    if (request == HistoryRequest.Resync) delay(config.resyncDelayMillis().milliseconds)
+                    // 這裡的 send 是 channelFlow 的（放進這個 Flow 的輸出），不是 repository 的 send()（那個是 POST 發彈幕）
+                    send(historyEvent(publicId))
+                }
+            }
+
+            // 自己送出成功的事件（整個 app 共用一條 localSends）
+            launch {
+                localSends
+                    // 訂閱 localSends 生效之後才送出 Initial 請求，用 onSubscription 不用 onStart：
+                    // onStart 時 Initial 在訂閱生效前就進了 channel，處理迴圈若在別的 thread 可能搶在訂閱前開始 GET，
+                    // 這個空檔內 POST 完成的 send() 既不在歷史裡、也沒被 localSends 收到，訊息就漏了（Q842）；onSubscription 保證請求出現時訂閱已生效
+                    .onSubscription { historyRequests.send(HistoryRequest.Initial) }
+                    // localSends 是整個 app 共用的，別間房的 Sent 也會流過來（例如在別間房送出、POST 還沒回來就換到這間房），只留這間房的
+                    .filter { event -> event is MessageEvent.Sent && event.publicId == publicId }
+                    .collect { send(it) }
+            }
+
+            // WebSocket 事件；這裡 collect 到 collector 取消為止，取消時上面兩個 launch 也一起取消
+            realtimeEvents(publicId, selfId, historyRequests).collect { send(it) }
+        }
             // 每個事件依 applyMessageEvent 算出新的狀態；Initial 的 result 是 null = 歷史還沒回來、沒有東西可顯示（不能先 emit 空的 Success）
             .scan(RoomMessagesState.Initial) { state, event -> applyMessageEvent(state, event) }
             // 丟掉還沒有 list 的狀態（scan 先發出的初始值、以及 list 出現前收到訊息的狀態）；mapNotNull 取出非 null 的 result
             .mapNotNull { state -> state.result }
-    }
 
     /**
-     * 把這間房的 WebSocket frame 轉成 [MessageEvent]：房間畫面的 list 要套用的就轉成事件，不需要的就不發出。
-     * 由 [roomMessages] 呼叫，結果和 localSends 的事件 merge 在一起。collect 期間會一直訂閱 [roomEventSource]（連線因此保持開著）。
+     * 把這間房的 WebSocket frame 轉成 [MessageEvent]：房間畫面的 list 要套用的就轉成事件，不需要的就不發出；
+     * 需要抓歷史的 frame（JoinOk / Resync）不自己抓，只往 [historyRequests] 丟請求。
+     * 由 [roomMessages] 呼叫。collect 期間會一直訂閱 [roomEventSource]（連線因此保持開著）。
      *
-     * @param publicId 房間的 public id；傳給 [roomEventSource] 訂閱這間房，也是補抓歷史的房間。
+     * @param publicId 房間的 public id；傳給 [roomEventSource] 訂閱這間房。
      * @param selfId 目前使用者的 user id；null = 訪客或還不知道（此時沒有任何 user_hidden 會被當成關於自己）。
+     * @param historyRequests 「要抓歷史」請求的出口；JoinOk 丟 JoinOk、Resync 丟 Resync，由 [roomMessages] 的處理迴圈決定怎麼抓。
      * @return 要套用到 list 的事件；沒有對應事件的 frame 不發出任何東西。
      */
-    private fun realtimeEvents(publicId: String, selfId: Long?): Flow<MessageEvent> {
-        // 為什麼用 channelFlow 而不是 map：JoinOk / Resync 的輸出（歷史）要等 GET（Resync 還要先 delay）才拿得到，
-        // 這段時間其他 frame 要照常往下送；map 只有一個 coroutine、lambda 的回傳值就是唯一的輸出，在 lambda 裡等就會卡住後面所有 frame。
-        // channelFlow 提供一個 channel（出口：send 放進去、下游從裡面拿，多個 coroutine 同時 send 也安全）
-        // ＋一個 CoroutineScope（可以 launch 子 coroutine，和主迴圈同時跑、共用同一個 send）。
-        // collector 取消時整個 scope 取消（還在 delay / GET 的子 coroutine 一起取消）；上游結束時會等子 coroutine 跑完才結束
-        val flow = channelFlow {
-            // 代表「已排定 resync 抓取、但還沒開始 GET」；要跨好幾個 frame 共用，所以放在 collect 外面。
-            // 用 AtomicBoolean + compareAndSet 而不是普通 var：主迴圈和子 coroutine 都會讀寫它，
-            // 現在 collect 在 viewModelScope（主執行緒）上剛好安全，但那是依賴呼叫者的 dispatcher；
-            // 中間有人加 flowOn 換成多執行緒時，普通 var 可能卡在 true、之後的 resync 全被忽略且不會報錯。
-            // compareAndSet 把「檢查是 false」和「設成 true」合成一步
-            val resyncScheduled = AtomicBoolean(false)
+    private fun realtimeEvents(
+        publicId: String,
+        selfId: Long?,
+        historyRequests: SendChannel<HistoryRequest>,
+    ): Flow<MessageEvent> =
+        // transform 的 lambda 裡可以 emit 0 個或多個事件；不需要 channelFlow：這裡不再 launch 子 coroutine，丟請求（UNLIMITED channel）也不會卡住後面的 frame
+        roomEventSource.roomEvents(publicId).transform { serverFrame ->
+            when (serverFrame) {
+                // open 到 join_ok（server 完成訂閱）之間的訊息可能漏掉，所以 join_ok 後補抓；
+                // 會取消還在等的 resync（馬上抓、之後不再多抓一次）
+                is ServerFrame.JoinOk -> historyRequests.send(HistoryRequest.JoinOk)
 
-            roomEventSource.roomEvents(publicId)
-                // collect 的 lambda 回傳值沒人接，輸出只能靠 send；
-                // 這裡的 send 是 channelFlow 的（放進這個 Flow 的輸出），不是 repository 的 send()（那個是 POST 發彈幕）
-                .collect { serverFrame ->
-                    when (serverFrame) {
-                        is ServerFrame.JoinOk -> {
-                            // open 到 join_ok（server 完成訂閱）之間的訊息可能漏掉，所以 join_ok 後補抓；
-                            // 用 launch 另開 coroutine 抓，後面的 frame 不必等 GET。
-                            // 以前（ADR 0030 / Q852）是在同一條流裡依序抓來保證順序，現在不需要：
-                            // applyMessageEvent 跟事件順序無關（記住被隱藏的人、list 出現前的訊息放 pending），GET 跟後面的 frame 誰先到都一樣
-                            launch {
-                                send(historyEvent(publicId))
-                            }
-                        }
+                is ServerFrame.Resync -> historyRequests.send(HistoryRequest.Resync)
 
-                        is ServerFrame.Resync -> {
-                            // resync 代表 server 的 PubSub 重建或 Redis 重連過，這段空窗的訊息不會補推，要自己抓歷史；
-                            // Redis 恢復後每個觀眾約 2.5 秒內會收到 3 個左右的 resync，已排定還沒開始的就合併成一次（compareAndSet 失敗 = 直接忽略）
-                            if (resyncScheduled.compareAndSet(false, true)) {
-                                launch {
-                                    // 正式值 2.5 秒＋隨機 0–2 秒（RealtimeModule）：固定的部分讓陸續到的 resync 合併，
-                                    // 隨機的部分把同房觀眾的 GET 攤開；同 web client/src/realtime/connection.ts
-                                    delay(config.resyncDelayMillis().milliseconds)
-                                    // 延遲結束、GET 開始前就放行：GET 送出後才到的 resync 代表新的空窗，server 已經處理過的這次 GET 涵蓋不到，
-                                    // 要再排一次（web 同規則，connection.ts:266-271「撈取已經開始的不算」）。
-                                    // GET 很慢時可能同時有兩個 GET 在路上，無害：合併依 id 取聯集、被隱藏者由名單擋掉；要 GET 超過延遲時間（≥2.5 秒）才會重疊
-                                    resyncScheduled.set(false)
-                                    send(historyEvent(publicId))
-                                }
-                            }
-                        }
+                is ServerFrame.NewMessage -> emit(MessageEvent.Received(serverFrame.message))
 
-                        is ServerFrame.NewMessage -> {
-                            send(MessageEvent.Received(serverFrame.message))
-                        }
-
-                        is ServerFrame.UserHidden -> {
-                            // shadow-ban 時 server 不把 user_hidden 發給本人，但認人靠連線的 auth；
-                            // auth 被拒降成訪客的連線認不出是誰，本人也會收到，照做的話自己的彈幕會消失、看出被 ban，所以 client 再擋一次
-                            if (serverFrame.userId == selfId) {
-                                return@collect
-                            }
-                            send(MessageEvent.UserHidden(serverFrame.userId))
-                        }
-
-                        // 這些 frame 跟訊息 list 無關；when 不寫 else：server 新增 frame 種類時這裡會編譯失敗，逼人決定新 frame 要不要進 list
-                        ServerFrame.AuthOk,
-                        is ServerFrame.LeaveOk,
-                        is ServerFrame.Error,
-                        is ServerFrame.Other -> {
-
-                        }
+                is ServerFrame.UserHidden -> {
+                    // shadow-ban 時 server 不把 user_hidden 發給本人，但認人靠連線的 auth；
+                    // auth 被拒降成訪客的連線認不出是誰，本人也會收到，照做的話自己的彈幕會消失、看出被 ban，所以 client 再擋一次
+                    if (serverFrame.userId != selfId) {
+                        emit(MessageEvent.UserHidden(serverFrame.userId))
                     }
                 }
-        }
-        return flow
-    }
 
-    // 抓歷史並包成事件（roomMessages 剛訂閱時、以及 WebSocket JoinOk 時共用）：成功 → HistoryLoaded，NotFound / Failure → HistoryFailed
-    private suspend fun historyEvent(publicId: String): MessageEvent =
-        when (val result = history(publicId = publicId)) {
+                // 這些 frame 跟訊息 list 無關；when 不寫 else：server 新增 frame 種類時這裡會編譯失敗，逼人決定新 frame 要不要進 list
+                ServerFrame.AuthOk,
+                is ServerFrame.LeaveOk,
+                is ServerFrame.Error,
+                is ServerFrame.Other -> {
+                }
+            }
+        }
+
+    /**
+     * 抓歷史並包成事件；暫時性的失敗會自動重試，只有最後一次的結果會變成事件（中間失敗的不會往外傳）。
+     * 重試寫在這裡而不是 OkHttp interceptor：interceptor 會套在每個 request 上（send 的 POST 不能重送）、
+     * 只能用 Thread.sleep 擋住（collectLatest 取消不了）、也沒辦法用 virtual time 測。
+     *
+     * @param publicId 房間的 public id。
+     * @return 最後一次 [history] 成功 → HistoryLoaded；NotFound 或（重試用完／不重試的）Failure → HistoryFailed。
+     */
+    private suspend fun historyEvent(publicId: String): MessageEvent {
+        var result = history(publicId)
+        // retry 是 0、1、2，就是 config.backoff 要的「第幾次（從 0 起算）」；迴圈跑完代表重試用完，最後一次 GET 後不再等，失敗直接往外傳
+        for (retry in 0 until HISTORY_MAX_RETRIES) {
+            // 成功／NotFound／不會好轉的失敗直接離開；中間的失敗不往外傳，只有最後的 result 會在下面轉成事件
+            if (!isRetryable(result)) break
+            // 等待用 delay 所以可取消：roomMessages 的 collectLatest 來了新的歷史請求時，會取消正在等的重試
+            delay(config.backoff(retry).milliseconds)
+            result = history(publicId)
+        }
+
+        return when (result) {
             is RoomMessagesResult.Failure,
             RoomMessagesResult.NotFound -> MessageEvent.HistoryFailed(result)
 
             is RoomMessagesResult.Success -> MessageEvent.HistoryLoaded(result.messages)
         }
+    }
+
+    /**
+     * 這次 [history] 的結果值不值得再打一次。
+     * 只有 NetworkError / Unavailable（503）是暫時性的；4xx 重試也不會變：401 已由 UnauthorizedRetryInterceptor 刷新並重試過一次，
+     * RateLimited 是 server 要我們等得比這個 backoff 更久，room_not_found 在 [history] 已轉成 NotFound（不是 Failure）。
+     */
+    private fun isRetryable(result: RoomMessagesResult): Boolean =
+        result is RoomMessagesResult.Failure &&
+            (result.error is ApiError.NetworkError || result.error is ApiError.Unavailable)
 
     // 歷史訊息（只給 roomMessages 與測試用，不是 domain 介面的一部分）：保留 server 的順序（新的在前）；404 room_not_found 轉成 NotFound，其他失敗原樣帶上去
     internal suspend fun history(publicId: String): RoomMessagesResult {
