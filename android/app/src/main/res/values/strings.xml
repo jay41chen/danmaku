@@ -8,6 +8,10 @@
     <string name="login_error_unavailable">伺服器暫時無法使用，請稍後再試</string>
     <string name="login_error_network">無法連線，請檢查網路</string>
     <string name="login_error_other">登入失敗，請稍後再試</string>
+    <string name="wake_checking">伺服器喚醒中…</string>
+    <string name="wake_checking_free_tier_hint">（免費方案閒置後第一次開啟約需 30–60 秒）</string>
+    <string name="wake_failed">伺服器沒有回應</string>
+    <string name="wake_retry">重試</string>
     <string name="home_greeting">Hi %1$s</string>
     <string name="home_error">無法載入使用者資料</string>
     <string name="home_retry">重試</string>

@@ -27,9 +27,9 @@ import java.util.Collections
 import java.util.concurrent.TimeUnit
 
 // 回歸測試：ApiClient 必須有自己的 Dispatcher。
-// 若 ApiClient 和 TokenClient 共用同一個 Dispatcher（maxRequestsPerHost = 5），
+// 若 ApiClient 和 UnauthClient 共用同一個 Dispatcher（maxRequestsPerHost = 5），
 // >= 5 個同時需要 refresh 的 API call 會用 runBlocking 佔滿 5 個 slot，
-// /refresh 自己（走 TokenClient，同 host）拿不到 slot → 永遠卡住。
+// /refresh 自己（走 UnauthClient，同 host）拿不到 slot → 永遠卡住。
 //
 // 觸發方式：clock 固定在 epoch 0，存的 token expiresAt = 0 → AccessTokenInterceptor 一律走「主動 refresh」，
 // 所以每個 API call 都會在 interceptor 裡 runBlocking 等 refresh（第一個拿到 mutex 去打 /refresh，其餘等鎖）。

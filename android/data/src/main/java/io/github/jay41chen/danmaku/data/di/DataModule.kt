@@ -13,10 +13,12 @@ import io.github.jay41chen.danmaku.data.remote.realtime.RoomEventSource
 import io.github.jay41chen.danmaku.data.repository.AuthRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.MessageRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.RoomRepositoryImpl
+import io.github.jay41chen.danmaku.data.repository.ServerRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.UserRepositoryImpl
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import io.github.jay41chen.danmaku.domain.repository.RoomRepository
+import io.github.jay41chen.danmaku.domain.repository.ServerRepository
 import io.github.jay41chen.danmaku.domain.repository.UserRepository
 import javax.inject.Singleton
 
@@ -54,4 +56,8 @@ abstract class DataModule {
     // RealtimeManager 靠它知道 app 在前景還是背景；測試換成假的
     @Binds
     internal abstract fun bindAppForegroundSource(impl: ProcessLifecycleForegroundSource): AppForegroundSource
+
+    // 啟動閘門（WakeGate）用的 /ping；無狀態，不需要 @Singleton
+    @Binds
+    internal abstract fun bindServerRepository(impl: ServerRepositoryImpl): ServerRepository
 }

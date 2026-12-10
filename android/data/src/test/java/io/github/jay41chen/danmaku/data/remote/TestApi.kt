@@ -47,3 +47,15 @@ internal fun createRoomApi(baseUrl: HttpUrl): RoomApi =
         .addCallAdapterFactory(ApiResultCallAdapterFactory())
         .build()
         .create(RoomApi::class.java)
+
+// 建立指向假 server 的 ServerApi（和 NetworkModule 同一種 converter）
+internal fun createServerApi(baseUrl: HttpUrl): ServerApi =
+    Retrofit.Builder()
+        .baseUrl(baseUrl)
+        .addConverterFactory(Json {
+            ignoreUnknownKeys = true
+        }.asConverterFactory("application/json".toMediaType()))
+        // 讓 API 可以宣告成回傳 ApiResult
+        .addCallAdapterFactory(ApiResultCallAdapterFactory())
+        .build()
+        .create(ServerApi::class.java)

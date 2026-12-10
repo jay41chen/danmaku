@@ -3,7 +3,7 @@ package io.github.jay41chen.danmaku.data.remote.realtime
 import android.util.Log
 import io.github.jay41chen.danmaku.data.di.ApplicationScope
 import io.github.jay41chen.danmaku.data.di.BaseUrl
-import io.github.jay41chen.danmaku.data.di.TokenClient
+import io.github.jay41chen.danmaku.data.di.UnauthClient
 import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +52,7 @@ private const val TAG = "RealtimeManager"
 // 全 app 共用的一條即時連線（ADR 0028）：有人 collect roomEvents 時開連線、都沒人時關
 @Singleton
 internal class RealtimeManager @Inject constructor(
-    @param:TokenClient private val okHttp: OkHttpClient,
+    @param:UnauthClient private val okHttp: OkHttpClient,
     @BaseUrl baseUrl: String,
     private val tokenSource: TokenLocalDataSource,
     private val tokenSessionManager: TokenSessionManager,

@@ -26,6 +26,20 @@ android {
         versionName = "1.0"
     }
 
+    // keystore 放在 repo 外面，密碼只放 local.properties（gitignored），兩者都不能 commit；
+    // 沒設 danmaku.release.storeFile 就不建 release 簽章（release build type 會退回用 debug 簽章，見下方）
+    signingConfigs {
+        val storeFilePath = localProps.getProperty("danmaku.release.storeFile")
+        if (storeFilePath != null) {
+            create("release") {
+                storeFile = file(storeFilePath)
+                storePassword = localProps.getProperty("danmaku.release.storePassword")
+                keyAlias = localProps.getProperty("danmaku.release.keyAlias")
+                keyPassword = localProps.getProperty("danmaku.release.keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             // 10.0.2.2 = emulator 看到的 host 本機；結尾 / 是 Retrofit 必須的
@@ -35,6 +49,10 @@ android {
             // 沒設 key 時用 .invalid 讓 build 仍可過，但 release 版連不到任何 server
             val releaseUrl = localProps.getProperty("danmaku.release.baseUrl") ?: "https://example.invalid/"
             buildConfigField("String", "BASE_URL", "\"$releaseUrl\"")
+            // 沒設 danmaku.release.* 時，release APK 用這台機器的 debug keystore 簽：
+            // 拿來本機安裝、測試 release build 沒問題，但不能對外發佈（例如 GitHub Release）；
+            // 發佈前要先在 local.properties 設好四個 danmaku.release.* key
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

@@ -8,6 +8,7 @@ import io.github.jay41chen.danmaku.data.BuildConfig
 import io.github.jay41chen.danmaku.data.remote.AuthApi
 import io.github.jay41chen.danmaku.data.remote.MessageApi
 import io.github.jay41chen.danmaku.data.remote.RoomApi
+import io.github.jay41chen.danmaku.data.remote.ServerApi
 import io.github.jay41chen.danmaku.data.remote.TokenApi
 import io.github.jay41chen.danmaku.data.remote.adapter.ApiResultCallAdapterFactory
 import io.github.jay41chen.danmaku.data.remote.interceptor.AccessTokenInterceptor
@@ -35,7 +36,7 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    @TokenClient
+    @UnauthClient
     fun provideTokenHttpClient(): OkHttpClient {
         return OkHttpClient.Builder().build()
     }
@@ -45,7 +46,7 @@ object NetworkModule {
     @Singleton
     @ApiClient
     internal fun provideApiHttpClient(
-        @TokenClient base: OkHttpClient,
+        @UnauthClient base: OkHttpClient,
         unauthorizedRetryInterceptor: UnauthorizedRetryInterceptor,
         accessTokenInterceptor: AccessTokenInterceptor,
     ): OkHttpClient {
@@ -108,10 +109,20 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    @TokenClient
+    // 刻意走 @UnauthClient 不走 @ApiClient：/ping 不能帶任何 auth，和 web client 一致。
+    // 若走 @ApiClient，AccessTokenInterceptor 會在 token 剩不到 60 秒或已過期時先呼叫 /refresh
+    // （App 閒置超過 1 小時再開，正是主機在冷啟動的時候），讓每一輪 ping 的時間加倍，
+    // 還可能撞上 server 15 秒 rotation grace 內的 refresh token 重複使用
+    internal fun provideServerApi(@UnauthClient retrofit: Retrofit): ServerApi {
+        return retrofit.create(ServerApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    @UnauthClient
     fun provideTokenRetrofit(
         @BaseUrl baseUrl: String,
-        @TokenClient okHttp: OkHttpClient,
+        @UnauthClient okHttp: OkHttpClient,
         jsonConverter: Converter.Factory,
     ): Retrofit {
         return Retrofit.Builder()
@@ -125,7 +136,7 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    internal fun provideTokenApi(@TokenClient retrofit: Retrofit): TokenApi {
+    internal fun provideTokenApi(@UnauthClient retrofit: Retrofit): TokenApi {
         return retrofit.create(TokenApi::class.java)
     }
 }
