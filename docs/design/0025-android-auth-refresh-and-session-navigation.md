@@ -27,7 +27,7 @@ Constraints this created on the client:
 
 | Piece | Behavior |
 |---|---|
-| Two clients | `@TokenClient` is a plain `OkHttpClient` used by `/refresh` and `/logout`. `@ApiClient` = `tokenClient.newBuilder()` + interceptors + **its own `Dispatcher()`**. The connection pool stays shared. |
+| Two clients | `@TokenClient` (renamed `@UnauthClient` on 2026-12-10, when `/ping` started using it too) is a plain `OkHttpClient` used by `/refresh` and `/logout`. `@ApiClient` = `tokenClient.newBuilder()` + interceptors + **its own `Dispatcher()`**. The connection pool stays shared. |
 | Interceptor order on `@ApiClient` | Outer `UnauthorizedRetryInterceptor`, inner `AccessTokenInterceptor`. |
 | `AccessTokenInterceptor` | Reads the stored token (`runBlocking`, only here at the synchronous boundary), and if `expiresAt - now <= 60 s` refreshes first. If the refresh returns nothing, it still sends the old token and lets the server decide. Attaches `Authorization: Bearer …`. |
 | `UnauthorizedRetryInterceptor` | On a 401, asks for a refresh using the access token that the failed request carried. If a new token comes back, it closes the 401 response and calls `proceed` once more, which re-runs the inner interceptor and picks up the new token. At most one retry. |
