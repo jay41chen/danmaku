@@ -4,7 +4,8 @@
 after `join_ok` inside the same flow, sequentially" rule, the merge of two unordered branches, and "`resync` not
 handled yet" are replaced. The rest of 0030 (cold flow per collector, events and a pure reducer, local sends, room
 tagging, ignoring one's own `user_hidden`, `selfId` from the use case) still holds. The connection side of B3 is in
-[0031](0031-android-realtime-connection-lifetime.md).
+[0031](0031-android-realtime-connection-lifetime.md). Amended 2026-12-10: a refetch now repairs a missed
+`user_hidden` (see the amendment at the end).
 
 ## Context
 
@@ -105,8 +106,7 @@ roomMessages(publicId, selfId) = channelFlow {
 - **Slower error page.** With every attempt failing, the error appears after the three backoff waits, about 3.5–7 s
   in production.
 - **Unbanned users.** Their old and new messages stay hidden until the room is reopened.
-- **A missed `user_hidden` is still not repaired.** A refetch merges and never removes, so a banned user's messages
-  stay if the frame is lost. Planned after the demo.
+- ~~**A missed `user_hidden` is still not repaired.**~~ Repaired by a refetch since 2026-12-10 (amendment below).
 - **Cancelled requests on the server.** A cancelled in-flight `GET` is logged by the server as ERROR and 500 (0031,
   ROADMAP backlog).
 - **Not testable on one thread.** Replacing `onSubscription` with `onStart` for the `Initial` request behaves the
@@ -118,3 +118,58 @@ roomMessages(publicId, selfId) = channelFlow {
 - **Emulator end-to-end against a local server:** live messages, one copy of the user's own message, rooms not mixed,
   a ban removes the user's messages, the `join_ok` refetch after returning from the background brings back messages
   posted meanwhile, and re-entering a room within the grace neither loses nor duplicates messages.
+
+## Amendment (2026-12-10): a refetch repairs a missed `user_hidden`
+
+### Context
+
+The server broadcasts `user_hidden` once, at the moment of the ban; a failed publish is only logged and there is no
+retry. A client whose socket was down at that moment (or that missed it because of a Redis failure) kept the banned
+user's messages until it left the room, because `HistoryLoaded` only merged. The web client has the same gap.
+
+The room history `GET` returns the latest 100 messages and leaves out messages whose author is currently banned in
+that room. There is no message deletion. So within the id range a refetch covers, a displayed message that the refetch
+does not contain is one the server no longer shows.
+
+### Decision
+
+The refetched history is authoritative **within its own id range** `[min id, max id]`. `HistoryLoaded` rebuilds the
+list with a pure function `rebuildFromRefetched(displayed, refetched, selfId)`:
+
+| Displayed message | Result |
+|---|---|
+| Its id is in the refetch | The refetched copy is used |
+| Older than `min` | Kept: beyond the 100-message window, this refetch cannot judge it |
+| Newer than `max` | Kept: it arrived after the snapshot |
+| Inside the range, absent from the refetch, the viewer's own (`selfId != null && userId == selfId`) | Kept: the `GET` also leaves out a banned viewer's own messages (no viewer exception), so dropping them would reveal a shadow ban |
+| Inside the range, absent from the refetch, someone else's | Dropped |
+| Refetch is empty | All kept (no range to compare against) |
+
+The rule is phrased as "the server's answer for that range", not "absent means banned": nothing is added to
+`hiddenUserIds`, and a future deletion feature would follow the same rule. In the reducer, the hidden-user filter is
+applied to the refetch before rebuilding (a `GET` processed before a ban can still contain the user's messages), then
+`mergeMessages(rebuilt, pending)`. `pending` is not rebuilt: it holds messages that arrived during the fetch and may be
+missing from the snapshot. `applyMessageEvent` takes `selfId`, passed from `roomMessages(publicId, selfId)`.
+
+### Alternatives considered
+
+- **Also add the absent authors to `hiddenUserIds`** (would remove their older and pending messages too). It infers a
+  ban from absence, and the race below would hide an innocent user until the room is reopened.
+- **Replace the whole list with the refetch.** No inference, but the scrollback beyond the latest 100 (the list keeps
+  up to 500) would disappear on every `resync`.
+- **Drop everything up to `max` that is absent.** Same scrollback loss as replacing the list.
+- **Have the server expose banned user ids.** The history `GET` is public; a banned viewer could see the ban.
+
+### Consequences
+
+- **Out-of-order commits.** Ids are assigned at insert, but transactions can commit out of id order. A refetch can
+  include X+1 but not X while X already arrived over the socket; X is then dropped until the next refetch. The window
+  is milliseconds, and the cost is one message, not a hidden user. It cannot happen on the first fetch (X is in
+  `pending`).
+- **Older messages remain.** A banned user's messages older than the refetch window stay until the room is reopened.
+- **The range comes from the filtered refetch.** If a locally hidden user's message sits at the edge of the snapshot,
+  the range is narrower and a gap there is not repaired. It only keeps more, never drops more.
+- **The web client is unchanged** and still only merges (ROADMAP backlog).
+- **Tests:** unit tests for the function (range edges, own message, guest with a null author, empty lists, refetch
+  order, same-id copy), reducer tests (a missed `user_hidden` repaired, `pending` inside the range kept), and an
+  end-to-end repository test (a `resync` refetch drops the banned user's message and keeps the viewer's own).
