@@ -3,9 +3,10 @@
 English · [繁體中文](README.zh-TW.md)
 
 Real-time *danmaku* (bullet comments) for live rooms: messages typed by viewers fly across everyone's
-screen in real time. A Go backend built to scale horizontally, plus a React client.
+screen in real time. A Go backend built to scale horizontally, a React web client and a native Android
+client (Kotlin, Jetpack Compose).
 
-**Live demo**: paused, since the backend host's free trial has ended. To try it, run it locally ([Getting started](#getting-started)).
+**Live demo**: <https://jay41chen.github.io/danmaku/> (the backend is on a free tier that sleeps when idle, so the first visit can take 30–60 s to wake it).
 
 I built this to learn backend engineering after years of mobile development (Kotlin / Flutter). The focus
 is on the parts tutorials skip: what breaks when there is more than one server, when Redis stalls, when a
@@ -25,6 +26,11 @@ client is slow, or when old and new code run at the same time. The non-trivial d
   account enumeration; Unicode-aware input validation
 - **Operability**: structured JSON logs with request IDs (also across WebSocket), Prometheus metrics,
   panic recovery, graceful shutdown, migrations applied on startup
+- **Web client**: room list with the most-watched rooms, live messages with a flying danmaku layer,
+  moderation for owners and moderators (ban, appoint moderators), a wake-up screen while the free host starts
+- **Android client**: guest browsing, login with automatic token refresh, room list and room creation, a room
+  page with history, sending and live messages; the connection is open only in the foreground, reconnects
+  with backoff and catches up on missed messages
 
 ## Design highlights
 
@@ -67,18 +73,19 @@ client is slow, or when old and new code run at the same time. The non-trivial d
 
 ```mermaid
 flowchart LR
-    sender["Browser"] -- "POST /rooms/{id}/messages" --> A["Server A"]
+    sender["Web / Android"] -- "POST /rooms/{id}/messages" --> A["Server A"]
     A -- INSERT --> pg[("PostgreSQL")]
     A -- "PUBLISH room:{id}" --> ps[["Redis Pub/Sub<br/>one channel per room"]]
     ps -- "only servers with viewers<br/>in that room subscribe" --> B["Server B"]
-    B -- "WebSocket<br/>join room · receive messages" --> viewer["Browser"]
+    B -- "WebSocket<br/>join room · receive messages" --> viewer["Web / Android"]
 ```
 
-- A load balancer sits in front: Nginx (`least_conn`) locally, Railway in production. The servers keep no
+- A load balancer sits in front: Nginx (`least_conn`) locally, the host's in production. The servers keep no
   state that can't be rebuilt (tokens are checked with a shared secret, refresh tokens live in PostgreSQL,
   rate-limit counters and fan-out in Redis), so **no sticky sessions** are needed.
 - Messages are written through HTTP; the WebSocket is used only for receiving, joining rooms and auth.
-- Verified with two local servers behind Nginx and with 2 replicas on Railway.
+- Verified with two local servers behind Nginx and with 2 replicas on Railway. Production now runs one
+  instance on Render's free tier.
 
 Each server subscribes only to rooms that have viewers on it: `SUBSCRIBE` when the first viewer joins, and
 `UNSUBSCRIBE` only **30 seconds** after the last one leaves (if someone comes back in that window, no new
@@ -151,6 +158,58 @@ flowchart LR
   [ADR 0009](docs/design/0009-consumer-side-interfaces.md).
 - Other packages: `config`, `logging`, `randx`.
 
+### Web client
+
+- The logic lives in plain TypeScript modules with no React: a session state machine
+  (`auth/session.ts`: login, refresh, logout), the WebSocket connection (`realtime/connection.ts`: keeps the
+  socket's identity and room in line with the session, retries a `join` that gets no answer, fetches history
+  after `join_ok` / `resync` with retries) and small stores for messages, room status and the viewer's role.
+  Which lane a danmaku flies in is a pure function (`realtime/danmaku.ts`).
+- Components read the stores through `useSyncExternalStore` and call the modules; they keep no connection
+  state of their own.
+- `api/client.ts` wraps `fetch`: adds the access token, refreshes and retries once on `401`, and gives each
+  attempt a 10 s timeout.
+
+### Android client
+
+Arrows mean "depends on"; Hilt wires `:data`'s implementations into `:domain`'s interfaces.
+
+```mermaid
+flowchart LR
+    subgraph app[":app"]
+        ui["Compose screens<br/>Navigation 3 + nav reducer"]
+        vm["ViewModels<br/>UI state as StateFlow"]
+    end
+    subgraph domain[":domain (plain Kotlin)"]
+        uc["use cases"]
+        port["repository interfaces · models"]
+    end
+    subgraph data[":data"]
+        repo["repositories"]
+        net["Retrofit + OkHttp<br/>ApiResult adapter · token refresh"]
+        rt["RealtimeManager<br/>one shared WebSocket"]
+        ds["DataStore<br/>tokens"]
+    end
+    ui --> vm --> uc --> port
+    repo -. implements .-> port
+    repo --> net
+    repo --> rt
+    repo --> ds
+```
+
+- **`:domain`** has the models, repository interfaces and one use case per action, with no Android
+  dependency. ViewModels only call use cases. A repository never injects another one: when a feature needs
+  two (the room's messages need the viewer's id), a use case combines them and passes values down.
+- **`:data`** turns every API outcome into an `ApiResult` inside Retrofit ([0026](docs/design/0026-android-apiresult-call-adapter.md))
+  and refreshes tokens in OkHttp interceptors ([0025](docs/design/0025-android-auth-refresh-and-session-navigation.md)).
+- **State flows from the stored session.** The current user, navigation and the realtime connection all
+  follow it ([0027](docs/design/0027-android-navigation3-and-nav-reducer.md),
+  [0028](docs/design/0028-android-realtime-manager.md), [0029](docs/design/0029-android-guest-mode-and-current-user.md)).
+  The socket is open only while a screen collects it and the app is in the foreground ([0031](docs/design/0031-android-realtime-connection-lifetime.md)).
+- **The room's message list** comes from a pure reducer over events (history, own sends, realtime messages,
+  `user_hidden`), so the order they arrive in doesn't matter ([0030](docs/design/0030-android-room-message-pipeline.md),
+  [0032](docs/design/0032-android-room-message-catch-up.md)).
+
 ## How it was built
 
 - Every change goes through design → implementation → independent review. Fixes are checked with
@@ -160,28 +219,35 @@ flowchart LR
   of skipping.
 - Failure modes were reproduced locally before being fixed: pausing Redis (`CLIENT PAUSE`), dropping
   packets through a proxy, killing the Pub/Sub connection, and clients that never read.
+- The Android client's logic is covered by JVM unit tests (fakes, `kotlinx-coroutines-test`, MockWebServer);
+  each feature is also checked end to end on an emulator against a running server.
 
 ## Tech stack
 
 - **Backend**: Go (`net/http`, gorilla/websocket, pgx, go-redis), golang-migrate, JWT (HS256), bcrypt
 - **Frontend**: React + TypeScript + Vite
-- **Android**: Kotlin, Jetpack Compose, Hilt, Retrofit + OkHttp, DataStore, Navigation 3
+- **Android**: Kotlin, Coroutines + Flow, Jetpack Compose, Hilt, Retrofit + OkHttp, kotlinx.serialization, DataStore, Navigation 3, Paging 3
 - **Data**: PostgreSQL 17, Redis 7 (Pub/Sub, rate limiting)
-- **Infra**: Docker Compose, Nginx; Railway (backend, currently paused) + GitHub Pages (frontend); GitHub Actions (server CI)
+- **Infra**: Docker Compose, Nginx; Render free tier (backend) + Neon (PostgreSQL) + GitHub Pages (web); GitHub Actions (server CI)
 - **Observability**: slog JSON logs; Prometheus + Grafana, Promtail + Loki (local)
 
-## Status
+## Status and roadmap
 
-Started 2026-10-08. Done so far: real-time messaging across multiple servers, auth with refresh-token
-rotation, rooms with a paginated room list, cross-server viewer counts with a popular-rooms ranking, recovery from missed messages, room
-roles and shadow bans, rate limiting, observability, a load-test baseline (writes stay synchronous), server
-CI, scripted fault scenarios with fixes for each, the hardening described above, and an Android client
-(Compose, Hilt) with login, token refresh, session-driven navigation, a room list with create room, guest
-browsing, and a room page with message history, sending, and real-time messages over WebSocket (shadow-ban removal
-included), on a connection that follows the app's foreground, reconnects with backoff and catches up on missed
-messages. Next: an Android demo build, multi-account switching and the danmaku layer, then bringing production back
-with minimal monitoring. See the
-[milestones in ROADMAP.md](ROADMAP.md#milestones2026-11-03-訂暫定) (in Chinese).
+Started 2026-10-08.
+
+- **Server**: all planned milestones are done (2026-11-24): real-time messaging across servers, auth with
+  refresh-token rotation, rooms with a paginated list, cross-server viewer counts and a popular-rooms ranking,
+  recovery from missed messages, room roles and shadow bans, rate limiting, observability, a load-test
+  baseline, CI, and scripted fault scenarios with a fix for each. Runs on Render's free tier since
+  2026-12-01. Nothing is scheduled; known gaps are in the backlog, e.g. a shadow-banned user re-entering a
+  room no longer sees their own earlier messages.
+- **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
+  when the `user_hidden` frame was missed (the Android rule), and a test runner.
+- **Android**: MVP in progress, done up to a release build that talks to the deployed server. Next, in order:
+  multi-account switching; the demo (recording, a signed APK on GitHub Releases); then
+  the flying danmaku layer, which may be cut.
+
+Details are in [ROADMAP.md](ROADMAP.md#現況) (in Chinese).
 
 ## Getting started
 

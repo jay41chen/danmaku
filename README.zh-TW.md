@@ -2,9 +2,9 @@
 
 [English](README.md) · 繁體中文
 
-直播房間的即時彈幕系統：觀眾送出的訊息會即時飛過所有人的畫面。後端用 Go 寫，設計成可以水平擴充（多台 server）；前端是 React。
+直播房間的即時彈幕系統：觀眾送出的訊息會即時飛過所有人的畫面。後端用 Go 寫，設計成可以水平擴充（多台 server）；client 有 React 網頁版和原生 Android（Kotlin、Jetpack Compose）。
 
-**線上 Demo**：暫停中，後端主機的試用期已結束。想試用請在本機啟動（見 [Getting Started](#getting-started)）。
+**線上 Demo**：<https://jay41chen.github.io/danmaku/>（後端在免費方案上，閒置會休眠，第一次開啟要等 30–60 秒喚醒）
 
 我原本做 mobile（Kotlin / Flutter），這個專案是用來學後端的。重點放在教學文章通常不會講的部分：server 不只一台時、Redis 卡住時、client 很慢時、新舊版本同時在線時，會壞在哪裡、要怎麼設計。比較重要的設計決策都寫在 [`docs/design/`](docs/design/README.md)（目前只有英文）。
 
@@ -18,6 +18,8 @@
 - **房間人數**：跨 server 計算，多個分頁算一人；掛掉的 server 上的觀眾會自己過期。首頁把人最多的房間排在前面
 - **防濫用**：按 user、IP、username（登入）限流；登入防帳號列舉（timing）；認得 Unicode 的輸入驗證
 - **可維運**：JSON 結構化 log + request ID（WebSocket 也串得起來）、Prometheus metrics、panic recovery、graceful shutdown、啟動時自動跑 migration
+- **網頁版**：房間列表與熱門房間、即時彈幕與飛過畫面的彈幕層、房主與房管的管理功能（ban、指派房管）、免費主機啟動時的等待畫面
+- **Android**：訪客瀏覽、登入與自動換 token、房間列表與建房、房間頁（歷史、發彈幕、即時彈幕）；連線只在前景開著，斷線退避重連並補回漏掉的訊息
 
 ## 設計重點
 
@@ -60,16 +62,16 @@
 
 ```mermaid
 flowchart LR
-    sender["Browser"] -- "POST /rooms/{id}/messages" --> A["Server A"]
+    sender["Web / Android"] -- "POST /rooms/{id}/messages" --> A["Server A"]
     A -- INSERT --> pg[("PostgreSQL")]
     A -- "PUBLISH room:{id}" --> ps[["Redis Pub/Sub<br/>每個房間一個 channel"]]
     ps -- "只有身上有該房間觀眾的<br/>server 會訂閱" --> B["Server B"]
-    B -- "WebSocket<br/>進房 · 收彈幕" --> viewer["Browser"]
+    B -- "WebSocket<br/>進房 · 收彈幕" --> viewer["Web / Android"]
 ```
 
-- 前面有 load balancer：本機是 Nginx（`least_conn`），production 是 Railway。server 沒有不能重建的狀態（token 用共用的 secret 驗、refresh token 在 PostgreSQL、限流計數和廣播在 Redis），所以**不需要 sticky session**
+- 前面有 load balancer：本機是 Nginx（`least_conn`），production 是主機平台的。server 沒有不能重建的狀態（token 用共用的 secret 驗、refresh token 在 PostgreSQL、限流計數和廣播在 Redis），所以**不需要 sticky session**
 - 發彈幕走 HTTP；WebSocket 只用來收訊息、進房和登入
-- 本機兩台 server + Nginx、Railway replicas = 2 都驗證過
+- 本機兩台 server + Nginx、Railway replicas = 2 都驗證過；production 目前是 Render 免費方案、一台
 
 每台 server 只訂閱自己身上有人的房間：第一個人進房時 `SUBSCRIBE`，最後一個人離開後**等 30 秒**才 `UNSUBSCRIBE`（這段時間內有人回來就不用重新訂閱，避免冷門房人數在 0↔1 之間跳時一直送指令）。所以用 `redis-cli PUBSUB CHANNELS 'room:*'` 排查時，房間沒人後 channel 還會留約 30 秒，不是訂閱洩漏。
 
@@ -121,25 +123,70 @@ flowchart LR
 - 多數語言裡，adapter 要 import use case 才能實作它的 port；Go 的 interface 是隱式實作，所以 `handler` 和 store 都不用 import `usecase`（測試除外）。見 [ADR 0009](docs/design/0009-consumer-side-interfaces.md)
 - 其他 package：`config`、`logging`、`randx`
 
+### 網頁版
+
+- 邏輯放在不依賴 React 的純 TypeScript 模組：session 狀態機（`auth/session.ts`：登入、refresh、登出）、WebSocket 連線（`realtime/connection.ts`：讓 socket 的身分和房間跟著 session、`join` 沒回應就重送、`join_ok` / `resync` 後抓歷史並重試），以及訊息、房間狀態、自己角色的小 store。彈幕要飛哪一條軌道是純函式（`realtime/danmaku.ts`）
+- component 透過 `useSyncExternalStore` 讀 store、呼叫模組的函式，自己不存連線狀態
+- `api/client.ts` 包 `fetch`：帶 access token、`401` 時換 token 重送一次、每次嘗試 10 秒逾時
+
+### Android
+
+箭頭是「依賴」；`:data` 的實作由 Hilt 接到 `:domain` 的介面上。
+
+```mermaid
+flowchart LR
+    subgraph app[":app"]
+        ui["Compose 畫面<br/>Navigation 3 + 導航 reducer"]
+        vm["ViewModel<br/>UI state 是 StateFlow"]
+    end
+    subgraph domain[":domain（純 Kotlin）"]
+        uc["use case"]
+        port["repository 介面 · model"]
+    end
+    subgraph data[":data"]
+        repo["repository 實作"]
+        net["Retrofit + OkHttp<br/>ApiResult adapter · token refresh"]
+        rt["RealtimeManager<br/>共用一條 WebSocket"]
+        ds["DataStore<br/>token"]
+    end
+    ui --> vm --> uc --> port
+    repo -. 實作 .-> port
+    repo --> net
+    repo --> rt
+    repo --> ds
+```
+
+- **`:domain`**：model、repository 介面、一個動作一個 use case，不依賴 Android。ViewModel 只呼叫 use case。repository 不注入別的 repository：一個功能需要兩個時（房間訊息需要目前使用者的 id），由 use case 組合、把值往下傳
+- **`:data`**：在 Retrofit 裡把每種 API 結果轉成 `ApiResult`（[0026](docs/design/0026-android-apiresult-call-adapter.md)），token refresh 在 OkHttp interceptor（[0025](docs/design/0025-android-auth-refresh-and-session-navigation.md)）
+- **狀態從存著的 session 推出來**：目前使用者、導航、即時連線都跟著它（[0027](docs/design/0027-android-navigation3-and-nav-reducer.md)、[0028](docs/design/0028-android-realtime-manager.md)、[0029](docs/design/0029-android-guest-mode-and-current-user.md)）。socket 只在有畫面訂閱、而且 app 在前景時開著（[0031](docs/design/0031-android-realtime-connection-lifetime.md)）
+- **房間的訊息 list** 由純函式 reducer 處理事件（歷史、自己送出、即時訊息、`user_hidden`），所以事件到達的順序不影響結果（[0030](docs/design/0030-android-room-message-pipeline.md)、[0032](docs/design/0032-android-room-message-catch-up.md)）
+
 ## 怎麼做的
 
 - 每個改動都走「設計 → 實作 → 獨立審查」；修正用 **mutation testing** 驗證：故意把 code 改壞，確認有 test 會 fail
 - Integration test 打真的 PostgreSQL 和 Redis，並開 `-race`；push 前在本機跑，push 後在 GitHub Actions 用全新的 DB、不吃測試快取再跑一次，CI 上缺測試環境變數會 fail 而不是 skip
 - 問題先在本機重現再修：讓 Redis 暫停（`CLIENT PAUSE`）、用 proxy 丟包、砍掉 Pub/Sub 連線、永遠不讀的 client
+- Android 的邏輯用 JVM unit test 測（fake、`kotlinx-coroutines-test`、MockWebServer）；每個功能也在模擬器上連實際的 server 跑過 E2E
 
-## 進度
+## 進度與接下來
 
-2026-10-08 開始。已完成：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準（寫入維持同步）、server CI、腳本化的故障情境和各自的修正、上面那些強化，以及 Android client（Compose、Hilt）的登入、token refresh、由登入狀態驅動的導航、房間列表與建房、訪客瀏覽，以及房間頁的歷史訊息、發彈幕與透過 WebSocket 即時收彈幕（含 shadow ban 移除），連線會跟著 app 前景開關、斷線退避重連、補回漏掉的訊息。接下來：Android demo、多帳號切換、彈幕層，然後讓 prod 重新上線並加上最小監控。詳見 [ROADMAP 的 Milestones](ROADMAP.md#milestones2026-11-03-訂暫定)。
+2026-10-08 開始。
+
+- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。目前沒有排定的 milestone，已知的缺口在 backlog，例如被 shadow ban 的人重新進房後看不到自己以前的訊息
+- **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
+- **Android**：MVP 進行中，做到 release build 連部署的 server。接下來依序：多帳號切換；demo（錄影、簽名的 APK 放 GitHub Releases）；最後是飛的彈幕層（可能砍掉）
+
+細節見 [ROADMAP](ROADMAP.md#現況)。
 
 ## Tech Stack
 
 - **Backend**: Go + gorilla/websocket + pgx
 - **Frontend**: React + TypeScript + Vite
-- **Android**: Kotlin、Jetpack Compose、Hilt、Retrofit + OkHttp、DataStore、Navigation 3
+- **Android**: Kotlin、Coroutines + Flow、Jetpack Compose、Hilt、Retrofit + OkHttp、kotlinx.serialization、DataStore、Navigation 3、Paging 3
 - **Database**: PostgreSQL 17
 - **Cache**: Redis 7 (Pub/Sub)
 - **Reverse Proxy**: Nginx 1.27
-- **Infrastructure**: Docker Compose；GitHub Actions（server CI）
+- **Infrastructure**: Docker Compose；Render 免費方案（backend）+ Neon（PostgreSQL）+ GitHub Pages（網頁版）；GitHub Actions（server CI）
 - **Observability (local dev)**: Promtail → Loki → Grafana, Prometheus → Grafana
 - **Middleware**: Request ID → Request logging → Metrics → Panic recovery → CORS（`net/http` + 自製 chain）
 - **Metrics labels**：`http_requests_total` / `http_request_duration_seconds` 的 `path` 是 route pattern（如 `/rooms/{public_id}`，沒比對到 route 記成 `unmatched`），`method` 只收 HTTP 標準的九個（其他記成 `other`）；label 值不由 client 決定，避免被亂打 URL 撐爆 time series
