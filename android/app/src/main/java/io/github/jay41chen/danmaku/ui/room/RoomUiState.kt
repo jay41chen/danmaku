@@ -51,6 +51,6 @@ enum class SendAvailability {
     // 訪客：顯示「登入後發言」
     LoginRequired,
 
-    // 使用者資料載入中或失敗：先不讓輸入
+    // 使用者資料載入中：先不讓輸入
     Unavailable,
 }

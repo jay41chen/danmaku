@@ -15,8 +15,11 @@ sealed interface NavEvent {
     // 房間頁、建立房間頁的 ←、系統返回
     data object Back : NavEvent
 
-    // Home 的「登入」按鈕（之後訪客點送出也會用）
+    // Home 的「登入」按鈕、帳號選單的「新增帳號」（已登入時也可開）
     data object OpenLogin : NavEvent
+
+    // Login 頁登入成功時送；是命令
+    data object LoginSucceeded : NavEvent
 
     // 登入狀態改變或畫面重建；是「狀態」不是「命令」，同一個狀態可能重送（轉向）
     data class SessionChanged(val session: SessionState) : NavEvent
@@ -34,7 +37,8 @@ internal fun reduce(stack: List<AppKey>, session: SessionState, event: NavEvent)
         NavEvent.Back -> back(stack)
         is NavEvent.OpenRoom -> openRoom(stack, event.publicId)
         NavEvent.OpenCreateRoom -> openCreateRoom(stack, session)
-        NavEvent.OpenLogin -> openLogin(stack, session)
+        NavEvent.OpenLogin -> openLogin(stack)
+        NavEvent.LoginSucceeded -> loginSucceeded(stack)
         is NavEvent.RoomCreated -> roomCreated(stack, event.publicId)
         is NavEvent.SessionChanged -> syncSession(stack, event.session)
     }
@@ -60,14 +64,10 @@ private fun openCreateRoom(stack: List<AppKey>, session: SessionState): List<App
     }
 }
 
-// 命令：開登入頁；規格見 ReduceTest 的 OpenLogin 案例；DanmakuNavHost 把 Home 的「登入」按鈕事件送進來
-private fun openLogin(stack: List<AppKey>, session: SessionState): List<AppKey>? {
-    // 只有登出狀態、且頂端不是任何 Login 頁（不論 redirect）才開
-    return if (session is SessionState.LoggedOut && stack.lastOrNull() !is AppKey.Login) {
-        stack + AppKey.Login()
-    } else {
-        null
-    }
+// 命令：開登入頁（訪客登入，或已登入時新增帳號）；頂端已是任何 Login 頁時回 null，其他情況回 push 後的 stack
+private fun openLogin(stack: List<AppKey>): List<AppKey>? {
+    // 不查 session：已登入時也能開，就是「新增帳號」；只擋頂端已是 Login（連點 / 重複開）
+    return if (stack.lastOrNull() is AppKey.Login) null else stack + AppKey.Login()
 }
 
 // 命令：建立房間成功後換成該房間頁；規格見 ReduceTest 的 RoomCreated 案例；DanmakuNavHost 把 Route 的通知送進來
@@ -76,19 +76,23 @@ private fun roomCreated(stack: List<AppKey>, publicId: String): List<AppKey>? {
     return if (stack.lastOrNull() == AppKey.CreateRoom) stack.dropLast(1) + AppKey.Room(publicId) else null
 }
 
+// 命令：Login 頁登入成功後離開登入頁；頂端不是 Login（使用者已離開）回 null，否則回新 stack
+private fun loginSucceeded(stack: List<AppKey>): List<AppKey>? {
+    // 不看 session：多帳號時 session 可能一直是 LoggedIn（登入的是另一個帳號），所以以 Login 頁自己送的命令為準
+    // 頂端不是 Login：使用者已經離開登入頁，回應才回來，不動
+    val login = stack.lastOrNull() as? AppKey.Login ?: return null
+    // 有 redirectTo 就接著去當初要求登入的頁面（例如 CreateRoom）；沒有就只 pop
+    return stack.dropLast(1) + listOfNotNull(login.redirectTo)
+}
+
+// 狀態：session 改變或畫面重建時對一下 stack；Loading 不動；LoggedOut 移除受保護頁面；LoggedIn 不動（離開 Login 由 LoginSucceeded 負責）
 private fun syncSession(stack: List<AppKey>, session: SessionState): List<AppKey>? {
     return when (session) {
-        SessionState.Loading -> null
-        SessionState.LoggedIn -> {
-            // 頂端是 Login：pop 掉，有 redirectTo 就接著 push
-            val last = stack.lastOrNull()
-            if (last is AppKey.Login) {
-                val result = stack.dropLast(1)
-                if (last.redirectTo != null) result + last.redirectTo else result
-            } else {
-                null
-            }
-        }
+        // Loading 不動（還不知道登入狀態）。
+        // LoggedIn 也不動：離開 Login 只由 LoginSucceeded 負責；若這裡也 pop Login，
+        // 旋轉 / 程序被殺後重送的 SessionChanged(LoggedIn) 會把「新增帳號」的 Login 頁拿掉（Q875）
+        SessionState.Loading,
+        SessionState.LoggedIn -> null
 
         SessionState.LoggedOut -> {
             // 移除所有 `requiresLogin` 的頁面

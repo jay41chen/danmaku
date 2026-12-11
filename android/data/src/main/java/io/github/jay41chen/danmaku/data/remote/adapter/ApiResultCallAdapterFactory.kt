@@ -19,8 +19,8 @@ internal class ApiResultCallAdapterFactory : CallAdapter.Factory() {
      * `T` 是 server JSON 的真正形狀，`ApiResult` 是 client 自己包的外殼。
      * 每個 API 方法只會被問一次（Retrofit 會快取 adapter），不是每次請求都進來。
      *
-     * 例如 `suspend fun me(): ApiResult<UserResponse>`，Retrofit 會用 `Call<ApiResult<UserResponse>>` 來問：
-     * `Call<ApiResult<UserResponse>>` → 剝掉 Call → `ApiResult<UserResponse>` → 剝掉 ApiResult → `UserResponse`
+     * 例如 `suspend fun getRoom(): ApiResult<RoomDetailDto>`，Retrofit 會用 `Call<ApiResult<RoomDetailDto>>` 來問：
+     * `Call<ApiResult<RoomDetailDto>>` → 剝掉 Call → `ApiResult<RoomDetailDto>` → 剝掉 ApiResult → `RoomDetailDto`
      */
     override fun get(
         returnType: Type,

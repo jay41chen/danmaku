@@ -1,64 +1,27 @@
 package io.github.jay41chen.danmaku.data.repository
 
-import io.github.jay41chen.danmaku.data.di.ApplicationScope
-import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.data.local.AccountLocalDataSource
 import io.github.jay41chen.danmaku.domain.model.CurrentUser
-import io.github.jay41chen.danmaku.domain.repository.AuthRepository
+import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.repository.UserRepository
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.shareIn
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 
-// 「目前登入者」的 single source of truth，所以必須是 @Singleton（綁定在 DataModule）；
-// 狀態由登入狀態推導，登出再登入帳號相關狀態自動重置（ADR 0028 / U）
+// 「目前使用中帳號」直接從本機帳號清單推導（第一個帳號 = 目前使用中，不打 /me），切換、登出、登入後自動更新（ADR 0028 / U）。
+// 清單的 single source of truth 是 AccountLocalDataSource（記憶體，@Singleton），這裡只是無狀態的推導，所以不需要自己 shareIn；
+// 本機資料源讀磁碟失敗時已經當成空清單，這裡不會有讀取失敗的狀態
 internal class UserRepositoryImpl @Inject constructor(
-    private val authRepository: AuthRepository,
-    @param:ApplicationScope private val scope: CoroutineScope,
+    private val localSource: AccountLocalDataSource,
 ) : UserRepository {
-    private val retryCount = MutableStateFlow(0)
+    override val currentUser: Flow<CurrentUser> =
+        localSource.current
+            .map { account ->
+                if (account == null) CurrentUser.Guest else CurrentUser.Loaded(account.user)
+            }
+            .distinctUntilChanged()
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val _currentUser =
-        combine(
-            authRepository.isLoggedIn.distinctUntilChanged(),
-            retryCount,
-            // retryCount 只是為了讓 combine 再發出一次（retry 觸發器），它的值不會被使用
-        ) { loggedIn, _ -> loggedIn }
-            .flatMapLatest { loggedIn ->
-                flow {
-                    if (loggedIn) {
-                        emit(CurrentUser.Loading)
-                        emit(
-                            when (val result = authRepository.me()) {
-                                is ApiResult.Failure -> CurrentUser.Failed(result.error)
-                                is ApiResult.Success -> CurrentUser.Loaded(result.value)
-                            }
-                        )
-                    } else {
-                        emit(CurrentUser.Guest)
-                    }
-                }
-            }.shareIn(
-                scope = scope,
-                started = SharingStarted.Lazily,
-                replay = 1,
-            )
-
-    override val currentUser: Flow<CurrentUser> = _currentUser
-
-    // 只有 Failed 才會觸發重新抓 /me；其他狀態（Loading / Loaded / Guest）一律不做事
-    override fun retry() {
-        if (_currentUser.replayCache.lastOrNull() is CurrentUser.Failed) {
-            retryCount.update { it + 1 }
-        }
-    }
+    override val accounts: Flow<List<User>> =
+        localSource.accounts.map { list -> list.map { it.user } }.distinctUntilChanged()
 }

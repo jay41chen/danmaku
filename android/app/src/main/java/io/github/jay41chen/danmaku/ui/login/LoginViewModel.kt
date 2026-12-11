@@ -37,8 +37,8 @@ class LoginViewModel @Inject constructor(private val loginUseCase: LoginUseCase)
         viewModelScope.launch {
             try {
                 when (val result = loginUseCase.run(snapshot.username, snapshot.password)) {
-                    // 畫面由 session 層（token Flow）切走，這裡不用通知
-                    is LoginResult.Success -> Unit
+                    // 標記成功；LoginRoute 觀察到後送 LoginSucceeded 給導航
+                    is LoginResult.Success -> _uiState.update { it.copy(isLoggedIn = true) }
 
                     is LoginResult.Failure ->
                         _uiState.update { it.copy(error = result) }

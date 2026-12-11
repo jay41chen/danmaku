@@ -1,12 +1,13 @@
 package io.github.jay41chen.danmaku.domain.repository
 
 import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.User
 import kotlinx.coroutines.flow.Flow
 
 interface UserRepository {
-    // 目前登入者的狀態，跟著 AuthRepository.isLoggedIn 走；所有畫面共用同一份結果；HomeViewModel 等畫面訂閱
+    // 目前使用中帳號的狀態，從本機帳號清單推導；所有畫面共用同一份結果；HomeViewModel 等畫面訂閱
     val currentUser: Flow<CurrentUser>
 
-    // 重打 /me；只有目前值是 Failed 時才會重打，其他狀態什麼都不做；HomeViewModel 的重試按鈕呼叫
-    fun retry()
+    // 本機所有帳號（最近使用的在最前面，第一個就是目前使用中的）；給帳號切換選單用
+    val accounts: Flow<List<User>>
 }

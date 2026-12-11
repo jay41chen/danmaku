@@ -186,42 +186,89 @@ class ReduceTest {
         )
     }
 
-    // 已登入：不用登入
+    // 已登入：開登入頁 = 新增帳號
     @Test
-    fun `OpenLogin when LoggedIn is ignored`() {
-        assertNull(run(listOf(home), NavEvent.OpenLogin, SessionState.LoggedIn))
+    fun `OpenLogin when LoggedIn from Home pushes Login to add an account`() {
+        assertEquals(
+            listOf(home, AppKey.Login()),
+            run(listOf(home), NavEvent.OpenLogin, SessionState.LoggedIn),
+        )
     }
 
-    // 還不知道登入狀態：不動
+    // 頂端是帶 redirect 的登入頁：也算已在登入頁
     @Test
-    fun `OpenLogin when Loading is ignored`() {
-        assertNull(run(listOf(home), NavEvent.OpenLogin, SessionState.Loading))
+    fun `OpenLogin is ignored when Login with redirect is on top`() {
+        assertNull(run(listOf(home, AppKey.Login(createRoom)), NavEvent.OpenLogin))
+    }
+
+    // 還不知道登入狀態：不分登入狀態都能開
+    @Test
+    fun `OpenLogin when Loading from Home pushes Login`() {
+        assertEquals(
+            listOf(home, AppKey.Login()),
+            run(listOf(home), NavEvent.OpenLogin, SessionState.Loading),
+        )
+    }
+
+    // ---- LoginSucceeded ----
+
+    // 沒有 redirect：單純 pop
+    @Test
+    fun `LoginSucceeded pops Login without redirect`() {
+        assertEquals(listOf(home), run(listOf(home, AppKey.Login()), NavEvent.LoginSucceeded))
+    }
+
+    // 有 redirect：登入頁換成原本要去的頁面
+    @Test
+    fun `LoginSucceeded pops Login and pushes redirect`() {
+        assertEquals(
+            listOf(home, createRoom),
+            run(listOf(home, AppKey.Login(createRoom)), NavEvent.LoginSucceeded),
+        )
+    }
+
+    // 從房間頁開的登入頁：pop 後回到房間
+    @Test
+    fun `LoginSucceeded pops Login on top of Room`() {
+        assertEquals(
+            listOf(home, roomA),
+            run(listOf(home, roomA, AppKey.Login()), NavEvent.LoginSucceeded),
+        )
+    }
+
+    // 頂端不是 Login（使用者已離開）：不動
+    @Test
+    fun `LoginSucceeded is ignored when Login is not on top`() {
+        assertNull(run(listOf(home, roomA), NavEvent.LoginSucceeded))
+    }
+
+    // 離開登入頁只看 stack、不看 session：session 還是 LoggedOut（本機清單的更新晚一步）時，LoginSucceeded 照樣 pop Login 並導向 redirect
+    @Test
+    fun `LoginSucceeded ignores session and pops Login then pushes redirect`() {
+        assertEquals(
+            listOf(home, createRoom),
+            run(listOf(home, AppKey.Login(createRoom)), NavEvent.LoginSucceeded, SessionState.LoggedOut),
+        )
     }
 
     // ---- SessionChanged(LoggedIn) ----
 
-    // 登入成功：登入頁換成原本要去的頁面
+    // 離開登入頁由 LoginSucceeded 負責，LoggedIn 不動 stack
     @Test
-    fun `LoggedIn pops Login and pushes redirect`() {
-        assertEquals(
-            listOf(home, createRoom),
-            sync(listOf(home, AppKey.Login(createRoom)), SessionState.LoggedIn),
-        )
+    fun `LoggedIn keeps Login with redirect`() {
+        assertNull(sync(listOf(home, AppKey.Login(createRoom)), SessionState.LoggedIn))
     }
 
-    // 登入成功：沒有 redirect，單純 pop
+    // 已登入的人開的「新增帳號」頁，旋轉重送 LoggedIn 也要留著
     @Test
-    fun `LoggedIn pops Login without redirect`() {
-        assertEquals(listOf(home), sync(listOf(home, AppKey.Login()), SessionState.LoggedIn))
+    fun `LoggedIn keeps the add-account Login page`() {
+        assertNull(sync(listOf(home, AppKey.Login()), SessionState.LoggedIn))
     }
 
-    // 登入成功：從房間頁開的登入頁，pop 後回到房間
+    // 房間頁上的登入頁也不動
     @Test
-    fun `LoggedIn pops Login on top of Room`() {
-        assertEquals(
-            listOf(home, roomA),
-            sync(listOf(home, roomA, AppKey.Login()), SessionState.LoggedIn),
-        )
+    fun `LoggedIn keeps Login on top of Room`() {
+        assertNull(sync(listOf(home, roomA, AppKey.Login()), SessionState.LoggedIn))
     }
 
     // 已登入且在 Home：不動
@@ -234,13 +281,6 @@ class ReduceTest {
     @Test
     fun `LoggedIn keeps the user's position in Room`() {
         assertNull(sync(listOf(home, roomA), SessionState.LoggedIn))
-    }
-
-    // 冪等（Q834）：套用一次之後再套一次必須回 null（旋轉重送）
-    @Test
-    fun `LoggedIn is idempotent`() {
-        val once = sync(listOf(home, AppKey.Login(createRoom)), SessionState.LoggedIn)!!
-        assertNull(sync(once, SessionState.LoggedIn))
     }
 
     // ---- SessionChanged(LoggedOut) ----

@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
                     val session by viewModel.session.collectAsStateWithLifecycle()
                     val wakeState by wakeGateViewModel.state.collectAsStateWithLifecycle()
                     Box(modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)) {
-                        // 閘門放最外層：server 還沒醒時，Home、/me、WebSocket 各自吃自己的 timeout，
+                        // 閘門放最外層：server 還沒醒時，Home、房間列表、WebSocket 各自吃自己的 timeout，
                         // 畫面會出現零散的錯誤；改成這裡統一顯示一個狀態，Ready 之後才走原本的流程
                         if (wakeState != WakeGateState.Ready) {
                             WakeGateScreen(state = wakeState, onRetry = wakeGateViewModel::retry)

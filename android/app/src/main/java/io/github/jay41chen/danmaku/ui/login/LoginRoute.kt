@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,10 +45,13 @@ import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 @Composable
 fun LoginRoute(
     onBack: () -> Unit,
+    onLoggedIn: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // UI events as state：成功旗標變 true 時通知導航一次
+    LaunchedEffect(state.isLoggedIn) { if (state.isLoggedIn) onLoggedIn() }
     LoginScreen(
         modifier = modifier,
         state = state,

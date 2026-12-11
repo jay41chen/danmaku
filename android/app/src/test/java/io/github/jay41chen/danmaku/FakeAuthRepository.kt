@@ -1,8 +1,6 @@
 package io.github.jay41chen.danmaku
 
-import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.LoginResult
-import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -24,8 +22,10 @@ class FakeAuthRepository : AuthRepository {
         return pending.await()
     }
 
-    override suspend fun me(): ApiResult<User> {
-        throw UnsupportedOperationException()
+    val switchCalls = mutableListOf<Long>()
+
+    override suspend fun switchAccount(userId: Long) {
+        switchCalls += userId
     }
 
     override suspend fun logout() {

@@ -1,14 +1,12 @@
 package io.github.jay41chen.danmaku.data.repository
 
-import io.github.jay41chen.danmaku.data.local.AuthToken
-import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
-import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.InMemoryAccountLocalDataSource
+import io.github.jay41chen.danmaku.data.local.account
+import io.github.jay41chen.danmaku.data.local.summary
 import io.github.jay41chen.danmaku.data.remote.LOGIN_200_JSON
 import io.github.jay41chen.danmaku.data.remote.createAuthApi
 import io.github.jay41chen.danmaku.data.remote.createTokenApi
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
-import io.github.jay41chen.danmaku.domain.model.ApiError
-import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
 import kotlinx.coroutines.flow.first
@@ -23,16 +21,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.IOException
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 
-// 真的 Retrofit + MockWebServer 模擬 server，token 存放用 InMemoryTokenLocalDataSource 當 fake（不碰磁碟）
+// 真的 Retrofit + MockWebServer 模擬 server，token 存放用 InMemoryAccountLocalDataSource 當 fake（不碰磁碟）
 class AuthRepositoryImplTest {
 
     private lateinit var server: MockWebServer
-    private lateinit var localSource: InMemoryTokenLocalDataSource
+    private lateinit var localSource: InMemoryAccountLocalDataSource
     private lateinit var repo: AuthRepositoryImpl
     private val fixedClock: Clock =
         Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC)
@@ -41,7 +38,7 @@ class AuthRepositoryImplTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        localSource = InMemoryTokenLocalDataSource()
+        localSource = InMemoryAccountLocalDataSource()
         repo = AuthRepositoryImpl(
             createAuthApi(server.url("/")),
             localSource,
@@ -64,27 +61,6 @@ class AuthRepositoryImplTest {
     private fun errorBody(code: String): String =
         """{"error":{"code":"$code","message":"x"}}"""
 
-    // login 200 但存 token 時磁碟寫入失敗（IOException）：不 throw，回 LoginResult.NetworkError
-    @Test
-    fun login_200ButSaveThrowsIOException_returnsNetworkError() = runTest {
-        val failingSource = object : TokenLocalDataSource by InMemoryTokenLocalDataSource() {
-            override suspend fun save(token: AuthToken) {
-                throw IOException("disk full")
-            }
-        }
-        val failingRepo = AuthRepositoryImpl(
-            createAuthApi(server.url("/")),
-            failingSource,
-            fixedClock,
-            TokenSessionManager(createTokenApi(server.url("/")), failingSource, fixedClock),
-        )
-        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
-
-        val result = failingRepo.login("jay", "pw")
-
-        assertEquals(LoginResult.NetworkError, result)
-    }
-
     // 驗證 200 時回傳 Success(user)，且 token 有存進 localSource
     @Test
     fun login_200_returnsSuccessAndSavesToken() = runTest {
@@ -95,11 +71,35 @@ class AuthRepositoryImplTest {
         // step3：assert 結果是 Success(User(1, "Jay"))
         assertEquals(LoginResult.Success(User(1, "Jay")), result)
         // step4：assert localSource.get() 存到的 token
-        val saved = localSource.get()
+        val saved = localSource.current()
         assertNotNull(saved)
-        assertEquals("access-abc", saved!!.accessToken)
-        assertEquals("refresh-xyz", saved.refreshToken)
-        assertEquals(fixedClock.millis() + 900_000L, saved.expiresAtMillis)
+        assertEquals(1L, saved!!.user.id)
+        assertEquals("Jay", saved.user.username)
+        assertEquals("access-abc", saved.token.accessToken)
+        assertEquals("refresh-xyz", saved.token.refreshToken)
+        assertEquals(fixedClock.millis() + 900_000L, saved.token.expiresAtMillis)
+    }
+
+    // 已經有別的帳號，新登入的放到最前面（成為目前使用中），舊的留在後面
+    @Test
+    fun login_200_withExistingAccount_newAccountBecomesCurrent() = runTest {
+        localSource.set(account(7, "b-access", "b-refresh"))
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+
+        repo.login("jay", "pw")
+
+        assertEquals(listOf("1:access-abc", "7:b-access"), localSource.snapshot.summary())
+    }
+
+    // 同一個人再登入：取代舊的項目，不會有兩個
+    @Test
+    fun login_200_sameUserAgain_replacesOldEntry() = runTest {
+        localSource.set(account(1, "stale-access", "stale-refresh"), account(7, "b-access", "b-refresh"))
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+
+        repo.login("jay", "pw")
+
+        assertEquals(listOf("1:access-abc", "7:b-access"), localSource.snapshot.summary())
     }
 
     // 驗證 400 + invalid_credentials 轉成 InvalidCredentials
@@ -161,7 +161,7 @@ class AuthRepositoryImplTest {
         // step3：assert 結果是 Other(null)
         assertEquals(LoginResult.Other(null), result)
         // step4：assert localSource.get() 還是 null（沒存到半套 token）
-        assertNull(localSource.get())
+        assertNull(localSource.current())
     }
 
     // 驗證 server 連不上時回 NetworkError
@@ -207,75 +207,13 @@ class AuthRepositoryImplTest {
         assertEquals(LoginResult.Other(null), repo.login("jay", "pw"))
     }
 
-    @Test
-    fun me_200_returnsSuccessWithUser() = runTest {
-        server.enqueue(MockResponse.Builder().code(200).body("""{"id":7,"username":"jay"}""").build())
-        val result = repo.me()
-        assertEquals(ApiResult.Success(User(7, "jay")), result)
-        val request = server.takeRequest()
-        assertEquals("GET", request.method)
-        assertEquals("/me", request.target)
-    }
-
-    // 不用 retrofit2.HttpException 就接不到 401，這題同時守住 import 沒選錯
-    @Test
-    fun me_401_returnsUnauthorized() = runTest {
-        server.enqueue(MockResponse.Builder().code(401).build())
-        assertEquals(ApiResult.Failure(ApiError.Unauthorized), repo.me())
-    }
-
-    @Test
-    fun me_503_returnsUnavailable() = runTest {
-        server.enqueue(MockResponse.Builder().code(503).body(errorBody("auth_unavailable")).build())
-        assertEquals(ApiResult.Failure(ApiError.Unavailable), repo.me())
-    }
-
-    @Test
-    fun me_429_returnsRateLimitedWithRetryAfter() = runTest {
-        server.enqueue(MockResponse.Builder().code(429).addHeader("Retry-After", "12").build())
-        assertEquals(ApiResult.Failure(ApiError.RateLimited(12)), repo.me())
-    }
-
-    @Test
-    fun me_429WithoutRetryAfter_defaultsToOneSecond() = runTest {
-        server.enqueue(MockResponse.Builder().code(429).build())
-        assertEquals(ApiResult.Failure(ApiError.RateLimited(1)), repo.me())
-    }
-
-    @Test
-    fun me_500_returnsOtherWithServerCode() = runTest {
-        server.enqueue(MockResponse.Builder().code(500).body(errorBody("internal_error")).build())
-        assertEquals(ApiResult.Failure(ApiError.Other("internal_error")), repo.me())
-    }
-
-    @Test
-    fun me_502HtmlBody_returnsOtherWithoutCode() = runTest {
-        server.enqueue(
-            MockResponse.Builder().code(502).addHeader("Content-Type", "text/html")
-                .body("<html><body>Bad Gateway</body></html>").build()
-        )
-        assertEquals(ApiResult.Failure(ApiError.Other(null)), repo.me())
-    }
-
-    @Test
-    fun me_serverDown_returnsNetworkError() = runTest {
-        server.close()
-        assertEquals(ApiResult.Failure(ApiError.NetworkError), repo.me())
-    }
-
-    @Test
-    fun me_200MalformedBody_returnsOtherWithoutCode() = runTest {
-        server.enqueue(MockResponse.Builder().code(200).body("""{"id":"x"}""").build())
-        assertEquals(ApiResult.Failure(ApiError.Other(null)), repo.me())
-    }
-
     // 驗證 logout 有委派給 sessionManager：本機清掉且 /logout request 送出
     @Test
     fun logout_withStoredToken_clearsLocalAndSendsLogoutRequest() = runTest {
-        localSource.save(AuthToken("a", "r", 0L))
+        localSource.set(account(1, "a", "r"))
         server.enqueue(MockResponse.Builder().code(204).build())
         repo.logout()
-        assertNull(localSource.get())
+        assertNull(localSource.current())
         val request = server.takeRequest()
         assertEquals("POST", request.method)
         assertEquals("/logout", request.url.encodedPath)
@@ -287,12 +225,19 @@ class AuthRepositoryImplTest {
         assertFalse(repo.isLoggedIn.first())
     }
 
-    // 存了 token 變 true，清掉後回到 false
+    // 有帳號變 true，全部移除後回到 false
     @Test
-    fun isLoggedIn_followsSaveAndClear() = runTest {
-        localSource.save(AuthToken("a", "r", 0L))
+    fun isLoggedIn_followsAccountList() = runTest {
+        localSource.set(account(1, "a", "r"))
         assertTrue(repo.isLoggedIn.first())
-        localSource.clear()
+        localSource.set()
         assertFalse(repo.isLoggedIn.first())
+    }
+
+    @Test
+    fun switchAccount_movesThatAccountToFront() = runTest {
+        localSource.set(account(1), account(2), account(3))
+        repo.switchAccount(3)
+        assertEquals(listOf("3:a3", "1:a1", "2:a2"), localSource.snapshot.summary())
     }
 }

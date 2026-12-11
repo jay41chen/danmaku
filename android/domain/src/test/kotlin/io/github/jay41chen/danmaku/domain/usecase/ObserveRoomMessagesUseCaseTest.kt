@@ -1,6 +1,5 @@
 package io.github.jay41chen.danmaku.domain.usecase
 
-import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.CurrentUser
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.SendMessageResult
@@ -20,8 +19,7 @@ import org.junit.Test
 // ObserveRoomMessagesUseCase 的規格：
 //   | currentUser            | roomMessages 的 selfId        |
 //   | Loaded(user)           | user.id                       |
-//   | Guest / Failed         | null                          |
-//   | Loading                | 還不呼叫（等到不是 Loading）   |
+//   | Guest                  | null                          |
 //   身分（selfId）改變 → 取消舊的訂閱、用新的 selfId 重新訂閱；selfId 沒變（例如只有 username 變）→ 不重新訂閱
 @OptIn(ExperimentalCoroutinesApi::class)
 class ObserveRoomMessagesUseCaseTest {
@@ -31,7 +29,7 @@ class ObserveRoomMessagesUseCaseTest {
         val current = MutableStateFlow(initial)
         override val currentUser: Flow<CurrentUser> = current
 
-        override fun retry() = Unit
+        override val accounts: Flow<List<User>> = MutableStateFlow(emptyList())
     }
 
     // 記錄每次 roomMessages 的 (publicId, selfId)，每次 call 回一條新的 flow（flows[i] 是第 i 次 call 的）
@@ -79,26 +77,6 @@ class ObserveRoomMessagesUseCaseTest {
         runCurrent()
 
         assertEquals(listOf<Pair<String, Long?>>("p1" to null), messageRepo.calls)
-    }
-
-    @Test
-    fun failed_callsWithNull() = runTest {
-        backgroundScope.launch { useCase(CurrentUser.Failed(ApiError.NetworkError)).run("p1").collect { } }
-        runCurrent()
-
-        assertEquals(listOf<Pair<String, Long?>>("p1" to null), messageRepo.calls)
-    }
-
-    @Test
-    fun loading_notCalled_thenLoaded_calledOnce() = runTest {
-        backgroundScope.launch { useCase(CurrentUser.Loading).run("p1").collect { } }
-        runCurrent()
-        assertEquals(emptyList<Pair<String, Long?>>(), messageRepo.calls)
-
-        userRepo.current.value = user(7)
-        runCurrent()
-
-        assertEquals(listOf<Pair<String, Long?>>("p1" to 7L), messageRepo.calls)
     }
 
     @Test

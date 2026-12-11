@@ -1,8 +1,7 @@
 package io.github.jay41chen.danmaku.data.remote.realtime
 
-import io.github.jay41chen.danmaku.data.local.AuthToken
-import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
-import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.InMemoryAccountLocalDataSource
+import io.github.jay41chen.danmaku.data.local.account
 import io.github.jay41chen.danmaku.data.remote.TokenApi
 import io.github.jay41chen.danmaku.data.remote.dto.RefreshRequest
 import io.github.jay41chen.danmaku.data.remote.dto.TokenResponse
@@ -83,7 +82,7 @@ class RealtimeManagerTest {
     private lateinit var server: MockWebServer
     private lateinit var managerScope: CoroutineScope
     private lateinit var collectorScope: CoroutineScope
-    private lateinit var tokenSource: InMemoryTokenLocalDataSource
+    private lateinit var tokenSource: InMemoryAccountLocalDataSource
     private lateinit var fakeTokenApi: FakeTokenApi
     private lateinit var manager: RealtimeManager
     private lateinit var foreground: FakeAppForegroundSource
@@ -157,7 +156,7 @@ class RealtimeManagerTest {
             SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> collectorFailure.completeExceptionally(e) },
         )
         collectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        tokenSource = InMemoryTokenLocalDataSource()
+        tokenSource = InMemoryAccountLocalDataSource()
         fakeTokenApi = FakeTokenApi()
         foreground = FakeAppForegroundSource()
         manager = buildManager(DEFAULT_JOIN_TIMEOUT_MS)
@@ -167,7 +166,7 @@ class RealtimeManagerTest {
     private fun buildManager(joinTimeoutMillis: Long, roomSwitchGraceMillis: Long = 0L) = RealtimeManager(
         okHttp = OkHttpClient(),
         baseUrl = server.url("/").toString(),
-        tokenSource = tokenSource,
+        accountSource = tokenSource,
         tokenSessionManager = TokenSessionManager(
             fakeTokenApi,
             tokenSource,
@@ -271,7 +270,7 @@ class RealtimeManagerTest {
     // 驗證登入時，server 先收到 auth（帶 token）再收到 join
     @Test
     fun loggedIn_serverReceivesAuthThenJoin() = runWs {
-        tokenSource.save(AuthToken("t1", "r1", 0L))
+        tokenSource.set(account(1, "t1", "r1"))
         val conn = enqueueConn()
         val collected = collectRoom("A")
         try {
@@ -347,14 +346,30 @@ class RealtimeManagerTest {
     // 驗證連線中 token 換了，server 收到第二個 auth（帶新 token）
     @Test
     fun tokenChangesWhileConnected_serverReceivesSecondAuth() = runWs {
-        tokenSource.save(AuthToken("t1", "r1", 0L))
+        tokenSource.set(account(1, "t1", "r1"))
         val conn = enqueueConn()
         val collected = collectRoom("A")
         try {
             conn.expect("auth")
             conn.expect("join")
-            tokenSource.save(AuthToken("t3", "r3", 0L))
+            tokenSource.set(account(1, "t3", "r3"))
             assertEquals("t3", conn.expect("auth").field("token"))
+        } finally {
+            collected.job.cancelAndJoin()
+        }
+    }
+
+    // 驗證切換帳號（目前帳號換成另一個人）：token 變了，同一條 socket 收到第二個 auth（帶新帳號的 token），不重連
+    @Test
+    fun switchAccount_serverReceivesSecondAuthOnSameSocket() = runWs {
+        tokenSource.set(account(1, "t1", "r1"), account(2, "t2x", "r2x"))
+        val conn = enqueueConn()
+        val collected = collectRoom("A")
+        try {
+            assertEquals("t1", conn.expect("auth").field("token"))
+            conn.expect("join")
+            tokenSource.set(account(2, "t2x", "r2x"), account(1, "t1", "r1"))
+            assertEquals("t2x", conn.expect("auth").field("token"))
         } finally {
             collected.job.cancelAndJoin()
         }
@@ -363,14 +378,14 @@ class RealtimeManagerTest {
     // 驗證登出（token 變 null）：舊連線被關掉、開第二條連線，只送 join 不送 auth；而且不算失敗（backoff 沒被呼叫）
     @Test
     fun logout_reconnectsAsGuest() = runWs {
-        tokenSource.save(AuthToken("t1", "r1", 0L))
+        tokenSource.set(account(1, "t1", "r1"))
         val first = enqueueConn()
         val second = enqueueConn()
         val collected = collectRoom("A")
         try {
             first.expect("auth")
             first.expect("join")
-            tokenSource.clear()
+            tokenSource.set()
             assertEquals(1000, first.closed.await())
             assertEquals("A", second.expect("join").field("room"))
             second.assertQuiet()
@@ -384,7 +399,7 @@ class RealtimeManagerTest {
     // 驗證 server 回 ws_auth_expired：用送出去的那個 token 去 refresh，拿到新 token 後 server 收到新的 auth
     @Test
     fun authExpired_refreshesThenSendsNewAuth() = runWs {
-        tokenSource.save(AuthToken("t1", "r1", 0L))
+        tokenSource.set(account(1, "t1", "r1"))
         val conn = enqueueConn()
         val collected = collectRoom("A")
         try {
@@ -401,7 +416,7 @@ class RealtimeManagerTest {
     // 驗證 server 拒絕 auth、refresh 成功後新 auth 又被拒絕（中間沒有 AuthOk）：只 refresh 一次，不會無限迴圈
     @Test
     fun authRejectedTwiceWithoutAuthOk_refreshesOnlyOnce() = runWs {
-        tokenSource.save(AuthToken("t1", "r1", 0L))
+        tokenSource.set(account(1, "t1", "r1"))
         val conn = enqueueConn()
         val collected = collectRoom("A")
         try {
@@ -421,7 +436,7 @@ class RealtimeManagerTest {
     // 驗證中間收到 AuthOk 之後，再被拒絕時又可以 refresh
     @Test
     fun authOkBetweenRejections_refreshesAgain() = runWs {
-        tokenSource.save(AuthToken("t1", "r1", 0L))
+        tokenSource.set(account(1, "t1", "r1"))
         val conn = enqueueConn()
         val collected = collectRoom("A")
         try {
@@ -441,7 +456,7 @@ class RealtimeManagerTest {
     // 驗證 refresh 失敗（沒網路）時額度會還回去：之後拿到新 token、新 auth 又被拒絕，可以再 refresh
     @Test
     fun refreshFailed_quotaReturned_refreshesAgainAfterNewToken() = runWs {
-        tokenSource.save(AuthToken("t1", "r1", 0L))
+        tokenSource.set(account(1, "t1", "r1"))
         fakeTokenApi.failRefresh = true
         val conn = enqueueConn()
         val collected = collectRoom("A")
@@ -453,7 +468,7 @@ class RealtimeManagerTest {
             // 失敗時 token 沒變 → 不會送新 auth
             conn.assertQuiet()
             // 新 token 進來（例如 HTTP 那邊 refresh 成功）→ 送新 auth，又被拒絕 → 額度已還，可以再 refresh
-            tokenSource.save(AuthToken("t3", "r3", 0L))
+            tokenSource.set(account(1, "t3", "r3"))
             assertEquals("t3", conn.expect("auth").field("token"))
             conn.sendText("""{"type":"error","payload":{"code":"ws_auth_expired","message":"x"}}""")
             assertEquals("r3", fakeTokenApi.refreshCalls.receive())
@@ -645,7 +660,7 @@ class RealtimeManagerTest {
     // 驗證 refresh 做到一半最後一個 collector 離開（socket 被取消），refresh 還是會做完、新 token 存進本機
     @Test
     fun refreshInFlight_lastCollectorCancels_refreshStillSavesToken() = runWs {
-        tokenSource.save(AuthToken("t1", "r1", 0L))
+        tokenSource.set(account(1, "t1", "r1"))
         val gate = CompletableDeferred<Unit>()
         fakeTokenApi.gate = gate
         val conn = enqueueConn()
@@ -659,7 +674,7 @@ class RealtimeManagerTest {
             // socket 已經被關掉了，refresh 才放行
             conn.closed.await()
             gate.complete(Unit)
-            while (tokenSource.get()?.accessToken != "t2") delay(20)
+            while (tokenSource.current()?.token?.accessToken != "t2") delay(20)
         } finally {
             gate.complete(Unit)
             a.job.cancelAndJoin()

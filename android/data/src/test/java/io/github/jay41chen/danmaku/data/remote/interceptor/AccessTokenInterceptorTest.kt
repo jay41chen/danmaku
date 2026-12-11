@@ -1,7 +1,7 @@
 package io.github.jay41chen.danmaku.data.remote.interceptor
 
-import io.github.jay41chen.danmaku.data.local.AuthToken
-import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.InMemoryAccountLocalDataSource
+import io.github.jay41chen.danmaku.data.local.account
 import io.github.jay41chen.danmaku.data.remote.createTokenApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
 class AccessTokenInterceptorTest {
 
     private lateinit var server: MockWebServer
-    private lateinit var localSource: InMemoryTokenLocalDataSource
+    private lateinit var localSource: InMemoryAccountLocalDataSource
     private lateinit var client: OkHttpClient
 
     // 固定「現在」；token 的 expiresAt 都用 now 加減秒數算出來
@@ -60,7 +60,7 @@ class AccessTokenInterceptorTest {
             }
         }
         server.start()
-        localSource = InMemoryTokenLocalDataSource()
+        localSource = InMemoryAccountLocalDataSource()
         val sessionManager = TokenSessionManager(
             createTokenApi(server.url("/")),
             localSource,
@@ -81,8 +81,8 @@ class AccessTokenInterceptorTest {
     }
 
     // 距離過期還剩 remaining 的 token（負數 = 已過期）
-    private suspend fun saveTokenExpiringIn(remaining: Duration) {
-        localSource.save(AuthToken("access-abc", "refresh-xyz", now.plus(remaining).toEpochMilli()))
+    private fun saveTokenExpiringIn(remaining: Duration) {
+        localSource.set(account(1, "access-abc", "refresh-xyz", now.plus(remaining).toEpochMilli()))
     }
 
     @Test
@@ -123,7 +123,7 @@ class AccessTokenInterceptorTest {
         call()
         assertEquals(1, refreshCount())
         assertEquals(listOf("Bearer new-access"), meAuths())
-        assertEquals("new-access", localSource.get()!!.accessToken)
+        assertEquals("new-access", localSource.current()!!.token.accessToken)
     }
 
     @Test
@@ -159,7 +159,7 @@ class AccessTokenInterceptorTest {
         call()
         assertEquals(1, refreshCount())
         assertEquals(listOf("Bearer access-abc"), meAuths())
-        assertEquals("access-abc", localSource.get()!!.accessToken)
+        assertEquals("access-abc", localSource.current()!!.token.accessToken)
     }
 
     // /refresh 延遲 500ms，確保三個 call 都先讀到舊 token 再排隊等同一把鎖
@@ -172,5 +172,47 @@ class AccessTokenInterceptorTest {
         }
         assertEquals(1, refreshCount())
         assertEquals(List(3) { "Bearer new-access" }, meAuths())
+    }
+
+    // request 已經帶 AccountTag：用 tag 指定帳號的 token，不是目前使用中的帳號
+    @Test
+    fun requestWithAccountTag_usesThatAccountsToken() = runTest {
+        localSource.set(
+            account(2, "access-b", "refresh-b", now.plus(Duration.ofMinutes(14)).toEpochMilli()),
+            account(1, "access-a", "refresh-a", now.plus(Duration.ofMinutes(14)).toEpochMilli()),
+        )
+        call(Request.Builder().tag(AccountTag::class.java, AccountTag(1)))
+        assertEquals(listOf("Bearer access-a"), meAuths())
+    }
+
+    // tag 指定的帳號不存在（已被移除）：不帶 Authorization，也不退回去用目前帳號
+    @Test
+    fun requestWithAccountTag_missingAccount_noAuthorizationHeader() = runTest {
+        localSource.set(account(2, "access-b", "refresh-b", now.plus(Duration.ofMinutes(14)).toEpochMilli()))
+        call(Request.Builder().tag(AccountTag::class.java, AccountTag(1)))
+        assertEquals(listOf<String?>(null), meAuths())
+    }
+
+    // 沒有 tag：用目前使用中（清單第一個）的帳號
+    @Test
+    fun noTag_usesCurrentAccountToken() = runTest {
+        localSource.set(
+            account(2, "access-b", "refresh-b", now.plus(Duration.ofMinutes(14)).toEpochMilli()),
+            account(1, "access-a", "refresh-a", now.plus(Duration.ofMinutes(14)).toEpochMilli()),
+        )
+        call()
+        assertEquals(listOf("Bearer access-b"), meAuths())
+    }
+
+    // tag 指定的帳號快過期：主動 refresh 換的是那個帳號（目前帳號不動）
+    @Test
+    fun requestWithAccountTag_nearExpiry_refreshesThatAccountOnly() = runTest {
+        localSource.set(
+            account(2, "access-b", "refresh-b", now.plus(Duration.ofMinutes(14)).toEpochMilli()),
+            account(1, "access-a", "refresh-a", now.plus(Duration.ofSeconds(30)).toEpochMilli()),
+        )
+        call(Request.Builder().tag(AccountTag::class.java, AccountTag(1)))
+        assertEquals(listOf("Bearer new-access"), meAuths())
+        assertEquals(listOf("2:access-b", "1:new-access"), localSource.snapshot.map { "${it.user.id}:${it.token.accessToken}" })
     }
 }

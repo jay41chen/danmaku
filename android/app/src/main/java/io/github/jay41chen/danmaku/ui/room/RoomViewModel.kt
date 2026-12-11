@@ -87,11 +87,10 @@ class RoomViewModel @AssistedInject constructor(
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RoomUiState())
 
-    // 目前使用者 → 能不能發言：已登入可送、訪客要先登入、讀取中或讀取失敗時暫時不能送
+    // 目前使用者 → 能不能發言：已登入可送、訪客要先登入
     private fun CurrentUser.toAvailability(): SendAvailability = when (this) {
         is CurrentUser.Loaded -> SendAvailability.Allowed
         CurrentUser.Guest -> SendAvailability.LoginRequired
-        CurrentUser.Loading, is CurrentUser.Failed -> SendAvailability.Unavailable
     }
 
     /**

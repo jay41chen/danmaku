@@ -4,8 +4,8 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
-import io.github.jay41chen.danmaku.data.local.DataStoreTokenLocalDataSource
-import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.DataStoreAccountLocalDataSource
+import io.github.jay41chen.danmaku.data.local.AccountLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.realtime.AppForegroundSource
 import io.github.jay41chen.danmaku.data.remote.realtime.ProcessLifecycleForegroundSource
 import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeManager
@@ -42,9 +42,9 @@ abstract class DataModule {
 
     @Binds
     @Singleton
-    internal abstract fun bindTokenLocalDataSource(impl: DataStoreTokenLocalDataSource): TokenLocalDataSource
+    internal abstract fun bindAccountLocalDataSource(impl: DataStoreAccountLocalDataSource): AccountLocalDataSource
 
-    // 目前登入者是全 app 共用的單一來源，必須 @Singleton，否則每個畫面各打一次 /me
+    // 目前使用中帳號是全 app 共用的單一來源，改成 @Singleton，讓所有畫面共用同一個 instance
     @Binds
     @Singleton
     internal abstract fun bindUserRepository(impl: UserRepositoryImpl): UserRepository

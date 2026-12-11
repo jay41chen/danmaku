@@ -56,7 +56,7 @@ class LoginViewModelTest {
         assertEquals(false, viewModel.uiState.value.isLoading)
     }
 
-    // 成功：不留 error、isLoading 回 false（畫面由 session 層切走）
+    // 成功：isLoggedIn 變 true；失敗時不會變（見 login_failure_setsError）
     @Test
     fun login_success_leavesNoErrorAndStopsLoading() = runTest(mainDispatcherRule.testDispatcher) {
         typeCredentials()
@@ -71,6 +71,7 @@ class LoginViewModelTest {
                 password = "secret",
                 isLoading = false,
                 error = null,
+                isLoggedIn = true,
             ),
             viewModel.uiState.value,
         )

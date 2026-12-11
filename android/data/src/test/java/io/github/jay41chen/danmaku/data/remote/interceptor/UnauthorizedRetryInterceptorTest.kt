@@ -1,7 +1,8 @@
 package io.github.jay41chen.danmaku.data.remote.interceptor
 
-import io.github.jay41chen.danmaku.data.local.AuthToken
-import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.InMemoryAccountLocalDataSource
+import io.github.jay41chen.danmaku.data.local.account
+import io.github.jay41chen.danmaku.data.local.summary
 import io.github.jay41chen.danmaku.data.remote.createTokenApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -29,7 +30,7 @@ import java.util.concurrent.TimeUnit
 class UnauthorizedRetryInterceptorTest {
 
     private lateinit var server: MockWebServer
-    private lateinit var localSource: InMemoryTokenLocalDataSource
+    private lateinit var localSource: InMemoryAccountLocalDataSource
     private lateinit var client: OkHttpClient
 
     // server 收到的 (path, Authorization) 紀錄，thread-safe
@@ -59,7 +60,7 @@ class UnauthorizedRetryInterceptorTest {
             }
         }
         server.start()
-        localSource = InMemoryTokenLocalDataSource()
+        localSource = InMemoryAccountLocalDataSource()
         val sessionManager = TokenSessionManager(
             createTokenApi(server.url("/")),
             localSource,
@@ -78,8 +79,8 @@ class UnauthorizedRetryInterceptorTest {
         server.close()
     }
 
-    private suspend fun saveOldToken() {
-        localSource.save(AuthToken("old-access", "old-refresh", 0L))
+    private fun saveOldToken() {
+        localSource.set(account(1, "old-access", "old-refresh"))
     }
 
     private fun getMe(): Int =
@@ -119,7 +120,7 @@ class UnauthorizedRetryInterceptorTest {
                 .body("""{"error":{"code":"invalid_refresh_token","message":"x"}}""").build()
         }
         assertEquals(401, getMe())
-        assertNull(localSource.get())
+        assertNull(localSource.current())
         assertEquals(1, refreshCount())
     }
 
@@ -133,5 +134,27 @@ class UnauthorizedRetryInterceptorTest {
         }
         assertEquals(listOf(200, 200), codes)
         assertEquals(1, refreshCount())
+    }
+
+    // 401 回來時目前帳號已經切成 B：重送要帶 A 自己的新 token，不是 B 的
+    @Test
+    fun accountSwitchedWhile401_retryCarriesOriginalAccountsNewToken() = runTest {
+        localSource.set(account(1, "old-access", "old-refresh"), account(2, "b-access", "b-refresh"))
+        // A 的 request 第一次拿到 401 的同時，使用者切到 B
+        meResponse = { auth ->
+            if (auth == "Bearer old-access") {
+                localSource.set(account(2, "b-access", "b-refresh"), account(1, "old-access", "old-refresh"))
+                MockResponse.Builder().code(401).build()
+            } else {
+                MockResponse.Builder().code(if (auth == "Bearer new-access") 200 else 401).build()
+            }
+        }
+        assertEquals(200, getMe())
+        assertEquals(
+            listOf("/me" to "Bearer old-access", "/refresh" to null, "/me" to "Bearer new-access"),
+            seen.toList(),
+        )
+        // 只有 A 被換 token，B 維持原本的，而且 B 現在是目前帳號
+        assertEquals(listOf("2:b-access", "1:new-access"), localSource.snapshot.summary())
     }
 }

@@ -11,10 +11,11 @@ import io.github.jay41chen.danmaku.domain.model.PopularRoom
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.usecase.LogoutUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObservePopularRoomsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomsUseCase
-import io.github.jay41chen.danmaku.domain.usecase.RetryCurrentUserUseCase
+import io.github.jay41chen.danmaku.domain.usecase.SwitchAccountUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,10 +45,11 @@ class HomeViewModelTest {
         popular: Flow<ApiResult<List<PopularRoom>>> = emptyFlow(),
     ) = HomeViewModel(
         ObserveCurrentUserUseCase(userRepo),
-        RetryCurrentUserUseCase(userRepo),
         LogoutUseCase(repo),
         ObserveRoomsUseCase(FakeRoomRepository()),
         ObservePopularRoomsUseCase(FakeRoomRepository(popular)),
+        ObserveAccountsUseCase(userRepo),
+        SwitchAccountUseCase(repo),
     )
 
     // uiState 是 stateIn(Lazily)，要等第一個 collector 出現才開始收集上游；
@@ -69,58 +71,57 @@ class HomeViewModelTest {
         assertEquals(HomeUiState.Guest, viewModel.uiState.value)
     }
 
-    // currentUser 是 Loading → Loading
-    @Test
-    fun loading_showsLoading() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Loading
-        val viewModel = newViewModel()
-        collectUiState(viewModel)
-
-        assertEquals(HomeUiState.Loading, viewModel.uiState.value)
-    }
-
-    // currentUser 是 Loaded(user) → Loaded(user)
+    // currentUser 是 Loaded(user) → Loaded(user, accounts)
     @Test
     fun loaded_showsLoaded() = runTest(mainDispatcherRule.testDispatcher) {
         userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.accountList.value = listOf(user)
         val viewModel = newViewModel()
         collectUiState(viewModel)
 
-        assertEquals(HomeUiState.Loaded(user), viewModel.uiState.value)
+        assertEquals(HomeUiState.Loaded(user, listOf(user)), viewModel.uiState.value)
     }
 
-    // currentUser 是 Failed → Error
+    // Loaded 帶著本機所有帳號，之後帳號清單改變也會更新
     @Test
-    fun failed_showsError() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Failed(ApiError.NetworkError)
+    fun loaded_carriesAccounts_andFollowsChanges() = runTest(mainDispatcherRule.testDispatcher) {
+        val other = User(2, "Amy")
+        userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.accountList.value = listOf(user, other)
         val viewModel = newViewModel()
         collectUiState(viewModel)
+        assertEquals(HomeUiState.Loaded(user, listOf(user, other)), viewModel.uiState.value)
 
-        assertEquals(HomeUiState.Error, viewModel.uiState.value)
+        userRepo.accountList.value = listOf(user)
+        runCurrent()
+
+        assertEquals(HomeUiState.Loaded(user, listOf(user)), viewModel.uiState.value)
+    }
+
+    // switchAccount 把 userId 交給 use case
+    @Test
+    fun switchAccount_callsRepositoryWithUserId() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = newViewModel()
+
+        viewModel.switchAccount(2L)
+        advanceUntilIdle()
+
+        assertEquals(listOf(2L), repo.switchCalls)
     }
 
     // currentUser 之後改變，uiState 也跟著變（Loaded → Guest）
     @Test
     fun followsCurrentUserChanges() = runTest(mainDispatcherRule.testDispatcher) {
         userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.accountList.value = listOf(user)
         val viewModel = newViewModel()
         collectUiState(viewModel)
-        assertEquals(HomeUiState.Loaded(user), viewModel.uiState.value)
+        assertEquals(HomeUiState.Loaded(user, listOf(user)), viewModel.uiState.value)
 
         userRepo.current.value = CurrentUser.Guest
         runCurrent()
 
         assertEquals(HomeUiState.Guest, viewModel.uiState.value)
-    }
-
-    // retry() 交給 repository，只呼叫一次
-    @Test
-    fun retry_callsRepositoryOnce() = runTest(mainDispatcherRule.testDispatcher) {
-        val viewModel = newViewModel()
-
-        viewModel.retry()
-
-        assertEquals(1, userRepo.retryCalls)
     }
 
     // logout 只呼叫 repository 一次

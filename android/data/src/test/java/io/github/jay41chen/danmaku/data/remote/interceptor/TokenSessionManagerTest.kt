@@ -1,7 +1,8 @@
 package io.github.jay41chen.danmaku.data.remote.interceptor
 
-import io.github.jay41chen.danmaku.data.local.AuthToken
-import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.InMemoryAccountLocalDataSource
+import io.github.jay41chen.danmaku.data.local.account
+import io.github.jay41chen.danmaku.data.local.summary
 import io.github.jay41chen.danmaku.data.remote.createTokenApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -30,7 +31,7 @@ import java.util.concurrent.TimeUnit
 class TokenSessionManagerTest {
 
     private lateinit var server: MockWebServer
-    private lateinit var localSource: InMemoryTokenLocalDataSource
+    private lateinit var localSource: InMemoryAccountLocalDataSource
     private lateinit var sessionManager: TokenSessionManager
     private val fixedClock: Clock =
         Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC)
@@ -39,7 +40,7 @@ class TokenSessionManagerTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        localSource = InMemoryTokenLocalDataSource()
+        localSource = InMemoryAccountLocalDataSource()
         sessionManager = TokenSessionManager(
             createTokenApi(server.url("/")),
             localSource,
@@ -52,8 +53,8 @@ class TokenSessionManagerTest {
         runCatching { server.close() }
     }
 
-    private suspend fun saveOldToken() {
-        localSource.save(AuthToken("old-access", "old-refresh", 0L))
+    private fun saveOldToken() {
+        localSource.set(account(1, "old-access", "old-refresh"))
     }
 
     private fun successResponse(delayMs: Long = 0): MockResponse =
@@ -63,72 +64,101 @@ class TokenSessionManagerTest {
             .bodyDelay(delayMs, TimeUnit.MILLISECONDS)
             .build()
 
+    private fun unauthorizedResponse(): MockResponse =
+        MockResponse.Builder().code(401)
+            .body("""{"error":{"code":"invalid_refresh_token","message":"x"}}""").build()
+
+    // ---- refresh ----
+
     @Test
-    fun noLocalToken_returnsNull_noRequest() = runTest {
-        assertNull(sessionManager.refresh("old-access"))
+    fun refresh_accountMissing_returnsNull_noRequest() = runTest {
+        localSource.set(account(2))
+        assertNull(sessionManager.refresh(1, "old-access"))
         assertEquals(0, server.requestCount)
     }
 
     @Test
-    fun localTokenAlreadyNewer_returnsLocal_noRequest() = runTest {
+    fun refresh_storedTokenAlreadyChanged_returnsStoredToken_noRequest() = runTest {
         saveOldToken()
-        val result = sessionManager.refresh("some-older-access")
+        val result = sessionManager.refresh(1, "some-older-access")
         assertEquals("old-access", result!!.accessToken)
         assertEquals(0, server.requestCount)
     }
 
     @Test
-    fun success_returnsAndSavesNewToken() = runTest {
+    fun refresh_success_returnsNewTokenAndWritesBack() = runTest {
         saveOldToken()
         server.enqueue(successResponse())
-        val result = sessionManager.refresh("old-access")
+        val result = sessionManager.refresh(1, "old-access")
         assertNotNull(result)
         assertEquals("new-access", result!!.accessToken)
         assertEquals("new-refresh", result.refreshToken)
         assertEquals(fixedClock.millis() + 900_000L, result.expiresAtMillis)
-        assertEquals("new-access", localSource.get()!!.accessToken)
+        assertEquals("new-access", localSource.current()!!.token.accessToken)
         val recorded = server.takeRequest()
         assertEquals("POST", recorded.method)
         assertEquals("/refresh", recorded.url.encodedPath)
         assertTrue(recorded.body!!.utf8().contains("old-refresh"))
     }
 
+    // 清單 [B, A]，refresh A：只換 A 的 token，B 仍排第一、內容不變；用的是 A 自己的 refresh token
     @Test
-    fun unauthorized_returnsNull_andClearsToken() = runTest {
-        saveOldToken()
-        server.enqueue(
-            MockResponse.Builder().code(401)
-                .body("""{"error":{"code":"invalid_refresh_token","message":"x"}}""").build()
-        )
-        assertNull(sessionManager.refresh("old-access"))
-        assertNull(localSource.get())
+    fun refresh_nonCurrentAccount_updatesOnlyThatAccount_orderUntouched() = runTest {
+        localSource.set(account(2, "b-access", "b-refresh"), account(1, "a-access", "a-refresh"))
+        server.enqueue(successResponse())
+
+        val result = sessionManager.refresh(1, "a-access")
+
+        assertEquals("new-access", result!!.accessToken)
+        assertEquals(listOf("2:b-access", "1:new-access"), localSource.snapshot.summary())
+        assertEquals("b-refresh", localSource.snapshot[0].token.refreshToken)
+        assertTrue(server.takeRequest().body!!.utf8().contains("a-refresh"))
+    }
+
+    // 清單 [B, A]，refresh A 被 server 拒絕：只移除 A，B 不動
+    @Test
+    fun refresh_unauthorized_returnsNull_removesOnlyThatAccount() = runTest {
+        localSource.set(account(2, "b-access", "b-refresh"), account(1, "a-access", "a-refresh"))
+        server.enqueue(unauthorizedResponse())
+
+        assertNull(sessionManager.refresh(1, "a-access"))
+
+        assertEquals(listOf("2:b-access"), localSource.snapshot.summary())
     }
 
     @Test
-    fun unavailable503_returnsNull_keepsToken() = runTest {
+    fun refresh_unauthorized_onlyAccount_listBecomesEmpty() = runTest {
         saveOldToken()
+        server.enqueue(unauthorizedResponse())
+        assertNull(sessionManager.refresh(1, "old-access"))
+        assertNull(localSource.current())
+    }
+
+    @Test
+    fun refresh_unavailable503_returnsNull_changesNothing() = runTest {
+        localSource.set(account(2, "b-access", "b-refresh"), account(1, "old-access", "old-refresh"))
         server.enqueue(MockResponse.Builder().code(503).build())
-        assertNull(sessionManager.refresh("old-access"))
-        assertEquals("old-access", localSource.get()!!.accessToken)
+        assertNull(sessionManager.refresh(1, "old-access"))
+        assertEquals(listOf("2:b-access", "1:old-access"), localSource.snapshot.summary())
     }
 
     @Test
-    fun networkFailure_returnsNull_keepsToken() = runTest {
-        saveOldToken()
+    fun refresh_networkError_returnsNull_changesNothing() = runTest {
+        localSource.set(account(2, "b-access", "b-refresh"), account(1, "old-access", "old-refresh"))
         server.close()
-        assertNull(sessionManager.refresh("old-access"))
-        assertEquals("old-access", localSource.get()!!.accessToken)
+        assertNull(sessionManager.refresh(1, "old-access"))
+        assertEquals(listOf("2:b-access", "1:old-access"), localSource.snapshot.summary())
     }
 
     // response 延遲 500ms，讓第二個呼叫一定卡在 mutex 上；只 enqueue 一個 response
     @Test
-    fun concurrentRefresh_onlyOneRequest_bothGetSameToken() = runTest {
+    fun refresh_concurrentWithSameFailedToken_callsApiOnce_bothGetSameToken() = runTest {
         saveOldToken()
         server.enqueue(successResponse(delayMs = 500))
         val results = withContext(Dispatchers.Default) {
             listOf(
-                async { sessionManager.refresh("old-access") },
-                async { sessionManager.refresh("old-access") },
+                async { sessionManager.refresh(1, "old-access") },
+                async { sessionManager.refresh(1, "old-access") },
             ).awaitAll()
         }
         assertEquals(1, server.requestCount)
@@ -137,15 +167,25 @@ class TokenSessionManagerTest {
 
     // ---- logout ----
 
-    private fun saveToken(access: String, refresh: String) = runBlocking {
-        localSource.save(AuthToken(access, refresh, 0L))
+    private fun saveToken(access: String, refresh: String) {
+        localSource.set(account(1, access, refresh))
     }
 
     @Test
     fun logout_noLocalToken_noRequest() = runTest {
         sessionManager.logout()
         assertEquals(0, server.requestCount)
-        assertNull(localSource.get())
+        assertNull(localSource.current())
+    }
+
+    // 只登出目前使用中的帳號（清單第一個），其他帳號留著；/logout 帶的是目前帳號的 refresh token
+    @Test
+    fun logout_removesOnlyCurrentAccount() = runTest {
+        localSource.set(account(2, "b-access", "b-refresh"), account(1, "a-access", "a-refresh"))
+        server.enqueue(MockResponse.Builder().code(204).build())
+        sessionManager.logout()
+        assertEquals(listOf("1:a-access"), localSource.snapshot.summary())
+        assertEquals("""{"refresh_token":"b-refresh"}""", server.takeRequest().body!!.utf8())
     }
 
     @Test
@@ -153,7 +193,7 @@ class TokenSessionManagerTest {
         saveOldToken()
         server.enqueue(MockResponse.Builder().code(204).build())
         sessionManager.logout()
-        assertNull(localSource.get())
+        assertNull(localSource.current())
         val recorded = server.takeRequest()
         assertEquals("POST", recorded.method)
         assertEquals("/logout", recorded.url.encodedPath)
@@ -165,7 +205,7 @@ class TokenSessionManagerTest {
         saveOldToken()
         server.enqueue(MockResponse.Builder().code(500).build())
         sessionManager.logout()
-        assertNull(localSource.get())
+        assertNull(localSource.current())
         assertEquals(1, server.requestCount)
     }
 
@@ -174,7 +214,7 @@ class TokenSessionManagerTest {
         saveOldToken()
         server.close()
         sessionManager.logout()
-        assertNull(localSource.get())
+        assertNull(localSource.current())
     }
 
     // /logout 卡住時取消：本機要已經清掉（先清再打 API）
@@ -189,7 +229,7 @@ class TokenSessionManagerTest {
         val received = withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) }
         assertNotNull(received)
         job.cancelAndJoin()
-        assertNull(localSource.get())
+        assertNull(localSource.current())
     }
 
     // Q803：refresh 還在跑時 logout，要等 refresh 存完 v2 才讀，登出後本機為空且 server 收到的是 r2
@@ -207,7 +247,7 @@ class TokenSessionManagerTest {
                 }
         }
         withContext(Dispatchers.Default) {
-            val refreshJob = async { sessionManager.refresh("a1") }
+            val refreshJob = async { sessionManager.refresh(1, "a1") }
             // refresh 的 request 已到 server = 它已拿到 mutex
             val refreshReq = withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) }
             assertEquals("/refresh", refreshReq!!.url.encodedPath)
@@ -215,7 +255,7 @@ class TokenSessionManagerTest {
             refreshJob.await()
             logoutJob.join()
         }
-        assertNull(localSource.get())
+        assertNull(localSource.current())
         val logoutReq = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/logout", logoutReq.url.encodedPath)
         assertEquals("""{"refresh_token":"r2"}""", logoutReq.body!!.utf8())

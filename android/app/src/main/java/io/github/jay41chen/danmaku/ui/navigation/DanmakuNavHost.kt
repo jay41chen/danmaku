@@ -56,13 +56,19 @@ fun DanmakuNavHost(
 
 // render：每種 key 畫成什麼畫面。刻意只拿得到 onEvent、拿不到 backStack，畫面只能送事件，不能繞過 reduce 直接改 stack
 private fun EntryProviderScope<AppKey>.appEntries(onEvent: (NavEvent) -> Unit) {
-    // 登入頁：登入後的去向由 reducer 在 SessionChanged 處理，這裡不需要 redirectTo
-    entry<AppKey.Login> { LoginRoute(onBack = { onEvent(NavEvent.Back) }) }
+    // 登入頁：登入成功時送 LoginSucceeded，去向（redirectTo）由 reducer 決定，這裡不需要
+    entry<AppKey.Login> {
+        LoginRoute(
+            onBack = { onEvent(NavEvent.Back) },
+            onLoggedIn = { onEvent(NavEvent.LoginSucceeded) },
+        )
+    }
     entry<AppKey.Home> {
         HomeRoute(
             onRoomClick = { id -> onEvent(NavEvent.OpenRoom(id)) },
             onCreateRoomClick = { onEvent(NavEvent.OpenCreateRoom) },
             onLoginClick = { onEvent(NavEvent.OpenLogin) },
+            onAddAccount = { onEvent(NavEvent.OpenLogin) },
         )
     }
     entry<AppKey.Room> { key ->

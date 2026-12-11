@@ -12,11 +12,12 @@
     <string name="wake_checking_free_tier_hint">（免費方案閒置後第一次開啟約需 30–60 秒）</string>
     <string name="wake_failed">伺服器沒有回應</string>
     <string name="wake_retry">重試</string>
-    <string name="home_greeting">Hi %1$s</string>
-    <string name="home_error">無法載入使用者資料</string>
     <string name="home_retry">重試</string>
     <string name="home_login">登入</string>
     <string name="home_logout">登出</string>
+    <string name="home_add_account">新增帳號</string>
+    <string name="home_logout_current">登出目前帳號</string>
+    <string name="home_account_current">目前使用中</string>
     <string name="home_create_room">建立房間</string>
     <string name="rooms_empty">目前沒有房間</string>
     <string name="rooms_error">房間列表載入失敗</string>

@@ -4,7 +4,7 @@ import android.util.Log
 import io.github.jay41chen.danmaku.data.di.ApplicationScope
 import io.github.jay41chen.danmaku.data.di.BaseUrl
 import io.github.jay41chen.danmaku.data.di.UnauthClient
-import io.github.jay41chen.danmaku.data.local.TokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.AccountLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,7 +54,7 @@ private const val TAG = "RealtimeManager"
 internal class RealtimeManager @Inject constructor(
     @param:UnauthClient private val okHttp: OkHttpClient,
     @BaseUrl baseUrl: String,
-    private val tokenSource: TokenLocalDataSource,
+    private val accountSource: AccountLocalDataSource,
     private val tokenSessionManager: TokenSessionManager,
     private val json: Json,
     @param:ApplicationScope private val scope: CoroutineScope,
@@ -199,7 +199,7 @@ internal class RealtimeManager @Inject constructor(
     // 使用者「想要」的狀態：token 或房間任一改變就更新
     private fun desiredState(): Flow<DesiredState> =
         combine(
-            tokenSource.token.map { it?.accessToken },
+            accountSource.current.map { it?.token?.accessToken },
             roomSubscribers.map { it.lastOrNull() },
         ) { token, room -> DesiredState(token, room) }
 
@@ -313,8 +313,9 @@ internal class RealtimeManager @Inject constructor(
                     val frame = decodeServerFrame(json, event.text) ?: return@collect
 
                     if (frame is ServerFrame.Error && frame.code in AUTH_ERROR_CODES) {
-                        // token 被 server 拒絕：換新的。新 token 會從 tokenSource.token 流回來，reconcile 就會送 auth；
-                        // refresh 失敗時連線維持訪客（backoff 重試是 B3）；refresh token 也失效時 token 被清成 null → Reconnect
+                        // token 被 server 拒絕：換新的。新 token 會從 accountSource.current 流回來，reconcile 就會送 auth；
+                        // refresh 失敗時連線維持訪客（backoff 重試是 B3）；refresh token 也失效時該帳號被移除、token 被清掉 → Reconnect；
+                        // 本機還有其他帳號時，目前帳號會換成下一個，reconcile 就在同一條 socket 上用它的 token 送 auth（不一定變回訪客）
                         // 在這個當下讀 sentToken（不是在 launch 裡讀）：launch 執行時 socketState 可能已經變了
                         val sentToken = socketState.value.sentToken
                         // 用 app scope 而不是 channelFlow 的 scope：socket 隨時可能被取消（最後一個 collector 離開、重連、失敗）；
@@ -326,9 +327,15 @@ internal class RealtimeManager @Inject constructor(
                             scope.launch {
                                 // refresh 失敗（回 null，例如沒網路）要把額度還回去，否則一次暫時性失敗就用掉這條連線唯一的機會；
                                 // 還額度不會重啟迴圈：失敗時 token 沒變，reconcile 只在 desired.token != sentToken 時才送 auth，所以不會有新的 auth，也就不會再收到新的拒絕
-                                if (tokenSessionManager.refresh(sentToken) == null) refreshedSinceAuthOk.set(
-                                    false
-                                )
+                                // 用目前帳號，不用「送出去的 token 屬於誰」：socket 的身分本來就跟著目前帳號（level-triggered）。
+                                // 被拒的 token 不是目前帳號的（中間切了帳號、或 HTTP 已經換過）時，refresh 比對 token 不同會直接回本機存的、不打 API，
+                                // reconcile 再用目前帳號的 token 送 auth；沒有目前帳號（已登出）就不 refresh
+                                val current = accountSource.current()
+                                if (current != null &&
+                                    tokenSessionManager.refresh(current.user.id, sentToken) == null
+                                ) {
+                                    refreshedSinceAuthOk.set(false)
+                                }
                             }
                         }
                     }

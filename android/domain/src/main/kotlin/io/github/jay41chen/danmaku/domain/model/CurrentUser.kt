@@ -1,16 +1,10 @@
 package io.github.jay41chen.danmaku.domain.model
 
-// 目前登入者的狀態，由 UserRepository 依登入狀態推導；所有畫面共用
+// 目前使用中帳號的狀態，由 UserRepository 從本機帳號清單推導（不打 /me）；所有畫面共用
 sealed interface CurrentUser {
-    // 沒 token，不打 /me
+    // 本機沒有任何帳號
     data object Guest : CurrentUser
 
-    // 有 token，/me 進行中
-    data object Loading : CurrentUser
-
-    // /me 成功
+    // 本機有帳號，user 是清單第一個（目前使用中的）
     data class Loaded(val user: User) : CurrentUser
-
-    // /me 失敗，可 retry
-    data class Failed(val error: ApiError) : CurrentUser
 }

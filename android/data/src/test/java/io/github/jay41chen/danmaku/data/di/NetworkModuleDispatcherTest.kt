@@ -1,11 +1,10 @@
 package io.github.jay41chen.danmaku.data.di
 
-import io.github.jay41chen.danmaku.data.local.AuthToken
-import io.github.jay41chen.danmaku.data.local.InMemoryTokenLocalDataSource
+import io.github.jay41chen.danmaku.data.local.InMemoryAccountLocalDataSource
+import io.github.jay41chen.danmaku.data.local.account
 import io.github.jay41chen.danmaku.data.remote.interceptor.AccessTokenInterceptor
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import io.github.jay41chen.danmaku.data.remote.interceptor.UnauthorizedRetryInterceptor
-import io.github.jay41chen.danmaku.domain.model.ApiResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -16,6 +15,7 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -81,8 +81,8 @@ class NetworkModuleDispatcherTest {
         val json = NetworkModule.provideJson()
         val converter = NetworkModule.provideConverter(json)
         val clock = Clock.fixed(Instant.ofEpochMilli(0), ZoneOffset.UTC)
-        val localSource = InMemoryTokenLocalDataSource()
-        runBlocking { localSource.save(AuthToken("old-access", "old-refresh", 0L)) }
+        val localSource = InMemoryAccountLocalDataSource()
+        localSource.set(account(1, access = "old-access", refresh = "old-refresh"))
 
         val tokenClient = NetworkModule.provideTokenHttpClient().also { clients.add(it) }
         val tokenApi = NetworkModule.provideTokenApi(NetworkModule.provideTokenRetrofit(baseUrl, tokenClient, converter))
@@ -92,15 +92,19 @@ class NetworkModuleDispatcherTest {
             UnauthorizedRetryInterceptor(sessionManager),
             AccessTokenInterceptor(localSource, sessionManager, clock),
         ).also { clients.add(it) }
-        val authApi = NetworkModule.provideAuthApi(NetworkModule.provideApiRetrofit(baseUrl, apiClient, converter))
 
-        val usernames = runBlocking {
+        // 直接用 api client 打 /me（AuthApi 已經沒有 me）：走完整的 interceptor 組裝
+        val codes = runBlocking {
             withTimeout(10_000) {
-                (1..8).map { async(Dispatchers.IO) { (authApi.me() as ApiResult.Success).value.username } }.awaitAll()
+                (1..8).map {
+                    async(Dispatchers.IO) {
+                        apiClient.newCall(Request.Builder().url(server.url("/me")).build()).execute().use { it.code }
+                    }
+                }.awaitAll()
             }
         }
 
-        assertEquals(List(8) { "Jay" }, usernames)
+        assertEquals(List(8) { 200 }, codes)
         assertEquals(1, seen.count { it == "/refresh" })
     }
 }
