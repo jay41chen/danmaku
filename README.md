@@ -28,7 +28,7 @@ client is slow, or when old and new code run at the same time. The non-trivial d
   panic recovery, graceful shutdown, migrations applied on startup
 - **Web client**: room list with the most-watched rooms, live messages with a flying danmaku layer,
   moderation for owners and moderators (ban, appoint moderators), a wake-up screen while the free host starts
-- **Android client**: guest browsing, login with automatic token refresh, room list and room creation, a room
+- **Android client**: guest browsing, login with automatic token refresh, several signed-in accounts with switching, room list and room creation, a room
   page with history, sending and live messages; the connection is open only in the foreground, reconnects
   with backoff and catches up on missed messages
 
@@ -68,6 +68,7 @@ client is slow, or when old and new code run at the same time. The non-trivial d
 | On Android, the room's message list has to merge history, the user's own sends, realtime messages, removal of a banned user's messages and refetches, without mixing rooms or revealing a shadow ban to the banned user | The list is a cold flow per collector (gone when the room is left), built by a pure reducer over events: history is a snapshot, sends and realtime messages are increments merged by id, `user_hidden` removes. Own sends stay local events (a banned user gets no echo). Frames are tagged by the room confirmed in `join_ok` / `leave_ok`; the client ignores `user_hidden` for its own id (a downgraded connection receives it). The viewer's id comes from a use case with `flatMapLatest`, not from one repository injecting another | [0030](docs/design/0030-android-room-message-pipeline.md) (ordering and refetch superseded by [0032](docs/design/0032-android-room-message-catch-up.md)) |
 | On Android, the realtime socket stayed open in the background, ended silently on failure, could not notice a dead connection, assumed every `join` arrived (the server silently drops frames above 5 per second), could refresh tokens in an endless loop, and reconnected on every room switch | The socket is open only in the foreground (closed 5 s after the app goes to the background) and reconnects forever with equal-jitter backoff, reset on `join_ok`; OkHttp pings every 25 s. One level-triggered loop sends the missing `auth` / `leave` / `join`, waits up to 5 s for the server's answer, then backs off, rolls back to the room the server confirmed and resends. At most one token refresh per connection until `auth_ok`. The socket stays 5 s after leaving a room, so a quick switch is `leave` + `join` on the same socket | [0031](docs/design/0031-android-realtime-connection-lifetime.md) |
 | On Android, keeping the message list correct depended on event order: a refetch held up later frames, the first fetch could undo a ban that arrived during it, `resync` was ignored, and a failed history fetch was never retried | The reducer remembers hidden users and buffers messages that arrive before the first list, so order no longer matters. Entering, `join_ok` and `resync` only send a request; one `collectLatest` per collector fetches, so a newer request cancels an older one. `resync` fetches 2.5–4.5 s after the last one; network errors and 503 are retried up to 3 times with backoff, and only the final result is shown. A refetch is the server's answer within its own id range: displayed messages inside it but missing from it are dropped (except the viewer's own), which repairs a missed `user_hidden` | [0032](docs/design/0032-android-room-message-catch-up.md) |
+| On Android, several accounts can be signed in at once, but a request or refresh that started for one account could finish after the user switched: a `401` on A's request was retried with B's token and the server ran it as B; writing back a refreshed token could restore a logged-out account; and reading the token file could crash the app | One list of accounts, most recently used first; the first is current, so a switch is one atomic write. Every request carries a tag with its account, and a refresh is per account (missing → nothing, already refreshed → reuse, rejected → remove only that one). The list lives in memory and the disk is only a backup: an unreadable file means a guest, a failed write doesn't fail the login. Leaving Login is now a command from the Login page, so an "add account" page survives rotation | [0033](docs/design/0033-android-multi-account.md) |
 
 ## Architecture
 
@@ -243,9 +244,9 @@ Started 2026-10-08.
   room no longer sees their own earlier messages.
 - **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
   when the `user_hidden` frame was missed (the Android rule), and a test runner.
-- **Android**: MVP in progress, done up to a release build that talks to the deployed server. Next, in order:
-  multi-account switching; the demo (recording, a signed APK on GitHub Releases); then
-  the flying danmaku layer, which may be cut.
+- **Android**: MVP in progress, done up to multi-account switching and a release build that talks to the deployed
+  server. Next, in order: the demo (recording, a signed APK on GitHub Releases); then the flying danmaku layer,
+  which may be cut.
 
 Details are in [ROADMAP.md](ROADMAP.md#現況) (in Chinese).
 

@@ -19,7 +19,7 @@
 - **防濫用**：按 user、IP、username（登入）限流；登入防帳號列舉（timing）；認得 Unicode 的輸入驗證
 - **可維運**：JSON 結構化 log + request ID（WebSocket 也串得起來）、Prometheus metrics、panic recovery、graceful shutdown、啟動時自動跑 migration
 - **網頁版**：房間列表與熱門房間、即時彈幕與飛過畫面的彈幕層、房主與房管的管理功能（ban、指派房管）、免費主機啟動時的等待畫面
-- **Android**：訪客瀏覽、登入與自動換 token、房間列表與建房、房間頁（歷史、發彈幕、即時彈幕）；連線只在前景開著，斷線退避重連並補回漏掉的訊息
+- **Android**：訪客瀏覽、登入與自動換 token、同時登入多個帳號並切換、房間列表與建房、房間頁（歷史、發彈幕、即時彈幕）；連線只在前景開著，斷線退避重連並補回漏掉的訊息
 
 ## 設計重點
 
@@ -57,6 +57,7 @@
 | Android 房間的訊息 list 要合併歷史、自己送出的、即時訊息、移除被 ban 者的訊息和重抓，不能混到別間房，也不能讓被 shadow ban 的人看出來 | list 是每個 collector 一份的 cold flow（離開房間就丟），由純函式 reducer 依事件算出：歷史是快照，送出與即時訊息是增量、依 id 合併，`user_hidden` 移除。自己送出的保留成本地事件（被 ban 的人收不到回送）。frame 依 `join_ok` / `leave_ok` 確認的房間標記；client 忽略自己 id 的 `user_hidden`（降成訪客的連線也會收到）。自己的 id 由 use case 用 `flatMapLatest` 傳進去，不讓 repository 互相依賴 | [0030](docs/design/0030-android-room-message-pipeline.md)（順序與重抓的部分由 [0032](docs/design/0032-android-room-message-catch-up.md) 取代） |
 | Android 的即時連線在背景也一直開著、斷線後默默結束、偵測不到死掉的連線、假設每個 `join` 都送到了（server 每秒超過 5 個 frame 會直接丟掉）、token refresh 可能無限循環，而且每次換房都重新連線 | 只在前景連線（進背景 5 秒後關），斷線後用 equal jitter 退避一直重連，收到 `join_ok` 才歸零；OkHttp 每 25 秒 ping 一次。一個 level-triggered 迴圈補送缺的 `auth` / `leave` / `join`，最多等 server 回應 5 秒，沒回應就退避、退回 server 確認的房間再重送。同一條連線在收到 `auth_ok` 前最多 refresh 一次。離開房間後連線再留 5 秒，很快換房就在同一條連線上 `leave` + `join` | [0031](docs/design/0031-android-realtime-connection-lifetime.md) |
 | Android 訊息 list 的正確性依賴事件順序：重抓歷史時後面的 frame 都要排隊、第一次抓歷史可能把途中到的 ban 蓋回去、`resync` 沒處理、抓歷史失敗不重試 | reducer 記住被隱藏的人、暫存第一份 list 出現前收到的訊息，順序不再重要。進房、`join_ok`、`resync` 都只送「要抓歷史」的請求，每個 collector 只有一個 `collectLatest` 真的去抓，新的請求會取消舊的。`resync` 在最後一個之後 2.5–4.5 秒才抓；網路錯誤和 503 退避重試最多 3 次，只顯示最後的結果。重抓的歷史在它涵蓋的 id 範圍內以 server 為準：範圍內、畫面上有但重抓裡沒有的訊息移除（自己的除外），漏收的 `user_hidden` 因此能補上 | [0032](docs/design/0032-android-room-message-catch-up.md) |
+| Android 上可以同時登入多個帳號，但某個帳號發出的 request 或 refresh 可能在切換帳號之後才結束：A 的 request 收到 `401` 會用 B 的 token 重送、server 當成 B 執行；寫回 refresh 的新 token 可能把已登出的帳號加回來；讀 token 檔失敗會讓 app crash | 帳號放在一份清單，最近用過的在前，第一個就是目前帳號，所以切換是一次原子寫入。每個 request 帶著所屬帳號的 tag，refresh 以帳號為單位（帳號不在 → 不做、已經換過 → 直接用、被拒 → 只移除那一個）。清單以記憶體為準、磁碟只是備份：讀不到檔就是訪客，寫檔失敗不影響登入。離開 Login 改由 Login 頁發出命令，「新增帳號」的 Login 頁轉向時不會被關掉 | [0033](docs/design/0033-android-multi-account.md) |
 
 ## 架構
 
@@ -174,7 +175,7 @@ flowchart LR
 
 - **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。目前沒有排定的 milestone，已知的缺口在 backlog，例如被 shadow ban 的人重新進房後看不到自己以前的訊息
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
-- **Android**：MVP 進行中，做到 release build 連部署的 server。接下來依序：多帳號切換；demo（錄影、簽名的 APK 放 GitHub Releases）；最後是飛的彈幕層（可能砍掉）
+- **Android**：MVP 進行中，做到多帳號切換和 release build 連部署的 server。接下來依序：demo（錄影、簽名的 APK 放 GitHub Releases）；最後是飛的彈幕層（可能砍掉）
 
 細節見 [ROADMAP](ROADMAP.md#現況)。
 

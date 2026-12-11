@@ -2,7 +2,9 @@
 
 **Status**: Accepted (2026-12-07). Supersedes the session/area rules of
 [0027](0027-android-navigation3-and-nav-reducer.md) (the reducer itself is unchanged in spirit) and amends the
-"Account-bound state" rule of [0028](0028-android-realtime-manager.md).
+"Account-bound state" rule of [0028](0028-android-realtime-manager.md). Amended 2026-12-11 for multi-account: leaving Login is a
+command from the Login page (see the amendment below), and the current user is stored with the token instead of
+fetched with `/me` ([0033](0033-android-multi-account.md)).
 
 ## Context
 
@@ -108,3 +110,44 @@ state is reset and whether other account-bound state follows the same pattern.
 - A refresh failure still turns the user into a guest silently, with no "session expired" message.
 - Logging out while on a page that needs a login has no UI path today (logout is only on Home). The rule is covered by
   `ReduceTest` only.
+
+## Amendment (2026-12-11): leaving Login is a command from the Login page
+
+### Context
+
+With several accounts ([0033](0033-android-multi-account.md)), a signed-in user opens Login to add another account.
+The session is `LoggedIn` before, during and after that login, so:
+
+- `SessionChanged(LoggedIn)` can no longer tell the app that a login just finished: nothing changes.
+- Worse, the rule "Login on top → pop it" fires whenever `SessionChanged(LoggedIn)` is re-sent, which happens on
+  rotation and after process death. An "add account" Login page would be popped the moment the device turned.
+- `OpenLogin` only worked while logged out.
+
+### Decision
+
+| Event | Rule |
+|---|---|
+| `LoginSucceeded` (new) | Sent by the Login page when its state flag `isLoggedIn` becomes true (`LaunchedEffect`). If Login is on top, pop it and push `redirectTo` when there is one; otherwise (the user already left) no change. It does not look at the session: on a first login the session may still be `LoggedOut` when the event arrives. |
+| `SessionChanged(LoggedIn)` | No change, always. |
+| `OpenLogin` | Pushes `Login()` in any session state (it doubles as "add account"), unless a Login page is already on top. |
+| `SessionChanged(LoggedOut)`, `SessionChanged(Loading)` | Unchanged. `LoggedOut` now means the last account was logged out. |
+
+`LoginViewModel` sets `isLoggedIn = true` on success; the Login entry is popped afterwards, so the flag is never
+reset. Home gets an account menu: the current username opens a list of accounts (a check on the current one, tap to
+switch), "add account" (`OpenLogin`) and "log out current account".
+
+### Alternatives considered
+
+- **A one-off event from the ViewModel (`Channel` / `SharedFlow`).** Android's guidance is to model ViewModel events
+  as state: a `SharedFlow` without replay drops an event nobody collects (for example mid-rotation), and a `Channel`
+  loses one if the collector is cancelled after receiving it. A flag survives recreation and is asserted directly in
+  ViewModel tests.
+- **Keep deriving the exit from the session and make the add-account page special.** The reducer would need to know
+  why Login was opened; the command is simpler and has one source.
+
+### Consequences
+
+- `ReduceTest` pins all of the above, including `LoginSucceeded` while the session is still `LoggedOut` and an
+  add-account Login page surviving a re-sent `SessionChanged(LoggedIn)`; checked on an emulator with a rotation.
+- Logging out one of several accounts, or switching, sends no navigation event; pages that need a login stay, since
+  the next account is signed in.
