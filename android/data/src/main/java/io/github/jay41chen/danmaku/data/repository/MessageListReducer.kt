@@ -40,12 +40,14 @@ internal data class RoomMessagesState(
  *
  * @param previous 上一次的回傳值；[RoomMessagesState.Initial] 代表什麼都還沒收到。
  * @param event 這次收到的事件；只會是這間房的（依房間過濾是呼叫端的工作，這裡不看 [MessageEvent.Sent.publicId]）。
+ * @param selfId 目前使用者的 user id；null = 訪客或還不知道。
  * @return 新的狀態；其中 result 為 null 代表還沒有東西可以顯示（呼叫端會濾掉）。
  * @see ApplyMessageEventTest 各種情況的輸入和輸出範例
  */
 internal fun applyMessageEvent(
     previous: RoomMessagesState,
     event: MessageEvent,
+    selfId: Long?,
 ): RoomMessagesState {
     // 目前畫面上的訊息；null = 還沒有 list（歷史還沒回來，或抓失敗後只有錯誤頁）、emptyList = 有 list 但房間沒有訊息、非空 = 有訊息，三者是不同的畫面狀態
     val currentMsgs = if (previous.result is RoomMessagesResult.Success) {
@@ -65,11 +67,13 @@ internal fun applyMessageEvent(
 
         is MessageEvent.HistoryLoaded -> {
             // 歷史是快照，有沒有 list 都能用（沒有 list 時 currentMsgs 當空的）；
-            // 合併前先濾掉被隱藏者：晚回來的 GET 可能是 server 在 ban 之前就處理好的，不濾會把已移除的訊息加回來；
-            // pending 一起併入（list 第一次出現的時刻）
-            val incoming = (event.messages + previous.pending)
-                .filterNot { msg -> previous.hiddenUserIds.contains(msg.userId) }
-            val merged = mergeMessages(currentMsgs ?: emptyList(), incoming)
+            // 先濾掉被隱藏者：晚回來的 GET 可能是 server 在 ban 之前就處理好的，不濾會把已移除的訊息加回來
+            val refetched = event.messages.filterNot { msg -> previous.hiddenUserIds.contains(msg.userId) }
+            val pending = previous.pending.filterNot { msg -> previous.hiddenUserIds.contains(msg.userId) }
+            // 以重抓的歷史重建：漏收 user_hidden 時，重抓的歷史是唯一能修正的機會（server 歷史會濾掉被 ban 的作者）
+            val rebuilt = rebuildFromRefetched(currentMsgs ?: emptyList(), refetched, selfId)
+            // pending 不經過重建：它是抓取期間才到的訊息，可能還沒進這份快照；list 第一次出現的時刻一起併入
+            val merged = mergeMessages(rebuilt, pending)
 
             previous.copy(
                 result = RoomMessagesResult.Success(messages = merged),

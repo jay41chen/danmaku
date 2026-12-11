@@ -23,11 +23,11 @@ class ApplyMessageEventTest {
 
     // 套用事件後只看畫面上的結果；previous 只給 result 時，hidden / pending 都是空的
     private fun applyResult(previous: RoomMessagesResult?, event: MessageEvent): RoomMessagesResult? =
-        applyMessageEvent(stateOf(previous), event).result
+        applyMessageEvent(stateOf(previous), event, null).result
 
     // 依序套用多個事件，回傳最後的狀態
     private fun applyAll(start: RoomMessagesState, vararg events: MessageEvent): RoomMessagesState =
-        events.fold(start) { state, event -> applyMessageEvent(state, event) }
+        events.fold(start) { state, event -> applyMessageEvent(state, event, null) }
 
     // 規則：歷史回來時 list 依 id 由小到大排序
     @Test
@@ -209,12 +209,12 @@ class ApplyMessageEventTest {
     // b. 還沒有 list 時 Received 放進 pending，result 不變；歷史回來時併進去並清空 pending
     @Test
     fun receivedBeforeList_goesToPending_thenMergedOnHistory() {
-        val afterReceived = applyMessageEvent(RoomMessagesState.Initial, MessageEvent.Received(msg(5)))
+        val afterReceived = applyMessageEvent(RoomMessagesState.Initial, MessageEvent.Received(msg(5)), null)
 
         assertNull(afterReceived.result)
         assertEquals(listOf(msg(5)), afterReceived.pending)
 
-        val afterHistory = applyMessageEvent(afterReceived, loaded(1))
+        val afterHistory = applyMessageEvent(afterReceived, loaded(1), null)
 
         assertEquals(success(1, 5), afterHistory.result)
         assertEquals(emptyList<Message>(), afterHistory.pending)
@@ -223,12 +223,12 @@ class ApplyMessageEventTest {
     // c. 同 b，但來源是 Sent
     @Test
     fun sentBeforeList_goesToPending_thenMergedOnHistory() {
-        val afterSent = applyMessageEvent(RoomMessagesState.Initial, MessageEvent.Sent("p1", msg(5)))
+        val afterSent = applyMessageEvent(RoomMessagesState.Initial, MessageEvent.Sent("p1", msg(5)), null)
 
         assertNull(afterSent.result)
         assertEquals(listOf(msg(5)), afterSent.pending)
 
-        val afterHistory = applyMessageEvent(afterSent, loaded(1))
+        val afterHistory = applyMessageEvent(afterSent, loaded(1), null)
 
         assertEquals(success(1, 5), afterHistory.result)
         assertEquals(emptyList<Message>(), afterHistory.pending)
@@ -254,12 +254,12 @@ class ApplyMessageEventTest {
     fun receivedFromHiddenUser_filteredAndStaysHidden() {
         val start = RoomMessagesState(successBy(1L to 9L), setOf(42L), emptyList())
 
-        val afterReceived = applyMessageEvent(start, MessageEvent.Received(msgOf(6, 42)))
+        val afterReceived = applyMessageEvent(start, MessageEvent.Received(msgOf(6, 42)), null)
 
         assertEquals(successBy(1L to 9L), afterReceived.result)
         assertEquals(setOf(42L), afterReceived.hiddenUserIds)
 
-        val afterHistory = applyMessageEvent(afterReceived, loadedBy(2L to 42L, 3L to 9L))
+        val afterHistory = applyMessageEvent(afterReceived, loadedBy(2L to 42L, 3L to 9L), null)
 
         assertEquals(successBy(1L to 9L, 3L to 9L), afterHistory.result)
         assertEquals(setOf(42L), afterHistory.hiddenUserIds)
@@ -277,7 +277,7 @@ class ApplyMessageEventTest {
         assertEquals(RoomMessagesResult.Failure(ApiError.NetworkError), afterFailed.result)
         assertEquals(listOf(msg(5)), afterFailed.pending)
 
-        val afterHistory = applyMessageEvent(afterFailed, loaded(1))
+        val afterHistory = applyMessageEvent(afterFailed, loaded(1), null)
 
         assertEquals(success(1, 5), afterHistory.result)
         assertEquals(emptyList<Message>(), afterHistory.pending)
@@ -311,9 +311,34 @@ class ApplyMessageEventTest {
     // i. 結果是 NotFound 時收到 UserHidden：result 不變，但 hidden 要記住
     @Test
     fun notFound_userHidden_resultUnchangedButHiddenRecorded() {
-        val state = applyMessageEvent(stateOf(RoomMessagesResult.NotFound), MessageEvent.UserHidden(42))
+        val state = applyMessageEvent(stateOf(RoomMessagesResult.NotFound), MessageEvent.UserHidden(42), null)
 
         assertEquals(RoomMessagesResult.NotFound, state.result)
         assertEquals(setOf(42L), state.hiddenUserIds)
+    }
+
+    // 規則：漏掉 user_hidden 時，重抓的歷史範圍內缺席的訊息會被移除；不推論作者被隱藏
+    @Test
+    fun historyLoaded_missedUserHidden_repairedByRefetch() {
+        val start = stateOf(successBy(1L to 7L, 2L to 42L, 3L to 7L))
+
+        val state = applyMessageEvent(start, loadedBy(3L to 7L, 1L to 7L), 99L)
+
+        assertEquals(successBy(1L to 7L, 3L to 7L), state.result)
+        assertEquals(emptySet<Long>(), state.hiddenUserIds)
+    }
+
+    // 規則：pending 不經過範圍移除，範圍內的 pending 訊息要保留
+    @Test
+    fun historyLoaded_pendingInsideRange_isKept() {
+        val afterReceived = applyMessageEvent(
+            RoomMessagesState.Initial,
+            MessageEvent.Received(msgOf(5, 7)),
+            99L,
+        )
+
+        val state = applyMessageEvent(afterReceived, loadedBy(6L to 7L, 4L to 7L, 3L to 7L), 99L)
+
+        assertEquals(successBy(3L to 7L, 4L to 7L, 5L to 7L, 6L to 7L), state.result)
     }
 }

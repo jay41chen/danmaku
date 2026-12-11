@@ -368,6 +368,9 @@ class MessageRepositoryImplTest {
 
     private fun dtoBy(id: Long, userId: Long?) = MessageDto(id, userId, "u", "m$id")
 
+    private fun successBy(vararg pairs: Pair<Long, Long?>) =
+        RoomMessagesResult.Success(pairs.map { (id, userId) -> msgBy(id, userId) })
+
     // 測試要的東西：repo、fake source、api、收到的結果
     private class WsSetup(
         val repo: MessageRepositoryImpl,
@@ -582,6 +585,24 @@ class MessageRepositoryImplTest {
         runCurrent()
         assertEquals(2, api.historyCalls)
         assertEquals(success(1, 2), ws.results.last())
+    }
+
+    // 規則：漏掉 user_hidden（沒收到 frame）時，resync 重抓的歷史沒有他的訊息，list 就要移除
+    @Test
+    fun roomMessages_resyncRefetchWithoutMissedUsersMessage_dropsIt() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dtoBy(4, 7), dtoBy(3, 99), dtoBy(2, 42), dtoBy(1, 7))))
+        val ws = startWs(api, selfId = 99)
+        assertEquals(successBy(1L to 7L, 2L to 42L, 3L to 99L, 4L to 7L), ws.results.last())
+
+        api.currentHistoryResult = ApiResult.Success(listOf(dtoBy(4, 7), dtoBy(1, 7)))
+        ws.source.emit(ServerFrame.Resync("p1"))
+        runCurrent()
+        advanceTimeBy(RESYNC_DELAY_MS)
+        runCurrent()
+
+        assertEquals(2, api.historyCalls)
+        // 自己的訊息（3）留著，別人的（2）移除
+        assertEquals(successBy(1L to 7L, 3L to 99L, 4L to 7L), ws.results.last())
     }
 
     // 延遲期間內的多個 resync 合併成一次重抓

@@ -47,13 +47,13 @@ internal class MessageRepositoryImpl @Inject constructor(
 
     /**
      * 房間頁的訊息 list：collect 後先拿到歷史，之後自己每送出成功一則、或 WebSocket 收到事件，就再拿到一次更新後的完整 list。
-     * WebSocket 事件：別人的新訊息會加進來、被封鎖的使用者的訊息會被移除、（重新）加入房間時會再抓一次歷史合併；
-     * resync 會在「最後一個 resync 之後」延遲（2.5 秒＋隨機 0–2 秒）再抓一次歷史合併（延遲內又來一個 resync 就重新計時）；其他事件忽略。
+     * WebSocket 事件：別人的新訊息會加進來、被封鎖的使用者的訊息會被移除、（重新）加入房間時會再抓一次歷史、依它重建 list（範圍內缺席的訊息會移除）；
+     * resync 會在「最後一個 resync 之後」延遲（2.5 秒＋隨機 0–2 秒）再抓一次歷史重建 list（延遲內又來一個 resync 就重新計時）；其他事件忽略。
      * 抓歷史的時機只在 [HistoryRequest] 的處理迴圈決定：新的抓取請求會取消還在等延遲或還在 GET 的舊請求（舊的不會 emit 任何東西）。
      * 每個 collector 各自有一份 list（cold flow）；ViewModel 停止 collect（離開房間）時這份 list 就丟掉，不用手動清。
      *
      * @param publicId 房間的 public id；只收這間房的送出事件與 WebSocket 事件。
-     * @param selfId 目前使用者的 user id；null = 訪客或還不知道。用來忽略「關於自己」的 user_hidden（見 [realtimeEvents]）。
+     * @param selfId 目前使用者的 user id；null = 訪客或還不知道。用來忽略「關於自己」的 user_hidden（見 [realtimeEvents]），也用來在重抓時保留自己的訊息。
      * @return Success(依 id 由小到大的完整 list，每次變動 emit 一次) / NotFound（房間不存在）/ Failure（抓歷史失敗）。
      * 實作用 channelFlow：每個 collector 各自一份 historyRequests 和處理迴圈（cold flow），而且可以在裡面 launch 子 coroutine 與主流程同時跑。
      *
@@ -94,7 +94,7 @@ internal class MessageRepositoryImpl @Inject constructor(
             realtimeEvents(publicId, selfId, historyRequests).collect { send(it) }
         }
             // 每個事件依 applyMessageEvent 算出新的狀態；Initial 的 result 是 null = 歷史還沒回來、沒有東西可顯示（不能先 emit 空的 Success）
-            .scan(RoomMessagesState.Initial) { state, event -> applyMessageEvent(state, event) }
+            .scan(RoomMessagesState.Initial) { state, event -> applyMessageEvent(state, event, selfId) }
             // 丟掉還沒有 list 的狀態（scan 先發出的初始值、以及 list 出現前收到訊息的狀態）；mapNotNull 取出非 null 的 result
             .mapNotNull { state -> state.result }
 
