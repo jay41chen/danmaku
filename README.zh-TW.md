@@ -6,6 +6,10 @@
 
 **線上 Demo**：<https://jay41chen.github.io/danmaku/>（後端在免費方案上，閒置會休眠，第一次開啟要等 30–60 秒喚醒）
 
+**Android APK**：GitHub Releases 的 [android-v1.0](https://github.com/jay41chen/danmaku/releases/tag/android-v1.0)（Android 8.0 以上）
+
+![左邊是 Android、右邊是網頁版，在同一個房間：兩邊各送一則，兩邊都即時出現](docs/media/demo.gif)
+
 我原本做 mobile（Kotlin / Flutter），這個專案是用來學後端的。重點放在教學文章通常不會講的部分：server 不只一台時、Redis 卡住時、client 很慢時、新舊版本同時在線時，會壞在哪裡、要怎麼設計。比較重要的設計決策都寫在 [`docs/design/`](docs/design/README.md)（目前只有英文）。
 
 ## 功能
@@ -175,7 +179,7 @@ flowchart LR
 
 - **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。目前沒有排定的 milestone，已知的缺口在 backlog，例如被 shadow ban 的人重新進房後看不到自己以前的訊息
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
-- **Android**：MVP 進行中，做到多帳號切換和 release build 連部署的 server。接下來依序：demo（錄影、簽名的 APK 放 GitHub Releases）；最後是飛的彈幕層（可能砍掉）
+- **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases。接下來是飛的彈幕層（可能砍掉）
 
 細節見 [ROADMAP](ROADMAP.md#現況)。
 
@@ -425,12 +429,12 @@ UPDATE schema_migrations SET version = <已完成的版本>, dirty = false;
 
 ## Local Dev vs Production
 
-| | Local (Docker Compose) | Production (Railway) |
+| | Local (Docker Compose) | Production (Render) |
 |---|---|---|
-| Server | Go x2 + Nginx LB | Go x1（replicas 可調，見下方 Deployment） |
-| Database | PostgreSQL container | Railway PostgreSQL |
-| Cache | Redis container | Railway Redis |
-| Logs | Promtail → Loki → Grafana | Railway built-in logs |
+| Server | Go x2 + Nginx LB | Go x1（Render 免費方案只能一台，閒置 15 分鐘會休眠） |
+| Database | PostgreSQL container | Neon PostgreSQL（免費方案） |
+| Cache | Redis container | Render Key Value（Valkey，免費方案） |
+| Logs | Promtail → Loki → Grafana | Render dashboard 的 Logs |
 | Metrics | Prometheus + Grafana | — |
 
 Observability stack（Loki、Promtail、Grafana、Prometheus）只存在於 local dev 環境，不部署到 production。
@@ -440,19 +444,20 @@ Observability stack（Loki、Promtail、Grafana、Prometheus）只存在於 loca
 | | 平台 | 觸發方式 |
 |---|---|---|
 | Frontend | GitHub Pages | push 到 `dev` 且有改到 `client/**`（`.github/workflows/deploy-frontend.yml`），也可在 Actions 手動跑 `workflow_dispatch`；`VITE_API_URL` / `VITE_WS_URL` 放在 GitHub Secrets |
-| Backend | Railway（`danmaku` service + PostgreSQL + Redis） | push 到 `dev` 由 Railway 自動 build `server/Dockerfile` 並部署；migration 在 server 啟動時自動套用。目前停用（試用期已過）；image 入口是 `/server`，重新啟用時若有自訂 start command 要跟著改 |
+| Backend | Render web service（Root Directory `server`，build `server/Dockerfile`）+ Neon（PostgreSQL）+ Render Key Value（Valkey），都在 Singapore | Render 從 GitHub repo build 並部署；migration 在 server 啟動時自動套用。免費方案閒置 15 分鐘會休眠，第一個 request 要等 30–60 秒喚醒（web 和 Android 都有 `WakeGate` 先打 `/ping` 等它醒） |
+| Android APK | GitHub Releases | 手動：`./gradlew :app:assembleRelease`，用 `local.properties` 的 `danmaku.release.*` 指定的 keystore 簽章，再用 `gh release create` 上傳 |
 | Server CI | GitHub Actions | push 到 `dev` 且有改到 `server/**`（`.github/workflows/server-ci.yml`）：測試（Postgres、Redis 用 service container，`-count=1` 不吃測試快取）+ `docker build`，不擋部署 |
 
-Railway 上的 env（`DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER=X-Real-IP`）都在 dashboard 設定，**不進 repo**。`JWT_SECRET` 沒設時新版會 fail fast 起不來，部署前先確認。
+Render 上的 env（`DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER=True-Client-IP`）都在 dashboard 設定，**不進 repo**。`DATABASE_URL` 用 Neon 的 direct 連線（不經 PgBouncer：transaction mode 會讓 migration 的 advisory lock 失效），`pool_max_conns=4`。`JWT_SECRET` 沒設時 server 會 fail fast 起不來，部署前先確認。
 
-### 開關 replicas
+不做 keep-alive 定時喚醒：`/healthcheck` 會 ping Neon，讓 server 一直醒著會用掉超過 Neon 免費額度的運算時數。
 
-Railway dashboard → `danmaku` service → **Settings** → **Replicas**（Scale 區塊）調整台數 → 按上方出現的 **Deploy** 套用變更。
+### 多台（replicas）
 
-- 平常維持 **1** 台（省額度）。
-- 要驗證跨 instance 行為時開 **2** 台。server 本身沒有不能重建的狀態（JWT 各台用同一把 `JWT_SECRET` 驗、refresh token 在 PostgreSQL、限流計數在 Redis、彈幕透過 Redis Pub/Sub 廣播），所以**不需要 sticky session**。
-- 看某個 request 落在哪一台：Railway **HTTP Logs** 的 `upstreamAddress`（replica 的內網 IPv6）。WebSocket 看 `/ws` 那筆 101 handshake。
-- 2026-10-29 已用 replicas = 2 驗證：落在不同台的 A（登入）發彈幕、B（訪客）收得到。
+Render 免費方案只能跑一台，所以 production 目前是單台；跨 instance 的行為在本機 Docker Compose（兩台 + Nginx）驗證。
+
+- server 本身沒有不能重建的狀態（JWT 各台用同一把 `JWT_SECRET` 驗、refresh token 在 PostgreSQL、限流計數在 Redis、彈幕透過 Redis Pub/Sub 廣播），所以**不需要 sticky session**；換成付費方案開多台時不用改程式。
+- 2026-10-29 在舊平台 Railway 用 replicas = 2 驗證過：落在不同台的 A（登入）發彈幕、B（訪客）收得到。
 - 已知限制：多台時從外部打 `/metrics` 只會落在其中一台（見 ROADMAP W6）。
 
 ### 換部署平台（backend）
@@ -465,7 +470,7 @@ server 只依賴 Dockerfile、env、Postgres / Redis 標準協定，沒有平台
    - 託管的可能是 Redis 也可能是 Valkey（Redis 改授權後的 fork，協定相容，用到的指令兩邊都有），server 不用改；本機 `docker-compose.yml` 和 `deploy/fault/` 的 image 改成跟 prod 同一個，故障實驗的結果才有參考價值。
    - 啟動時 Redis 要已經能連：連不上時 server 幾百 ms 內就放棄並退出（[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md) Fix 4）。確認平台會自動重啟，或 Redis 先起來再起 server。
 4. **env**：照下方 [Environment Variables](#environment-variables) 填 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER`。`JWT_SECRET` 沿用舊值，已登入的使用者就不會被登出；換新值也只是大家要重新登入。
-5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（每個 process 一次），`/metrics` 的 `client_ip_fallback_total` 也會增加。
+5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（每個 process 一次），`/metrics` 的 `client_ip_fallback_total` 也會增加。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
 6. **前端**：改 GitHub Secrets 的 `VITE_API_URL`、`VITE_WS_URL`（`wss://`），在 Actions 手動跑 Deploy Frontend（`workflow_dispatch`）。新的 API 位址要在 `CORS_ORIGINS` 允許的前端 origin 下測。
 7. **驗證**：
    - `curl https://<新位址>/healthcheck` 回 200。

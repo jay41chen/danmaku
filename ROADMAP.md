@@ -8,7 +8,7 @@
 |---|---|---|
 | Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 沒有排定的 milestone。待修的在 Backlog，例如被 shadow ban 的人重新進房看不到自己以前的訊息（歷史 `GET` 要改）、client 自己取消的 request 記成 500 |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
-| Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U） | 依序：D2 demo 收尾（錄影、正式 keystore、APK、zh-TW 部署段落改成 Render）→ B4 飛的彈幕（可砍） |
+| Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases） | B4 飛的彈幕（可砍；Coder） |
 
 ## Server milestones
 
@@ -299,9 +299,9 @@
   - [ ] D demo：release build 連部署的 server、冷啟動先打 `/ping`（同 web `WakeGate`）、README 補 APK 或 GIF
     - [x] D1（2026-12-10，Builder）server 改部署在 Render 免費方案（web 仍在 GitHub Pages，secret 改指 Render）。Android 啟動閘門照 web `WakeGate`：每 2 秒 `/ping`、前 1 秒不顯示、90 秒逾時＋重試，包在 `when (session)` 外層；`/ping` 走沒有 interceptor 的 client（走 `@ApiClient` 會在 token 快過期時對冷啟動中的 server 打 `/refresh`），`@TokenClient` 改名 `@UnauthClient`。release 沒設 keystore 時用 debug key 簽（只供本機測試，不可上傳）；R8 先不開。E2E（release 連 Render）：房間列表、進房、web 發的訊息即時收到、重進房歷史帶回，無 crash；WakeGate 在 Android 上沒看到冷啟動（兩次 server 都醒著），使用者在 web 驗過，決定不另測
     - Known issue（2026-12-10）：WakeGate 只在啟動時檢查一次（同 web）；app 在背景超過 15 分鐘、Render 休眠後回前景不會再出現閘門，WS 靠退避重連，API 可能等 10 秒 timeout 才出錯誤與重試
-    - [ ] D2（**下一個**）：錄影（GIF，Android＋web 同畫面）、正式 keystore（`~/keystores/release.jks` 所有 app 共用，上傳 APK 前建）、APK 放 GitHub Release；Backlog「Render 部署收尾」剩下的部分（2026-12-11 併進來）：在 GitHub Pages 跑完整驗證（閒置 15 分鐘後的喚醒畫面、註冊 / 登入 / 進房 / 送彈幕、兩個分頁的人數、F5 後仍登入）、zh-TW 的 Local Dev vs Production / Deployment 表 / 開關 replicas 改成 Render、遷移清單補 Render 用 `True-Client-IP`、`config/nginx.conf:57` 過時的 Railway 註解；~~README 的 Live demo 改回 GitHub Pages 連結~~（2026-12-11 已放回，註明冷啟動 30–60 秒）；~~Render 的 `CLIENT_IP_HEADER` 要確認~~（2026-12-01 部署時已驗證：`True-Client-IP`，偽造測試與換網路測試都過）
+    - [x] D2（2026-12-12，PO，全交 agent）：GIF 用 CDP screencast（web）＋ `adb emu screenrecord`（Android）合成，不錄主機螢幕；APK `android-v1.0`（tag 指 `62a48ac`）；Pages 驗證、prod 多帳號 E2E 6 項過。原本範圍：錄影（GIF，Android＋web 同畫面）、正式 keystore（`~/keystores/release.jks` 所有 app 共用，上傳 APK 前建）、APK 放 GitHub Release；Backlog「Render 部署收尾」剩下的部分（2026-12-11 併進來）：在 GitHub Pages 跑完整驗證（閒置 15 分鐘後的喚醒畫面、註冊 / 登入 / 進房 / 送彈幕、兩個分頁的人數、F5 後仍登入）、zh-TW 的 Local Dev vs Production / Deployment 表 / 開關 replicas 改成 Render、遷移清單補 Render 用 `True-Client-IP`、`config/nginx.conf:57` 過時的 Railway 註解；~~README 的 Live demo 改回 GitHub Pages 連結~~（2026-12-11 已放回，註明冷啟動 30–60 秒）；~~Render 的 `CLIENT_IP_HEADER` 要確認~~（2026-12-01 部署時已驗證：`True-Client-IP`，偽造測試與換網路測試都過）
   - [x] U 多帳號切換（2026-12-11，Coder：`AccountList` 四個函式、`refresh`、導航 reducer 由使用者寫，其餘 subagent）：帳號清單（`StoredAccount(user, token)`，最近用過的在前、第一個是目前帳號）存 JSON DataStore，記憶體為準、磁碟只是備份（讀不到檔＝訪客、寫檔失敗不影響登入）；request 帶 `AccountTag`、`refresh(userId, failedAccessToken)` 以帳號為單位；不再打 `/me`，`CurrentUser` 只剩 `Guest` / `Loaded`；離開 Login 改成 `LoginSucceeded` 命令、Home 帳號選單（切換 / 新增 / 登出目前帳號）。見 ADR 0033、0029 amendment。E2E 7 項通過（記憶體為準的改動之前跑的；之後只有 unit test＋突變驗證）；Judge 需修正 → 修完以突變驗證收尾
-  - [ ] B4 飛的彈幕（可砍）：Compose 軌道動畫，規則照 web 彈幕層
+  - [ ] B4（**下一個**，Coder）飛的彈幕（可砍）：Compose 軌道動畫，規則照 web 彈幕層
 - Backlog（MVP 後，學習用）：回到看過的房間不閃 Loading（B2 第一題沒選的 (C)，2026-12-08）：`@Singleton` 裡每間房一份 `MutableStateFlow<List<Message>>`、LRU 留 5 間、`perUser { }` 跟著目前使用者重建、送出寫回「呼叫開始時的那一份」；要處理離開期間超過 100 則造成的中間空洞（歷史最舊 id > cache 最新 id 時整份取代，但會丟掉被 ban 本人的訊息）、多個 coroutine 同時寫（`Mutex` 或 `update {}`）
 - 不進 MVP：註冊頁（用 web 註冊；學習價值低，做法同 Login）、房管介面（角色 / ban）、錯誤回報服務（新套件）；MVP 後用 Builder 一次清 known issues
 - Known issues（open 的才列；已修的見 git log 與各 ADR）：

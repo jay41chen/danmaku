@@ -8,6 +8,10 @@ client (Kotlin, Jetpack Compose).
 
 **Live demo**: <https://jay41chen.github.io/danmaku/> (the backend is on a free tier that sleeps when idle, so the first visit can take 30–60 s to wake it).
 
+**Android APK**: [android-v1.0](https://github.com/jay41chen/danmaku/releases/tag/android-v1.0) on GitHub Releases (Android 8.0+).
+
+![Android (left) and web (right) in the same room: a message sent from each side appears on both](docs/media/demo.gif)
+
 I built this to learn backend engineering after years of mobile development (Kotlin / Flutter). The focus
 is on the parts tutorials skip: what breaks when there is more than one server, when Redis stalls, when a
 client is slow, or when old and new code run at the same time. The non-trivial decisions are written up in
@@ -244,9 +248,8 @@ Started 2026-10-08.
   room no longer sees their own earlier messages.
 - **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
   when the `user_hidden` frame was missed (the Android rule), and a test runner.
-- **Android**: MVP in progress, done up to multi-account switching and a release build that talks to the deployed
-  server. Next, in order: the demo (recording, a signed APK on GitHub Releases); then the flying danmaku layer,
-  which may be cut.
+- **Android**: MVP in progress, done up to multi-account switching, a release build that talks to the deployed
+  server, and a signed APK on GitHub Releases. Next: the flying danmaku layer, which may be cut.
 
 Details are in [ROADMAP.md](ROADMAP.md#現況) (in Chinese).
 
