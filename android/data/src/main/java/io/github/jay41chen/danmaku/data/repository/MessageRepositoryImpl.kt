@@ -94,9 +94,17 @@ internal class MessageRepositoryImpl @Inject constructor(
             realtimeEvents(publicId, selfId, historyRequests).collect { send(it) }
         }
             // 每個事件依 applyMessageEvent 算出新的狀態；Initial 的 result 是 null = 歷史還沒回來、沒有東西可顯示（不能先 emit 空的 Success）
-            .scan(RoomMessagesState.Initial) { state, event -> applyMessageEvent(state, event, selfId) }
-            // 丟掉還沒有 list 的狀態（scan 先發出的初始值、以及 list 出現前收到訊息的狀態）；mapNotNull 取出非 null 的 result
-            .mapNotNull { state -> state.result }
+            .scan(MessageUpdate(RoomMessagesState.Initial, emptyList())) { update, event ->
+                applyMessageEvent(update.state, event, selfId)
+            }
+            // 丟掉還沒有 list 的狀態（scan 先發出的初始值、以及 list 出現前收到訊息的狀態）；mapNotNull 取出非 null 的 result；
+            // effects 只掛在這一次 emission 的 Success 上（不在累加的 state 裡）；list 出現前產生的 effects 直接丟掉（那時還沒有東西在飛）
+            .mapNotNull { update ->
+                when (val result = update.state.result) {
+                    is RoomMessagesResult.Success -> result.copy(effects = update.effects)
+                    else -> result
+                }
+            }
 
     /**
      * 把這間房的 WebSocket frame 轉成 [MessageEvent]：房間畫面的 list 要套用的就轉成事件，不需要的就不發出；

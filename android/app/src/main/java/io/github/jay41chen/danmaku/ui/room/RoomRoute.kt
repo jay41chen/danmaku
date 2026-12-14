@@ -1,6 +1,7 @@
 package io.github.jay41chen.danmaku.ui.room
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -65,6 +66,8 @@ fun RoomRoute(
         onInputChange = viewModel::onInputChange,
         onSend = { viewModel.send() },
         onLoginClick = onLoginClick,
+        onLaunched = viewModel::onLaunched,
+        nowMillis = viewModel::nowMillis,
         modifier = modifier,
     )
 }
@@ -79,6 +82,8 @@ fun RoomScreen(
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
     onLoginClick: () -> Unit,
+    onLaunched: (Long) -> Unit,
+    nowMillis: () -> Long,
     modifier: Modifier = Modifier,
 ) {
     val content = state.content
@@ -101,29 +106,43 @@ fun RoomScreen(
         },
     ) { innerPadding ->
         if (content is RoomContent.Loaded) {
-            Column(
+            // 彈幕帶最多佔內容區 30%，橫向時訊息列表才有空間；
+            // 用 BoxWithConstraints 量 inset 與 padding 之後的實際高度（不用 WindowSizeClass：要新增 material3-adaptive 依賴）
+            // 軌道數只看視窗（直向／橫向），在 imePadding 之前量：開關鍵盤不改軌道數，打字送出時軌道不會變少
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
-                    .imePadding(),
+                    .consumeWindowInsets(innerPadding),
             ) {
-                Text(
-                    text = stringResource(R.string.room_owner, content.detail.ownerUsername),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-                MessageList(messages = content.messages, modifier = Modifier.weight(1f))
-                Composer(
-                    input = state.input,
-                    isSending = state.isSending,
-                    sendError = state.sendError,
-                    availability = state.availability,
-                    sendEnabled = state.sendEnabled,
-                    onInputChange = onInputChange,
-                    onSend = onSend,
-                    onLoginClick = onLoginClick,
-                )
+                val laneCount = danmakuLaneCount(maxHeight, DANMAKU_LANE_HEIGHT_DP.dp)
+                // imePadding 放在 Column：鍵盤開啟時輸入框仍在鍵盤上方、列表縮小，但不影響上面量的 maxHeight
+                Column(modifier = Modifier.fillMaxSize().imePadding()) {
+                    Text(
+                        text = stringResource(R.string.room_owner, content.detail.ownerUsername),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                    DanmakuStage(
+                        launchQueue = state.launchQueue,
+                        hiddenUserIds = state.danmakuHiddenUserIds,
+                        selfId = state.selfId,
+                        laneCount = laneCount,
+                        onLaunched = onLaunched,
+                        nowMillis = nowMillis,
+                    )
+                    MessageList(messages = content.messages, modifier = Modifier.weight(1f))
+                    Composer(
+                        input = state.input,
+                        isSending = state.isSending,
+                        sendError = state.sendError,
+                        availability = state.availability,
+                        sendEnabled = state.sendEnabled,
+                        onInputChange = onInputChange,
+                        onSend = onSend,
+                        onLoginClick = onLoginClick,
+                    )
+                }
             }
         } else {
             Column(
@@ -285,7 +304,7 @@ private fun RoomScreenLoadingPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.Loading),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
+            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -300,7 +319,7 @@ private fun RoomScreenLoadedPreview() {
                 input = "hi",
                 availability = SendAvailability.Allowed,
             ),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
+            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -314,7 +333,7 @@ private fun RoomScreenGuestPreview() {
                 content = RoomContent.Loaded(previewDetail, previewMessages),
                 availability = SendAvailability.LoginRequired,
             ),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
+            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -325,7 +344,7 @@ private fun RoomScreenNotFoundPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.NotFound),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
+            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -336,7 +355,7 @@ private fun RoomScreenErrorPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.Error),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {},
+            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }

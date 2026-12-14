@@ -1,6 +1,7 @@
 package io.github.jay41chen.danmaku.data.repository
 
 import io.github.jay41chen.danmaku.domain.model.ApiError
+import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import org.junit.Assert.assertEquals
@@ -18,16 +19,23 @@ class ApplyMessageEventTest {
 
     private fun failed(result: RoomMessagesResult) = MessageEvent.HistoryFailed(result)
 
+    // 套用事件後只看新狀態（不看 effects；effects 的規則在檔案最後的 effects 區段測）
+    private fun applyState(previous: RoomMessagesState, event: MessageEvent, selfId: Long?): RoomMessagesState =
+        applyMessageEvent(previous, event, selfId).state
+
     // 只有 result 的狀態（hidden、pending 都是空的）
     private fun stateOf(result: RoomMessagesResult?) = RoomMessagesState(result, emptySet(), emptyList())
 
     // 套用事件後只看畫面上的結果；previous 只給 result 時，hidden / pending 都是空的
     private fun applyResult(previous: RoomMessagesResult?, event: MessageEvent): RoomMessagesResult? =
-        applyMessageEvent(stateOf(previous), event, null).result
+        applyState(stateOf(previous), event, null).result
 
     // 依序套用多個事件，回傳最後的狀態
     private fun applyAll(start: RoomMessagesState, vararg events: MessageEvent): RoomMessagesState =
-        events.fold(start) { state, event -> applyMessageEvent(state, event, null) }
+        events.fold(start) { state, event -> applyState(state, event, null) }
+
+    // 只看 list，不看 effects
+    private fun messagesOf(result: RoomMessagesResult?) = (result as RoomMessagesResult.Success).messages
 
     // 規則：歷史回來時 list 依 id 由小到大排序
     @Test
@@ -83,7 +91,7 @@ class ApplyMessageEventTest {
     // 規則：Success 時收到 Sent，把新訊息併進 list
     @Test
     fun success_sent_appendsMessage() {
-        assertEquals(success(1, 2), applyResult(success(1), MessageEvent.Sent("p1", msg(2))))
+        assertEquals(success(1, 2).messages, messagesOf(applyResult(success(1), MessageEvent.Sent("p1", msg(2)))))
     }
 
     // 規則：Sent 的 id 已在 list 裡就去重
@@ -126,7 +134,7 @@ class ApplyMessageEventTest {
     // 規則：有 list 時，Received 併進去並依 id 排序
     @Test
     fun success_received_mergedAndSorted() {
-        assertEquals(success(1, 2, 3), applyResult(success(1, 3), MessageEvent.Received(msg(2))))
+        assertEquals(success(1, 2, 3).messages, messagesOf(applyResult(success(1, 3), MessageEvent.Received(msg(2)))))
     }
 
     // 規則：Received 的 id 已在 list 裡就去重
@@ -209,12 +217,12 @@ class ApplyMessageEventTest {
     // b. 還沒有 list 時 Received 放進 pending，result 不變；歷史回來時併進去並清空 pending
     @Test
     fun receivedBeforeList_goesToPending_thenMergedOnHistory() {
-        val afterReceived = applyMessageEvent(RoomMessagesState.Initial, MessageEvent.Received(msg(5)), null)
+        val afterReceived = applyState(RoomMessagesState.Initial, MessageEvent.Received(msg(5)), null)
 
         assertNull(afterReceived.result)
         assertEquals(listOf(msg(5)), afterReceived.pending)
 
-        val afterHistory = applyMessageEvent(afterReceived, loaded(1), null)
+        val afterHistory = applyState(afterReceived, loaded(1), null)
 
         assertEquals(success(1, 5), afterHistory.result)
         assertEquals(emptyList<Message>(), afterHistory.pending)
@@ -223,12 +231,12 @@ class ApplyMessageEventTest {
     // c. 同 b，但來源是 Sent
     @Test
     fun sentBeforeList_goesToPending_thenMergedOnHistory() {
-        val afterSent = applyMessageEvent(RoomMessagesState.Initial, MessageEvent.Sent("p1", msg(5)), null)
+        val afterSent = applyState(RoomMessagesState.Initial, MessageEvent.Sent("p1", msg(5)), null)
 
         assertNull(afterSent.result)
         assertEquals(listOf(msg(5)), afterSent.pending)
 
-        val afterHistory = applyMessageEvent(afterSent, loaded(1), null)
+        val afterHistory = applyState(afterSent, loaded(1), null)
 
         assertEquals(success(1, 5), afterHistory.result)
         assertEquals(emptyList<Message>(), afterHistory.pending)
@@ -254,12 +262,12 @@ class ApplyMessageEventTest {
     fun receivedFromHiddenUser_filteredAndStaysHidden() {
         val start = RoomMessagesState(successBy(1L to 9L), setOf(42L), emptyList())
 
-        val afterReceived = applyMessageEvent(start, MessageEvent.Received(msgOf(6, 42)), null)
+        val afterReceived = applyState(start, MessageEvent.Received(msgOf(6, 42)), null)
 
         assertEquals(successBy(1L to 9L), afterReceived.result)
         assertEquals(setOf(42L), afterReceived.hiddenUserIds)
 
-        val afterHistory = applyMessageEvent(afterReceived, loadedBy(2L to 42L, 3L to 9L), null)
+        val afterHistory = applyState(afterReceived, loadedBy(2L to 42L, 3L to 9L), null)
 
         assertEquals(successBy(1L to 9L, 3L to 9L), afterHistory.result)
         assertEquals(setOf(42L), afterHistory.hiddenUserIds)
@@ -277,7 +285,7 @@ class ApplyMessageEventTest {
         assertEquals(RoomMessagesResult.Failure(ApiError.NetworkError), afterFailed.result)
         assertEquals(listOf(msg(5)), afterFailed.pending)
 
-        val afterHistory = applyMessageEvent(afterFailed, loaded(1), null)
+        val afterHistory = applyState(afterFailed, loaded(1), null)
 
         assertEquals(success(1, 5), afterHistory.result)
         assertEquals(emptyList<Message>(), afterHistory.pending)
@@ -311,7 +319,7 @@ class ApplyMessageEventTest {
     // i. 結果是 NotFound 時收到 UserHidden：result 不變，但 hidden 要記住
     @Test
     fun notFound_userHidden_resultUnchangedButHiddenRecorded() {
-        val state = applyMessageEvent(stateOf(RoomMessagesResult.NotFound), MessageEvent.UserHidden(42), null)
+        val state = applyState(stateOf(RoomMessagesResult.NotFound), MessageEvent.UserHidden(42), null)
 
         assertEquals(RoomMessagesResult.NotFound, state.result)
         assertEquals(setOf(42L), state.hiddenUserIds)
@@ -322,7 +330,7 @@ class ApplyMessageEventTest {
     fun historyLoaded_missedUserHidden_repairedByRefetch() {
         val start = stateOf(successBy(1L to 7L, 2L to 42L, 3L to 7L))
 
-        val state = applyMessageEvent(start, loadedBy(3L to 7L, 1L to 7L), 99L)
+        val state = applyState(start, loadedBy(3L to 7L, 1L to 7L), 99L)
 
         assertEquals(successBy(1L to 7L, 3L to 7L), state.result)
         assertEquals(emptySet<Long>(), state.hiddenUserIds)
@@ -331,14 +339,91 @@ class ApplyMessageEventTest {
     // 規則：pending 不經過範圍移除，範圍內的 pending 訊息要保留
     @Test
     fun historyLoaded_pendingInsideRange_isKept() {
-        val afterReceived = applyMessageEvent(
+        val afterReceived = applyState(
             RoomMessagesState.Initial,
             MessageEvent.Received(msgOf(5, 7)),
             99L,
         )
 
-        val state = applyMessageEvent(afterReceived, loadedBy(6L to 7L, 4L to 7L, 3L to 7L), 99L)
+        val state = applyState(afterReceived, loadedBy(6L to 7L, 4L to 7L, 3L to 7L), 99L)
 
         assertEquals(successBy(3L to 7L, 4L to 7L, 5L to 7L, 6L to 7L), state.result)
+    }
+
+    // --- effects（這一個事件要對彈幕做的事；只屬於這一個事件，不存在 state 裡）---
+
+    private fun effectsOf(previous: RoomMessagesState, event: MessageEvent) =
+        applyMessageEvent(previous, event, null).effects
+
+    @Test
+    fun effects_receivedNewId_isLaunch() {
+        val effects = effectsOf(stateOf(success(41)), MessageEvent.Received(msg(42)))
+
+        assertEquals(listOf<DanmakuEffect>(DanmakuEffect.Launch(msg(42))), effects)
+    }
+
+    @Test
+    fun effects_sentNewId_isLaunch() {
+        val effects = effectsOf(stateOf(success(41)), MessageEvent.Sent("p1", msg(42)))
+
+        assertEquals(listOf<DanmakuEffect>(DanmakuEffect.Launch(msg(42))), effects)
+    }
+
+    // 自己的訊息 WS 與 POST 各到一次：第二次 id 已在 list，不能再飛
+    @Test
+    fun effects_receivedThenSentSameId_secondIsEmpty() {
+        val first = applyMessageEvent(stateOf(success(41)), MessageEvent.Received(msg(42)), null)
+        val second = applyMessageEvent(first.state, MessageEvent.Sent("p1", msg(42)), null)
+
+        assertEquals(listOf<DanmakuEffect>(DanmakuEffect.Launch(msg(42))), first.effects)
+        assertEquals(emptyList<DanmakuEffect>(), second.effects)
+    }
+
+    @Test
+    fun effects_receivedDuplicateId_isEmpty() {
+        val effects = effectsOf(stateOf(success(41, 42)), MessageEvent.Received(msg(42)))
+
+        assertEquals(emptyList<DanmakuEffect>(), effects)
+    }
+
+    @Test
+    fun effects_hiddenUsersReceived_isEmpty() {
+        val start = RoomMessagesState(success(41, 42), hiddenUserIds = setOf(99L), pending = emptyList())
+
+        val effects = effectsOf(start, MessageEvent.Received(Message(43, 99, "u", "m43")))
+
+        assertEquals(emptyList<DanmakuEffect>(), effects)
+    }
+
+    @Test
+    fun effects_historyFailedWithList_isEmpty() {
+        val effects = effectsOf(stateOf(success(41, 42)), failed(RoomMessagesResult.Failure(ApiError.NetworkError)))
+
+        assertEquals(emptyList<DanmakuEffect>(), effects)
+    }
+
+    // pending 裡的訊息是歷史回來前到的，不飛
+    @Test
+    fun effects_historyLoadedFlushingPending_isEmpty() {
+        val afterReceived = applyState(RoomMessagesState.Initial, MessageEvent.Received(msg(5)), null)
+
+        val effects = effectsOf(afterReceived, loaded(1))
+
+        assertEquals(emptyList<DanmakuEffect>(), effects)
+    }
+
+    @Test
+    fun effects_userHidden_isRemoveUser() {
+        val effects = effectsOf(stateOf(success(41, 42)), MessageEvent.UserHidden(7))
+
+        assertEquals(listOf<DanmakuEffect>(DanmakuEffect.RemoveUser(7)), effects)
+    }
+
+    // effects 不放進 state：回傳的 state 裡的 Success 不帶 effects
+    @Test
+    fun state_neverContainsEffects() {
+        val state = applyState(stateOf(success(41)), MessageEvent.Received(msg(42)), null)
+
+        assertEquals(emptyList<DanmakuEffect>(), (state.result as RoomMessagesResult.Success).effects)
     }
 }

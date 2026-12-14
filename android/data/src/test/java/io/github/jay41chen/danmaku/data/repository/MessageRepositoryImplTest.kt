@@ -8,6 +8,7 @@ import io.github.jay41chen.danmaku.data.remote.realtime.RoomEventSource
 import io.github.jay41chen.danmaku.data.remote.realtime.ServerFrame
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.SendMessageResult
@@ -126,8 +127,8 @@ class MessageRepositoryImplTest {
         )
 
         assertEquals(
-            RoomMessagesResult.Success(listOf(Message(2, 7, "jay", "b"), Message(1, null, null, "a"))),
-            result,
+            listOf(Message(2, 7, "jay", "b"), Message(1, null, null, "a")),
+            messagesOf(result),
         )
     }
 
@@ -220,6 +221,9 @@ class MessageRepositoryImplTest {
 
     private fun success(vararg ids: Long) = RoomMessagesResult.Success(ids.map { msg(it) })
 
+    private fun messagesOf(result: RoomMessagesResult): List<Message> =
+        (result as RoomMessagesResult.Success).messages
+
     @Test
     fun roomMessages_historySuccess_emitsSortedSuccess() = runTest {
         // server 回新的在前
@@ -228,7 +232,7 @@ class MessageRepositoryImplTest {
         backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
-        assertEquals(success(1, 2), results.last())
+        assertEquals(success(1, 2).messages, messagesOf(results.last()))
     }
 
     @Test
@@ -267,7 +271,7 @@ class MessageRepositoryImplTest {
         launch { repo.send("p1", "x") }
         runCurrent()
 
-        assertEquals(success(1, 5), results.last())
+        assertEquals(success(1, 5).messages, messagesOf(results.last()))
     }
 
     @Test
@@ -286,7 +290,7 @@ class MessageRepositoryImplTest {
         launch { repo.send("p2", "x") }
         runCurrent()
 
-        assertEquals(success(1), results.last())
+        assertEquals(success(1).messages, messagesOf(results.last()))
         assertEquals(countBefore, results.size)
     }
 
@@ -324,7 +328,7 @@ class MessageRepositoryImplTest {
         launch { repo.send("p1", "x") }
         runCurrent()
 
-        assertEquals(success(5), results.last())
+        assertEquals(success(5).messages, messagesOf(results.last()))
     }
 
     // 守住「先訂閱再抓歷史」（onSubscription）：歷史還在抓的時候送出的訊息不能掉。
@@ -351,7 +355,7 @@ class MessageRepositoryImplTest {
         runCurrent()
 
         assertTrue(results.isNotEmpty())
-        assertEquals(success(1, 5), results.last())
+        assertEquals(success(1, 5).messages, messagesOf(results.last()))
     }
 
     // 沒有人在 collect roomMessages 時，send 不能卡住
@@ -423,7 +427,22 @@ class MessageRepositoryImplTest {
         ws.source.emit(ServerFrame.NewMessage(msg(2)))
         runCurrent()
 
-        assertEquals(success(1, 2), ws.results.last())
+        // 只比 list：新訊息的 emission 還會帶 effects（下一個測試驗）
+        assertEquals(success(1, 2).messages, (ws.results.last() as RoomMessagesResult.Success).messages)
+    }
+
+    // 新的即時訊息：這次 emission 帶 Launch
+    @Test
+    fun roomMessages_newMessageAfterHistory_emissionCarriesLaunch() = runTest {
+        val ws = startWs(FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1)))))
+
+        ws.source.emit(ServerFrame.NewMessage(msg(2)))
+        runCurrent()
+
+        assertEquals(
+            listOf<DanmakuEffect>(DanmakuEffect.Launch(msg(2))),
+            (ws.results.last() as RoomMessagesResult.Success).effects,
+        )
     }
 
     @Test
@@ -440,7 +459,7 @@ class MessageRepositoryImplTest {
         ws.source.emit(ServerFrame.NewMessage(msg(5)))
         runCurrent()
 
-        assertEquals(success(1, 5), ws.results.last())
+        assertEquals(success(1, 5).messages, (ws.results.last() as RoomMessagesResult.Success).messages)
     }
 
     @Test
@@ -453,7 +472,7 @@ class MessageRepositoryImplTest {
         ws.source.emit(ServerFrame.UserHidden(42))
         runCurrent()
 
-        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7))), ws.results.last())
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7))).messages, messagesOf(ws.results.last()))
     }
 
     // shadow-ban：關於自己的 user_hidden 要忽略（server 沒擋到以訪客身分重連的那條連線）
@@ -468,7 +487,7 @@ class MessageRepositoryImplTest {
         ws.source.emit(ServerFrame.UserHidden(7))
         runCurrent()
 
-        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(2, 42))), ws.results.last())
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(2, 42))).messages, messagesOf(ws.results.last()))
         assertEquals(countBefore, ws.results.size)
     }
 
@@ -482,7 +501,7 @@ class MessageRepositoryImplTest {
         ws.source.emit(ServerFrame.UserHidden(7))
         runCurrent()
 
-        assertEquals(RoomMessagesResult.Success(listOf(msgBy(2, 42))), ws.results.last())
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(2, 42))).messages, messagesOf(ws.results.last()))
     }
 
     @Test
@@ -496,7 +515,7 @@ class MessageRepositoryImplTest {
         runCurrent()
 
         assertEquals(2, api.historyCalls)
-        assertEquals(success(1, 2, 3), ws.results.last())
+        assertEquals(success(1, 2, 3).messages, messagesOf(ws.results.last()))
     }
 
     // JoinOk 重抓歷史很慢（GET 還沒回來）時，後面的 frame 不會被擋住：新訊息馬上出現、user_hidden 馬上生效；
@@ -514,16 +533,16 @@ class MessageRepositoryImplTest {
 
         ws.source.emit(ServerFrame.NewMessage(msgBy(3, 8)))
         runCurrent()
-        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))), ws.results.last())
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))).messages, messagesOf(ws.results.last()))
 
         ws.source.emit(ServerFrame.UserHidden(42))
         runCurrent()
-        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))), ws.results.last())
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))).messages, messagesOf(ws.results.last()))
 
         gate.complete(Unit)
         runCurrent()
 
-        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))), ws.results.last())
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7), msgBy(3, 8))).messages, messagesOf(ws.results.last()))
     }
 
     // 第一次歷史很慢時收到 user_hidden：歷史回來（帶著 42 的訊息）之後最終 list 不含 42 的訊息
@@ -545,7 +564,7 @@ class MessageRepositoryImplTest {
         gate.complete(Unit)
         runCurrent()
 
-        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7))), results.last())
+        assertEquals(RoomMessagesResult.Success(listOf(msgBy(1, 7))).messages, messagesOf(results.last()))
     }
 
     // 第一次歷史很慢時收到新訊息：歷史回來之後，那則訊息在 list 裡
@@ -564,7 +583,7 @@ class MessageRepositoryImplTest {
         gate.complete(Unit)
         runCurrent()
 
-        assertEquals(success(1, 2), results.last())
+        assertEquals(success(1, 2).messages, messagesOf(results.last()))
     }
 
     // resync 要延遲 3 秒才重抓：2_999 ms 還沒抓、3_000 ms 抓，結果併進 list
@@ -584,7 +603,7 @@ class MessageRepositoryImplTest {
         advanceTimeBy(1)
         runCurrent()
         assertEquals(2, api.historyCalls)
-        assertEquals(success(1, 2), ws.results.last())
+        assertEquals(success(1, 2).messages, messagesOf(ws.results.last()))
     }
 
     // 規則：漏掉 user_hidden（沒收到 frame）時，resync 重抓的歷史沒有他的訊息，list 就要移除
@@ -592,7 +611,7 @@ class MessageRepositoryImplTest {
     fun roomMessages_resyncRefetchWithoutMissedUsersMessage_dropsIt() = runTest {
         val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dtoBy(4, 7), dtoBy(3, 99), dtoBy(2, 42), dtoBy(1, 7))))
         val ws = startWs(api, selfId = 99)
-        assertEquals(successBy(1L to 7L, 2L to 42L, 3L to 99L, 4L to 7L), ws.results.last())
+        assertEquals(successBy(1L to 7L, 2L to 42L, 3L to 99L, 4L to 7L).messages, messagesOf(ws.results.last()))
 
         api.currentHistoryResult = ApiResult.Success(listOf(dtoBy(4, 7), dtoBy(1, 7)))
         ws.source.emit(ServerFrame.Resync("p1"))
@@ -602,7 +621,7 @@ class MessageRepositoryImplTest {
 
         assertEquals(2, api.historyCalls)
         // 自己的訊息（3）留著，別人的（2）移除
-        assertEquals(successBy(1L to 7L, 3L to 99L, 4L to 7L), ws.results.last())
+        assertEquals(successBy(1L to 7L, 3L to 99L, 4L to 7L).messages, messagesOf(ws.results.last()))
     }
 
     // 延遲期間內的多個 resync 合併成一次重抓
@@ -662,7 +681,7 @@ class MessageRepositoryImplTest {
         ws.source.emit(ServerFrame.NewMessage(msg(2)))
         runCurrent()
 
-        assertEquals(success(1, 2), ws.results.last())
+        assertEquals(success(1, 2).messages, messagesOf(ws.results.last()))
         assertEquals(1, api.historyCalls)
     }
 
@@ -741,13 +760,13 @@ class MessageRepositoryImplTest {
 
         ws.source.emit(ServerFrame.JoinOk("p1"))
         runCurrent()
-        assertEquals(success(2), ws.results.last())
+        assertEquals(success(2).messages, messagesOf(ws.results.last()))
 
         gate.complete(Unit)
         runCurrent()
 
         assertTrue(ws.results.none { it is RoomMessagesResult.Failure })
-        assertEquals(success(2), ws.results.last())
+        assertEquals(success(2).messages, messagesOf(ws.results.last()))
         assertEquals(2, api.historyCalls)
     }
 
@@ -785,7 +804,7 @@ class MessageRepositoryImplTest {
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(3, api.historyCalls)
-        assertEquals(listOf<RoomMessagesResult>(success(1)), results)
+        assertEquals(listOf(success(1).messages), results.map(::messagesOf))
     }
 
     // 4 次都失敗（第一次 + 3 次重試）：第 4 次（最後一次）失敗後不再等，馬上 emit Failure（t=3s），也不再多抓
@@ -821,7 +840,7 @@ class MessageRepositoryImplTest {
         advanceTimeBy(1_000)
         runCurrent()
 
-        assertEquals(listOf<RoomMessagesResult>(success(1)), results)
+        assertEquals(listOf(success(1).messages), results.map(::messagesOf))
         assertEquals(2, api.historyCalls)
     }
 
@@ -869,7 +888,7 @@ class MessageRepositoryImplTest {
         advanceTimeBy(1_000)
         runCurrent()
 
-        assertEquals(success(1, 2), results.last())
+        assertEquals(success(1, 2).messages, messagesOf(results.last()))
         assertTrue(results.none { it is RoomMessagesResult.Failure })
         assertEquals(3, api.historyCalls)
     }
@@ -905,6 +924,6 @@ class MessageRepositoryImplTest {
         runCurrent()
 
         assertEquals(2, api.historyCalls)
-        assertEquals(listOf<RoomMessagesResult>(success(1)), results)
+        assertEquals(listOf(success(1).messages), results.map(::messagesOf))
     }
 }

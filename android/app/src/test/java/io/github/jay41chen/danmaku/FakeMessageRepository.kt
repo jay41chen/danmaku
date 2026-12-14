@@ -13,13 +13,14 @@ class FakeMessageRepository : MessageRepository {
     // 每次 roomMessages 收到的 publicId
     val roomMessagesCalls = mutableListOf<String>()
 
-    // 最近一次 roomMessages 回傳的 flow；每次 call 都建新的（replay = 1），重試時才不會重播上一次的 Failure
-    private var latestFlow = MutableSharedFlow<RoomMessagesResult>(replay = 1)
+    // 最近一次 roomMessages 回傳的 flow；每次 call 都建新的（replay = 1），重試時才不會重播上一次的 Failure；
+    // extraBufferCapacity：collector 還沒讀之前連續 emit 多次也不會丟（tryEmit 不會回 false）
+    private var latestFlow = MutableSharedFlow<RoomMessagesResult>(replay = 1, extraBufferCapacity = 16)
 
     // 記錄 publicId，回傳這次 call 專屬的 flow（和真的一樣不會結束）
     override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesResult> {
         roomMessagesCalls += publicId
-        latestFlow = MutableSharedFlow(replay = 1)
+        latestFlow = MutableSharedFlow(replay = 1, extraBufferCapacity = 16)
         return latestFlow
     }
 

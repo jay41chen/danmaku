@@ -6,6 +6,7 @@ import io.github.jay41chen.danmaku.FakeUserRepository
 import io.github.jay41chen.danmaku.MainDispatcherRule
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.model.RoomDetail
@@ -31,7 +32,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneOffset
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoomViewModelTest {
@@ -49,6 +52,10 @@ class RoomViewModelTest {
 
     private fun msg(id: Long, content: String = "m$id") = Message(id, 7, "jay", content)
 
+    // 固定的時間，Launch 蓋的時間戳就是這個值
+    private val fixedMillis = 1_700_000_000_000L
+    private val clock: Clock = Clock.fixed(Instant.ofEpochMilli(fixedMillis), ZoneOffset.UTC)
+
     // 每個 test 在 runTest 內才建立
     private fun newViewModel() = RoomViewModel(
         "a1",
@@ -56,6 +63,7 @@ class RoomViewModelTest {
         ObserveRoomMessagesUseCase(messageRepo, userRepo),
         SendMessageUseCase(messageRepo),
         ObserveCurrentUserUseCase(userRepo),
+        clock,
     )
 
     // 房間請求成功、messages flow emit 一份 list，並跑完
@@ -507,5 +515,125 @@ class RoomViewModelTest {
 
         assertEquals(null, viewModel.uiState.value.sendError)
         assertEquals("hi!", viewModel.uiState.value.input)
+    }
+
+    // ---- launchQueue（要飛的即時訊息）----
+
+    private fun TestScope.loadedViewModel(): RoomViewModel {
+        val viewModel = newViewModel()
+        collectUiState(viewModel)
+        completeLoad()
+        return viewModel
+    }
+
+    private fun emitLive(vararg live: Message) {
+        messageRepo.emitMessages(
+            RoomMessagesResult.Success(ascending + live, effects = live.map { DanmakuEffect.Launch(it) }),
+        )
+    }
+
+    private fun emitEffects(vararg effects: DanmakuEffect) {
+        messageRepo.emitMessages(RoomMessagesResult.Success(ascending, effects = effects.toList()))
+    }
+
+    @Test
+    fun launchQueue_emissionWithLaunch_isInQueue() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+
+        emitLive(msg(4))
+        advanceUntilIdle()
+
+        assertEquals(listOf(4L), viewModel.uiState.value.launchQueue.map { it.message.id })
+    }
+
+    // 兩次 emission 接連到、collector 中間沒讀：兩則都要在佇列裡，依順序
+    @Test
+    fun launchQueue_twoBackToBackEmissions_bothInQueueInOrder() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+
+        emitLive(msg(4))
+        emitLive(msg(5))
+        advanceUntilIdle()
+
+        assertEquals(listOf(4L, 5L), viewModel.uiState.value.launchQueue.map { it.message.id })
+    }
+
+    @Test
+    fun launchQueue_emissionWithoutEffects_queueUnchanged() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+        emitLive(msg(4))
+        advanceUntilIdle()
+
+        messageRepo.emitMessages(RoomMessagesResult.Success(ascending + msg(4)))
+        advanceUntilIdle()
+
+        assertEquals(listOf(4L), viewModel.uiState.value.launchQueue.map { it.message.id })
+    }
+
+    @Test
+    fun onLaunched_removesOnlyThatId() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+        emitLive(msg(4))
+        emitLive(msg(5))
+        advanceUntilIdle()
+
+        viewModel.onLaunched(4)
+        advanceUntilIdle()
+
+        assertEquals(listOf(5L), viewModel.uiState.value.launchQueue.map { it.message.id })
+    }
+
+    @Test
+    fun onLaunched_unknownId_noChange() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+        emitLive(msg(4))
+        advanceUntilIdle()
+
+        viewModel.onLaunched(99)
+        advanceUntilIdle()
+
+        assertEquals(listOf(4L), viewModel.uiState.value.launchQueue.map { it.message.id })
+    }
+
+    @Test
+    fun removeUser_addsToDanmakuHiddenUserIds() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+
+        emitEffects(DanmakuEffect.RemoveUser(7))
+        advanceUntilIdle()
+
+        assertTrue(7L in viewModel.uiState.value.danmakuHiddenUserIds)
+    }
+
+    // 還在佇列等的、被隱藏者的訊息要拿掉，別人的留著
+    @Test
+    fun removeUser_removesThatUsersQueuedMessages_keepsOthers() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+        emitLive(Message(4, 7, "u7", "m4"), Message(5, 8, "u8", "m5"))
+        advanceUntilIdle()
+
+        emitEffects(DanmakuEffect.RemoveUser(7))
+        advanceUntilIdle()
+
+        assertEquals(listOf(5L), viewModel.uiState.value.launchQueue.map { it.message.id })
+    }
+
+    // Launch 進佇列時蓋的是注入的 Clock 的 millis
+    @Test
+    fun launchQueue_launchIsStampedWithClockMillis() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+
+        emitLive(msg(4))
+        advanceUntilIdle()
+
+        assertEquals(listOf(fixedMillis), viewModel.uiState.value.launchQueue.map { it.enqueuedAtMillis })
+    }
+
+    // nowMillis() 回的是注入的 Clock 的 millis
+    @Test
+    fun nowMillis_returnsInjectedClockMillis() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+
+        assertEquals(fixedMillis, viewModel.nowMillis())
     }
 }
