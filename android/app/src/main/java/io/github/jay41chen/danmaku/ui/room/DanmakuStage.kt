@@ -9,8 +9,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,10 +43,14 @@ private data class FlyingDanmaku(
     val isSelf: Boolean,
 )
 
-// 自己的訊息的框：水平 padding（量寬度和畫的時候要一致）與框線粗細
+// 彈幕渲染方式切換：false = 每則一個 Text（B4a），true = 單一 Canvas（B4b）
+const val USE_CANVAS_DANMAKU = false
+
+// 自己的訊息的框：水平 padding（量寬度和畫的時候要一致）、框線粗細與圓角
 // 框線只畫在 border() 上、不佔版面大小，所以量寬度只算 padding，不算 SelfBorderWidth
-private val SelfPaddingHorizontal = 6.dp
-private val SelfBorderWidth = 1.dp
+internal val SelfPaddingHorizontal = 6.dp
+internal val SelfBorderWidth = 1.dp
+internal val SelfCornerRadius = 6.dp
 
 // 彈幕用的文字樣式：量寬度和畫的時候要用同一個
 @Composable
@@ -81,42 +85,38 @@ fun DanmakuStage(
 
     var stageWidth by remember { mutableFloatStateOf(0f) }
     val flying = remember { mutableStateListOf<FlyingDanmaku>() }
-    // 以 laneCount 當 key：軌道數變了就整個重建（轉螢幕會重建 Activity，通常不會發生）
-    val lanes = remember(laneCount) { MutableList<LaneItem?>(laneCount) { null } }
-    // 已經處理過（飛了或丟了）、但 ViewModel 還沒把它從 launchQueue 移掉的 id；避免佇列重組時同一則被再判斷一次
-    val handledIds = remember { HashSet<Long>() }
+    // 以 laneCount 當 key：軌道數變了就整個重建（轉螢幕會重建 Activity，通常不會發生）；launcher 內含軌道狀態與已處理的 id
+    val launcher = remember(laneCount) { DanmakuLauncher(laneCount) }
 
     // 發射：佇列有新的、或舞台寬度量出來了就跑；寬度還是 0 就先不處理（訊息留在佇列）
-    // 軌道數改變時重啟，拿到新的 lanes（effect 的 lambda 抓的是啟動當下的 lanes；不重啟會把彈幕排進已不存在的軌道、被 clipToBounds 切掉）
+    // 軌道數改變時重啟，拿到新的 launcher（effect 的 lambda 抓的是啟動當下的 launcher；不重啟會把彈幕排進已不存在的軌道、被 clipToBounds 切掉）
     LaunchedEffect(launchQueue, stageWidth, hiddenUserIds, laneCount) {
         if (stageWidth <= 0f) return@LaunchedEffect
-        handledIds.retainAll(launchQueue.map { it.message.id }.toSet())
         val selfExtraPx = with(density) { (SelfPaddingHorizontal * 2).toPx() }
         val gapPx = with(density) { DANMAKU_ENTRY_GAP_DP.dp.toPx() }
         // 現在時間：時間來源和 ViewModel 入列時間是同一個 Clock（由參數傳入），test 換成 Clock.fixed 時兩邊一致
-        val now = nowMillis()
-        for (queued in launchQueue) {
-            val message = queued.message
-            // 過期的（畫面不在前景時累積的）不飛，但下面照樣通知 onLaunched 讓它離開佇列
-            val stale = isStaleDanmaku(queued.enqueuedAtMillis, now)
-            if (handledIds.add(message.id) && !stale && message.userId !in hiddenUserIds && flying.none { it.message.id == message.id }) {
-                val isSelf = message.userId != null && message.userId == selfId
-                val textWidth = textMeasurer.measure(
-                    text = message.content,
-                    style = textStyle,
+        val launches = launcher.launch(
+            queue = launchQueue,
+            hiddenUserIds = hiddenUserIds,
+            selfId = selfId,
+            stageWidthPx = stageWidth,
+            nowEpochMillis = nowMillis(),
+            laneTimeMillis = SystemClock.uptimeMillis(),
+            gapPx = gapPx,
+            selfExtraPx = selfExtraPx,
+            isFlying = { id -> flying.any { it.message.id == id } },
+            textWidthPx = {
+                textMeasurer.measure(
+                    it,
+                    textStyle,
                     maxLines = 1,
-                    softWrap = false,
-                ).size.width
-                val width = textWidth + if (isSelf) selfExtraPx else 0f
-                val t = SystemClock.uptimeMillis()
-                val lane = pickLane(lanes, width, t, stageWidth, DANMAKU_DURATION_MS, isSelf, gapPx)
-                if (lane != null) {
-                    lanes[lane] = LaneItem(t, width)
-                    flying += FlyingDanmaku(message, lane, width, isSelf)
-                }
-            }
-            // 放不下被丟掉、過期的也要通知：它屬於這次事件，留在佇列只會一直重判
-            onLaunched(message.id)
+                    softWrap = false
+                ).size.width.toFloat()
+            },
+            onLaunched = onLaunched,
+        )
+        for (launch in launches) {
+            flying += FlyingDanmaku(launch.message, launch.lane, launch.widthPx, launch.isSelf)
         }
     }
 
@@ -188,7 +188,7 @@ private fun FlyingItem(
             .border(
                 width = SelfBorderWidth,
                 color = MaterialTheme.colorScheme.primary,
-                shape = RoundedCornerShape(6.dp)
+                shape = RoundedCornerShape(SelfCornerRadius)
             )
             .padding(horizontal = SelfPaddingHorizontal)
     } else {

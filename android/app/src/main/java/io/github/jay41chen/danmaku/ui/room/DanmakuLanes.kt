@@ -114,3 +114,31 @@ fun danmakuLaneCount(availableHeight: Dp, laneHeight: Dp): Int {
     val raw = (availableHeight.value * DANMAKU_MAX_HEIGHT_FRACTION / laneHeight.value).toInt()
     return raw.coerceIn(DANMAKU_MIN_LANE_COUNT, DANMAKU_MAX_LANE_COUNT)
 }
+
+/**
+ * 算彈幕目前的 x 座標（左緣，px）：從起飛時的 stageWidthPx 線性移動到飛完時的 -widthPx，
+ * 飛完的時間點是 startMillis + DANMAKU_DURATION_MS。
+ *
+ * @param stageWidthPx 舞台寬度（px），起點。
+ * @param widthPx 這則彈幕的寬度（px）。
+ * @param startMillis 起飛時間（毫秒）。
+ * @param nowMillis 現在時間（毫秒，和 startMillis 同一個時間基準）。
+ * @return 現在的左緣 x（px）。
+ */
+fun danmakuX(stageWidthPx: Float, widthPx: Float, startMillis: Long, nowMillis: Long): Float {
+    // 固定時長模型：速度 = (W + w) / T，越長的字飛越快；不夾住上下限，飛完後由呼叫端移除
+    val speed = (stageWidthPx + widthPx) / DANMAKU_DURATION_MS
+    return stageWidthPx - (nowMillis - startMillis).toFloat() * speed
+}
+
+/**
+ * 判斷彈幕是不是已經飛完（飛行時間已過）。
+ *
+ * @param startMillis 起飛時間（毫秒）。
+ * @param nowMillis 現在時間（毫秒，和 startMillis 同一個時間基準）。
+ * @return 飛行時間已經過了就 true。
+ */
+fun isDanmakuFinished(startMillis: Long, nowMillis: Long): Boolean {
+    // 用 >=：剛好滿 T 時 x = −w，整則已在畫面左邊外，這一幀就可以移除。
+    return nowMillis >= startMillis + DANMAKU_DURATION_MS
+}

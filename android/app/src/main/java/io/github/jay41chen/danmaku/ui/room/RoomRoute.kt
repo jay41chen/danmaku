@@ -123,14 +123,25 @@ fun RoomScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
-                    DanmakuStage(
-                        launchQueue = state.launchQueue,
-                        hiddenUserIds = state.danmakuHiddenUserIds,
-                        selfId = state.selfId,
-                        laneCount = laneCount,
-                        onLaunched = onLaunched,
-                        nowMillis = nowMillis,
-                    )
+                    if (USE_CANVAS_DANMAKU) {
+                        DanmakuCanvasStage(
+                            launchQueue = state.launchQueue,
+                            hiddenUserIds = state.danmakuHiddenUserIds,
+                            selfId = state.selfId,
+                            laneCount = laneCount,
+                            onLaunched = onLaunched,
+                            nowMillis = nowMillis,
+                        )
+                    } else {
+                        DanmakuStage(
+                            launchQueue = state.launchQueue,
+                            hiddenUserIds = state.danmakuHiddenUserIds,
+                            selfId = state.selfId,
+                            laneCount = laneCount,
+                            onLaunched = onLaunched,
+                            nowMillis = nowMillis,
+                        )
+                    }
                     MessageList(messages = content.messages, modifier = Modifier.weight(1f))
                     Composer(
                         input = state.input,

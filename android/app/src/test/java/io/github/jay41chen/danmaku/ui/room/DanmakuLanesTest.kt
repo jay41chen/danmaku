@@ -101,4 +101,20 @@ class DanmakuLanesTest {
         assertFalse(isStaleDanmaku(1000, 1000 + 3000))
         assertTrue(isStaleDanmaku(1000, 1000 + 3001))
     }
+
+    // W=1000、w=300、start=10_000：速度 = 1300 / 8000
+    @Test
+    fun danmakuX_linearFromStageWidthToMinusWidth() {
+        assertEquals(1000f, danmakuX(1000f, 300f, 10_000, 10_000), 0.01f)
+        assertEquals(350f, danmakuX(1000f, 300f, 10_000, 14_000), 0.01f)
+        assertEquals(-300f, danmakuX(1000f, 300f, 10_000, 18_000), 0.01f)
+        assertEquals(-462.5f, danmakuX(1000f, 300f, 10_000, 19_000), 0.01f)
+    }
+
+    @Test
+    fun isDanmakuFinished_boundary() {
+        assertFalse(isDanmakuFinished(10_000, 17_999))
+        assertTrue(isDanmakuFinished(10_000, 18_000))
+        assertFalse(isDanmakuFinished(10_000, 10_000))
+    }
 }
