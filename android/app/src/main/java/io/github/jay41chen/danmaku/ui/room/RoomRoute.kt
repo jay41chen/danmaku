@@ -3,18 +3,10 @@ package io.github.jay41chen.danmaku.ui.room
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -23,30 +15,24 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jay41chen.danmaku.R
-import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.model.RoomDetail
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 import java.time.Instant
-
 // 房間詳細頁：publicId 由導航傳入，用 assisted factory 建 ViewModel
 @Composable
 fun RoomRoute(
@@ -123,25 +109,14 @@ fun RoomScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
-                    if (USE_CANVAS_DANMAKU) {
-                        DanmakuCanvasStage(
-                            launchQueue = state.launchQueue,
-                            hiddenUserIds = state.danmakuHiddenUserIds,
-                            selfId = state.selfId,
-                            laneCount = laneCount,
-                            onLaunched = onLaunched,
-                            nowMillis = nowMillis,
-                        )
-                    } else {
-                        DanmakuStage(
-                            launchQueue = state.launchQueue,
-                            hiddenUserIds = state.danmakuHiddenUserIds,
-                            selfId = state.selfId,
-                            laneCount = laneCount,
-                            onLaunched = onLaunched,
-                            nowMillis = nowMillis,
-                        )
-                    }
+                    DanmakuBand(
+                        launchQueue = state.launchQueue,
+                        hiddenUserIds = state.danmakuHiddenUserIds,
+                        selfId = state.selfId,
+                        laneCount = laneCount,
+                        onLaunched = onLaunched,
+                        nowMillis = nowMillis,
+                    )
                     MessageList(messages = content.messages, modifier = Modifier.weight(1f))
                     Composer(
                         input = state.input,
@@ -179,121 +154,6 @@ fun RoomScreen(
                 }
             }
         }
-    }
-}
-
-// 訊息列表：messages 是舊的在前，reverseLayout 從底部往上排，所以要反過來給，最新的才會在最底下；
-// 最新一則的 id 變了（自己或別人發的）就捲回最底（item 0）
-@Composable
-private fun MessageList(messages: List<Message>, modifier: Modifier = Modifier) {
-    val listState = rememberLazyListState()
-    val newestId = messages.lastOrNull()?.id
-    LaunchedEffect(newestId) { listState.scrollToItem(0) }
-    LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        state = listState,
-        reverseLayout = true,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp, alignment = Alignment.Bottom),
-    ) {
-        items(messages.asReversed(), key = { it.id }) { message -> MessageRow(message) }
-    }
-}
-
-// 一則訊息：發送者與內容分成兩個 Text，避免 RTL 文字在欄位之間被重排
-@Composable
-private fun MessageRow(message: Message, modifier: Modifier = Modifier) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = message.username ?: stringResource(R.string.room_message_anonymous),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Text(text = message.content, style = MaterialTheme.typography.bodyLarge)
-    }
-}
-
-// 輸入區：依 availability 顯示輸入框 + 送出鈕、「登入後發言」或停用的輸入框；錯誤顯示在下方
-@Composable
-private fun Composer(
-    input: String,
-    isSending: Boolean,
-    sendError: SendMessageResult.Error?,
-    availability: SendAvailability,
-    sendEnabled: Boolean,
-    onInputChange: (String) -> Unit,
-    onSend: () -> Unit,
-    onLoginClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        when (availability) {
-            SendAvailability.LoginRequired -> {
-                Button(onClick = onLoginClick, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.room_login_to_send))
-                }
-            }
-
-            SendAvailability.Allowed, SendAvailability.Unavailable -> {
-                val allowed = availability == SendAvailability.Allowed
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = onInputChange,
-                        modifier = Modifier.weight(1f),
-                        enabled = allowed,
-                        readOnly = isSending,
-                        label = { Text(stringResource(R.string.room_input_label)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = {
-                            if (sendEnabled) onSend()
-                        }),
-                    )
-                    Button(onClick = onSend, enabled = sendEnabled) {
-                        Text(stringResource(R.string.room_send))
-                    }
-                }
-            }
-        }
-        sendError?.let { error ->
-            Text(
-                text = error.toMessage(),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
-}
-
-// 把 domain 的發送失敗翻成給使用者看的文字；when 窮舉，新增 Error 時 compiler 會提醒
-@Composable
-private fun SendMessageResult.Error.toMessage(): String = when (this) {
-    is SendMessageResult.InvalidContent -> when (code) {
-        "content_empty" -> stringResource(R.string.room_send_error_empty)
-        "content_too_long" -> stringResource(R.string.room_send_error_too_long)
-        "content_invalid" -> stringResource(R.string.room_send_error_invalid)
-        else -> stringResource(R.string.room_send_error_content_other)
-    }
-
-    is SendMessageResult.RateLimited -> stringResource(
-        R.string.room_send_error_rate_limited,
-        retryAfterSeconds
-    )
-
-    SendMessageResult.RoomNotFound -> stringResource(R.string.room_not_found)
-    is SendMessageResult.Failure -> when (error) {
-        ApiError.Unauthorized -> stringResource(R.string.room_send_error_unauthorized)
-        ApiError.NetworkError -> stringResource(R.string.room_send_error_network)
-        else -> stringResource(R.string.room_send_error_failure)
     }
 }
 
