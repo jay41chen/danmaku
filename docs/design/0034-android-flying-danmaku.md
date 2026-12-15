@@ -112,7 +112,7 @@ state never holds effects, so `MessageUpdate(previous, emptyList())` cannot repe
   ViewModel must look messages up again. It also does not fix the stale re-emission.
 - **One `Canvas` with a `withFrameNanos` clock and `drawText`.** This is cheaper with hundreds of items. With at
   most 6 lanes there are only about a dozen items at once, and per-item `Animatable` uses standard Compose APIs.
-  It is kept as a possible B4b for comparison.
+  It was later built as a second renderer behind a constant; see [0035](0035-android-canvas-danmaku-renderer.md).
 - **`Modifier.offset { }` instead of `graphicsLayer`.** It is also a deferred read, but in the layout phase:
   every frame would re-place the item and redraw it.
 - **`WindowSizeClass` for the lane count.** It needs the new `material3-adaptive` dependency. Measuring the

@@ -63,6 +63,7 @@
 | Android 訊息 list 的正確性依賴事件順序：重抓歷史時後面的 frame 都要排隊、第一次抓歷史可能把途中到的 ban 蓋回去、`resync` 沒處理、抓歷史失敗不重試 | reducer 記住被隱藏的人、暫存第一份 list 出現前收到的訊息，順序不再重要。進房、`join_ok`、`resync` 都只送「要抓歷史」的請求，每個 collector 只有一個 `collectLatest` 真的去抓，新的請求會取消舊的。`resync` 在最後一個之後 2.5–4.5 秒才抓；網路錯誤和 503 退避重試最多 3 次，只顯示最後的結果。重抓的歷史在它涵蓋的 id 範圍內以 server 為準：範圍內、畫面上有但重抓裡沒有的訊息移除（自己的除外），漏收的 `user_hidden` 因此能補上 | [0032](docs/design/0032-android-room-message-catch-up.md) |
 | Android 上可以同時登入多個帳號，但某個帳號發出的 request 或 refresh 可能在切換帳號之後才結束：A 的 request 收到 `401` 會用 B 的 token 重送、server 當成 B 執行；寫回 refresh 的新 token 可能把已登出的帳號加回來；讀 token 檔失敗會讓 app crash | 帳號放在一份清單，最近用過的在前，第一個就是目前帳號，所以切換是一次原子寫入。每個 request 帶著所屬帳號的 tag，refresh 以帳號為單位（帳號不在 → 不做、已經換過 → 直接用、被拒 → 只移除那一個）。清單以記憶體為準、磁碟只是備份：讀不到檔就是訪客，寫檔失敗不影響登入。離開 Login 改由 Login 頁發出命令，「新增帳號」的 Login 頁轉向時不會被關掉 | [0033](docs/design/0033-android-multi-account.md) |
 | Android 上即時訊息要像網頁版一樣飛過彈幕帶，但訊息 list 是一份累積的狀態：把一次性的「這則要飛」存在裡面，reducer 有分支回傳原狀態時會被再送一次、同一則飛兩次；被隱藏者的彈幕移除則是從「list 少了一則」反推 | reducer 回傳新狀態加上這個事件的 effects（只有新 id 加進 list 時發 `Launch`，`user_hidden` 發 `RemoveUser`），effects 不存進狀態，回傳原狀態也不會重發。ViewModel 在 `combine` 之前收 effects（`StateFlow` 的讀取端會合併），放進一份用 `update {}` 原子更新的佇列，彈幕帶處理完以 `onLaunched(id)` 回報，不用 `Channel`。每則是一個 `Text`，各自的 `Animatable` 用 `graphicsLayer` 位移，每幀不重組；軌道規則照網頁版，軌道數依視窗高度（不跟鍵盤變），佇列中超過 3 秒的丟掉 | [0034](docs/design/0034-android-flying-danmaku.md) |
+| 彈幕除了「每則一個 composable」，常見的另一種做法是在一個 `Canvas` 裡用共同的 frame time 畫全部；但把發射規則複製一份到第二個舞台會越改越不一致，而且挑軌道和畫的位置必須用同一個時鐘 | 發射規則（過期、隱藏、已在飛、挑軌道）抽成兩版共用的普通 class，各自傳自己的時間：`Text` 版用 `uptimeMillis`、`Canvas` 版用 frame time。`Canvas` 版用純函式算 x，在 frame callback 裡（不在 draw 裡）移除飛完的，frame loop 只在有東西在飛時跑（`derivedStateOf` 當 effect 的 key）。用常數切換兩版，預設仍是 `Text` 版，因為沒有量測顯示差異 | [0035](docs/design/0035-android-canvas-danmaku-renderer.md) |
 
 ## 架構
 
@@ -180,7 +181,7 @@ flowchart LR
 
 - **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。目前沒有排定的 milestone，已知的缺口在 backlog，例如被 shadow ban 的人重新進房後看不到自己以前的訊息
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
-- **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14）。接下來可能做單一 `Canvas` 版的彈幕來比較（B4b），之後清 known issues
+- **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）。接下來評估 MVI，之後清 known issues
 
 細節見 [ROADMAP](ROADMAP.md#現況)。
 
