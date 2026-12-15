@@ -8,7 +8,7 @@
 |---|---|---|
 | Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 沒有排定的 milestone。待修的在 Backlog，例如被 shadow ban 的人重新進房看不到自己以前的訊息（歷史 `GET` 要改）、client 自己取消的 request 記成 500 |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
-| Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)） | 評估 MVI → 用 Builder 清 known issues |
+| Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)） | 用 Builder 清 known issues |
 
 ## Server milestones
 
@@ -304,7 +304,7 @@
   - [x] B4（Coder）飛的彈幕：Compose 軌道動畫，規則照 web 彈幕層
     - [x] B4a（2026-12-14，Judge 第二輪通過，[ADR 0034](docs/design/0034-android-flying-danmaku.md)）每則一個 `Text`，`key(id)`＋`Animatable`＋`graphicsLayer`；reducer 回傳 `MessageUpdate(state, effects)`（`DanmakuEffect.Launch` / `RemoveUser`，effects 不存進 state）；ViewModel 在 `combine` 前把 effects 收進單一 `DanmakuQueue`（原子 `update`）＋`onLaunched(id)`；軌道數 = 0.3 × 可用高度 ÷ 32dp（2–6，`imePadding` 之前量）；長訊息完整繪製（`wrapContentWidth(unbounded)`）；佇列超過 3 秒丟掉（注入 `Clock`）。使用者寫：reducer 的 `Launch` / `RemoveUser`、ViewModel 的 effects 處理與 `onLaunched`、`FlyingItem`（參考寫法後自己寫）。E2E：別人 / 自己各飛一次、歷史不飛、15 則同時送無重疊、隱藏 1 秒內移除、轉向 / 背景不 crash、78 字完整、從 Login 回來不補飛
     - [x] B4b（2026-12-15，Judge 通過，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）單一 `Canvas`＋`withFrameMillis` 時鐘＋`drawText`，`USE_CANVAS_DANMAKU` 切換（預設 `false` = B4a）；發射邏輯抽成兩版共用的 `DanmakuLauncher`（`laneTimeMillis`：B4a 用 `uptimeMillis`、B4b 用 frame time）；frame loop 只在有彈幕時跑（`derivedStateOf` 當 `LaunchedEffect` key）。使用者寫：`isDanmakuFinished`、frame loop（移除放在 `withFrameMillis` 裡）；subagent 寫 `danmakuX`、Canvas 繪製（使用者要求）、改成有彈幕才跑（使用者選定寫法）。沒有效能比較（本機量不準）。E2E：Canvas 版 10 項過，閒置 5 秒 0 幀
-- Backlog（MVP 後，學習用）：評估 MVI（2026-12-14，B4 收完再討論）：訊息列表與導航已是 reducer；要查官方立場（指南推 UDF、Now in Android 的寫法），比較「Intent sealed class＋單一 reducer」和「分開的 callback」，決定哪些畫面值得改。
+  - [x] 房間頁 MVI（2026-12-15，Judge 通過，[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）：評估後只改 Room（官方 recommendations：UI 透過 method 呼叫送 action，所以保留 method）；單一 `MutableStateFlow<RoomUiState>`（扁平）＋純函式 `reduceRoom(state, msg) → RoomUpdate(state, commands)`，`dispatch` 在 `update {}` 裡 reduce、之後才執行 commands；`channelFlow`＋`stateIn(Lazily)` 接外部來源。先把 `RoomRoute.kt` 拆成列表／輸入區／彈幕帶三個檔（行為不變）。使用者寫：大部分 reducer 分支、`onDanmakuEffects`、`dispatch`；subagent 寫型別／接線、`onSendFinished`／`onRetryRequested`／`applyEffect`（使用者中途調整分工）。41 個 `RoomViewModelTest` 沒改全綠；E2E 9 項過
 - Backlog（MVP 後，學習用）：回到看過的房間不閃 Loading（B2 第一題沒選的 (C)，2026-12-08）：`@Singleton` 裡每間房一份 `MutableStateFlow<List<Message>>`、LRU 留 5 間、`perUser { }` 跟著目前使用者重建、送出寫回「呼叫開始時的那一份」；要處理離開期間超過 100 則造成的中間空洞（歷史最舊 id > cache 最新 id 時整份取代，但會丟掉被 ban 本人的訊息）、多個 coroutine 同時寫（`Mutex` 或 `update {}`）
 - 不進 MVP：註冊頁（用 web 註冊；學習價值低，做法同 Login）、房管介面（角色 / ban）、錯誤回報服務（新套件）；MVP 後用 Builder 一次清 known issues
 - Known issues（open 的才列；已修的見 git log 與各 ADR）：
@@ -314,6 +314,7 @@
   - 多帳號（2026-12-11，U）：同一個帳號 refresh 進行中又重新登入，server 留一個孤兒 session；切到 B 的瞬間收到 A 晚到的 auth 拒絕會用掉這條連線唯一一次 refresh，緊接著 B 的 token 過期要等下次重連才換；舊檔清理不處理 `.tmp`；檔案損毀時解碼例外訊息可能含 token 片段（目前沒有地方 log）；refresh 換到新 token 但寫檔前 process 被殺，下次啟動用舊 refresh token 會被當成重複使用、全部登出（同 ADR 0025 已接受的風險）
   - 彈幕（2026-12-14，B4a E2E）：轉螢幕時飛行中的彈幕消失、不續飛（`flying` 用 `remember`，Activity 重建就清空；不會重飛，接受）；進房那一刻的空窗：歷史載入前到的訊息不飛（同「pending 合併時不飛」的決定），切房時晚到的 effect 跟著舊 ViewModel 消失（接受）；模擬器在鍵盤動畫時掉幀，effect 到起飛可延遲 1.5–3 秒（只在模擬器看到）
   - 彈幕（2026-12-14，B4a Judge 候選，接受）：系統「動畫速度」設定會改變飛行時長，軌道計算固定 8 秒；摺疊機 / 多視窗調整大小且不重建 Activity 時軌道紀錄重設；進房卡頓時軌道模型的起飛時間早於實際，同軌下一則進場可能短暫重疊（web 同）；固定時長模型下長訊息飛很快（100 字約 1.6 秒 / 字，web 同；要改就加速度上限，`canPlace` 跟著改）；字體放大約 1.4 倍以上時 32dp 軌道把文字上下切掉；過期判斷用牆鐘時間（非單調，手動改時間時可能誤判，影響可忽略）
+  - 房間頁 MVI（2026-12-15，Judge，接受）：重試時 reducer 先設 Loading，`flatMapLatest` 下一個回合才取消舊的載入，舊的訊息 Flow 剛好在這一回合 emit 會出現 Loading → Error → Loading 一閃（最終狀態正確）；`RoomViewModelTest.kt:265` 的註解還寫「content 用 Lazily」（現在是整個 uiState，test 本身正確）
   - 彈幕 Canvas 版（2026-12-15，B4b Judge，接受；預設仍是 B4a）：舞台寬度在飛行中改變且不重建 Activity（多視窗、摺疊機）時，飛行中的彈幕跟著新寬度跳位、變速（B4a 照原路徑飛完；要修就發射時把寬度存進那一則）；軌道數改變時 `DanmakuLauncher` 跟著重建、`handledIds` 重設，還在佇列裡的已處理項目可能被重判、`onLaunched` 叫兩次（要不重建又改軌道數才會發生）；兩版的發射 effect 重複約 25 行（Canvas 版長期保留才抽共用）；Stroke 框線比 `border()` 外凸約 0.5dp
   - 其他：`WakeGateViewModel` 在 `init {}` 啟動非同步工作（官方 state production 指南建議 `stateIn` 懶啟動或 idempotent `initialize()`；其他 ViewModel 已改）
 
