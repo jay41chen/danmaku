@@ -43,7 +43,9 @@ internal class MessageRepositoryImpl @Inject constructor(
     // 從 send() 到所有正在 collect roomMessages 的人的管道（單純 pub/sub）；只會 emit Sent 事件。
     // 沒有訂閱者時事件直接丟掉，所以 roomMessages 要先訂閱再抓歷史；
     // 這也要求 repository 是 singleton，send 與 roomMessages 才會共用同一條管道
-    private val localSends = MutableSharedFlow<MessageEvent>()
+    // extraBufferCapacity：沒有緩衝時 emit 要等每個 collector 都收下才返回，卡住的 collector 會讓 send() 一直停在「送出中」；
+    // 有緩衝就在還有空位時立即返回。沒有 replay，所以沒有訂閱者時事件照樣丟掉
+    private val localSends = MutableSharedFlow<MessageEvent>(extraBufferCapacity = 16)
 
     /**
      * 房間頁的訊息 list：collect 後先拿到歷史，之後自己每送出成功一則、或 WebSocket 收到事件，就再拿到一次更新後的完整 list。
@@ -205,7 +207,7 @@ internal class MessageRepositoryImpl @Inject constructor(
         return when (val result = remoteSource.send(publicId, SendMessageRequest(content))) {
             is ApiResult.Success -> {
                 val msg = result.value.toMessage()
-                // 讓正在看這間房的 roomMessages 加上這則；用 emit 不用 tryEmit：沒有 buffer 時有訂閱者 tryEmit 會回 false、事件丟掉（Q843 追加題）
+                // 讓正在看這間房的 roomMessages 加上這則；用 emit 不用 tryEmit：buffer 滿時 tryEmit 會回 false、事件丟掉；emit 會等到有空位（Q843 追加題）
                 localSends.emit(MessageEvent.Sent(publicId, msg))
                 SendMessageResult.Success(msg)
             }

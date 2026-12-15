@@ -94,6 +94,14 @@ class DanmakuLanesTest {
         assertEquals(2, danmakuLaneCount(0.dp, lane))
     }
 
+    // 預設字體（約 24dp 高）放得下 → 維持最小高度 32；大字體（約 48dp）→ 文字高度 + 框線
+    @Test
+    fun danmakuLaneHeight_keepsMinimumUnlessTextIsTaller() {
+        assertEquals(32.dp, danmakuLaneHeight(24.dp, 2.dp, 32.dp))
+        assertEquals(32.dp, danmakuLaneHeight(30.dp, 2.dp, 32.dp))
+        assertEquals(50.dp, danmakuLaneHeight(48.dp, 2.dp, 32.dp))
+    }
+
     // 排隊超過 3000 ms 才算過期（剛好 3000 不算）
     @Test
     fun isStaleDanmaku_boundary() {

@@ -1,5 +1,6 @@
 package io.github.jay41chen.danmaku.data.local
 
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -21,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -115,6 +117,46 @@ class DataStoreAccountLocalDataSourceTest {
         file.apply { parentFile.mkdirs(); writeText("not json {{{") }
         val source = Env(this).source
         assertNull(source.current())
+    }
+
+    // 壞檔的 CorruptionException 不能帶 token：kotlinx 的錯誤訊息會引用一段輸入 JSON
+    @Test
+    fun corruptedFile_exceptionDoesNotLeakTokenFragments() = runTest {
+        // 缺 expiresAtMillis（必填）→ MissingFieldException，它的訊息不引用輸入，所以這個測試真正守住的是 cause 那行：
+        // 若 CorruptionException 掛上原例外（cause），這裡就會紅；message 那行在這個輸入下本來就不會含 SECRET，只是順便檢查
+        val corrupted = """{"accounts":[{"userId":1,"username":"a","accessToken":"SECRET-ACCESS-xyz","refreshToken":"SECRET-REFRESH-xyz"}]}"""
+        try {
+            AccountListSerializer.readFrom(corrupted.byteInputStream())
+            fail("應該丟 CorruptionException")
+        } catch (e: CorruptionException) {
+            assertNull(e.cause)
+            assertFalse(e.message!!.contains("SECRET"))
+        }
+    }
+
+    // 截斷的 JSON → JsonDecodingException，訊息會引用一段輸入（含 token）；這裡確認包成 CorruptionException 後 cause 與 message 都不帶 token
+    @Test
+    fun truncatedFile_exceptionDoesNotLeakTokenFragments() = runTest {
+        val truncated = """{"accounts":[{"accessToken":"SECRET-ACCESS-xyz","""
+        try {
+            AccountListSerializer.readFrom(truncated.byteInputStream())
+            fail("應該丟 CorruptionException")
+        } catch (e: CorruptionException) {
+            assertNull(e.cause)
+            assertFalse(e.message!!.contains("SECRET"))
+        }
+    }
+
+    @Test
+    fun deleteLegacyAuthFile_alsoDeletesTmpFile() {
+        val dir = File(tmpFolder.root, "datastore").apply { mkdirs() }
+        val main = File(dir, "auth.preferences_pb").apply { writeText("x") }
+        val tmp = File(dir, "auth.preferences_pb.tmp").apply { writeText("x") }
+
+        deleteLegacyAuthFile(tmpFolder.root)
+
+        assertFalse(main.exists())
+        assertFalse(tmp.exists())
     }
 
     // 載入失敗（IOException）：當成空清單，不丟例外；之後 update 照常運作

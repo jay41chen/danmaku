@@ -46,11 +46,14 @@ internal object AccountListSerializer : Serializer<List<StoredAccount>> {
             json.decodeFromString<AccountFile>(input.readBytes().decodeToString())
                 .accounts.map { it.toStoredAccount() }
         } catch (e: SerializationException) {
-            throw CorruptionException("無法讀取 accounts.json", e)
+            throw corruption(e)
         } catch (e: IllegalArgumentException) {
-            throw CorruptionException("無法讀取 accounts.json", e)
+            throw corruption(e)
         }
     }
+
+    // 不把原例外當 cause、也不放它的 message：kotlinx 的錯誤訊息可能引用一段輸入 JSON，裡面有 token；只留例外類別名
+    private fun corruption(e: Exception) = CorruptionException("無法讀取 accounts.json（${e::class.simpleName}）")
 
     override suspend fun writeTo(t: List<StoredAccount>, output: OutputStream) {
         output.write(json.encodeToString(AccountFile(t.map { it.toEntry() })).encodeToByteArray())

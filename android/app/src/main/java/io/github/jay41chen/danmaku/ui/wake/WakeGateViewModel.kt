@@ -7,7 +7,9 @@ import io.github.jay41chen.danmaku.domain.usecase.WakeServerUseCase
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -24,11 +26,13 @@ class WakeGateViewModel @Inject constructor(
     private val wakeServer: WakeServerUseCase,
 ) : ViewModel() {
     private val _state = MutableStateFlow<WakeGateState>(WakeGateState.Checking(showText = false))
-    val state: StateFlow<WakeGateState> = _state.asStateFlow()
 
-    init {
-        check(quietMillis = QUIET_MILLIS)
-    }
+    // 不在 init 放非同步工作（官方 state production 建議）：第一次有人收集 state 才開始首次檢查。
+    // SharingStarted.Lazily 啟動後永遠不會停止/重啟，所以 onStart 在每個 ViewModel 只會跑一次，
+    // 不需要額外的 guard；收集者離開再回來（例如旋轉）也不會重複檢查。
+    val state: StateFlow<WakeGateState> = _state
+        .onStart { check(quietMillis = QUIET_MILLIS) }
+        .stateIn(viewModelScope, SharingStarted.Lazily, WakeGateState.Checking(showText = false))
 
     // 只有失敗畫面有重試鈕；其他狀態下忽略，避免同時跑兩輪
     fun retry() {

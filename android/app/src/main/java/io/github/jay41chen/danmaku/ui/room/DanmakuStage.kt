@@ -65,6 +65,7 @@ internal fun danmakuTextStyle(): TextStyle =
  * @param hiddenUserIds 在這間房被隱藏的使用者；他們正在飛的彈幕要移除、之後的訊息不發射。
  * @param selfId 目前使用者的 id；訪客或未知 = null。
  * @param laneCount 軌道數；舞台高度 = 軌道數 × 軌道高度（由呼叫端依可用高度算出）。
+ * @param laneHeight 一條軌道的高度；由呼叫端依字體大小算出（見 danmakuLaneHeight），大字體時比 DANMAKU_LANE_HEIGHT_DP 高。
  * @param onLaunched 一則 launchQueue 的訊息處理完時呼叫，參數是訊息 id。
  * @param nowMillis 現在時間（epoch ms），和 ViewModel 記錄入列時間用同一個 Clock。
  */
@@ -74,12 +75,12 @@ fun DanmakuStage(
     hiddenUserIds: Set<Long>,
     selfId: Long?,
     laneCount: Int,
+    laneHeight: Dp,
     onLaunched: (Long) -> Unit,
     nowMillis: () -> Long,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val laneHeight = DANMAKU_LANE_HEIGHT_DP.dp
     val textMeasurer = rememberTextMeasurer()
     val textStyle = danmakuTextStyle()
 

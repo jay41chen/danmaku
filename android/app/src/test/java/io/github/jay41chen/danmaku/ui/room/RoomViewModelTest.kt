@@ -262,7 +262,7 @@ class RoomViewModelTest {
         assertEquals("draft", viewModel.uiState.value.input)
     }
 
-    // 進背景（collector 停止超過 5 秒）再回來：content 用 Lazily，不重抓、不閃 Loading
+    // 進背景（collector 停止超過 5 秒）再回來：整個 uiState（channelFlow + stateIn(Lazily)）都是 Lazily，不重抓、不閃 Loading
     @Test
     fun background_returnDoesNotReload() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()

@@ -39,6 +39,19 @@ class WakeGateViewModelTest {
         assertEquals(WakeGateState.Checking(false), viewModel.state.value)
     }
 
+    // state 是 Lazily：沒人收集就不能開始首次檢查（不在 init 放非同步工作）
+    @Test
+    fun state_beforeCollected_noWakeServerCall() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.pingDelayMillis = 10_000
+        viewModel
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(0, repo.pingCalls)
+
+        recordStates()
+        assertEquals(1, repo.pingCalls)
+    }
+
     // server 醒著：500 ms 內回應 → 直接 Ready，文字從頭到尾沒出現過（不閃一下）
     @Test
     fun state_serverAnswersWithinQuietPeriod_readyWithoutEverShowingText() =
@@ -63,8 +76,7 @@ class WakeGateViewModelTest {
     fun state_slowServer_showsTextAtOneSecondThenReady() = runTest(mainDispatcherRule.testDispatcher) {
         repo.ok = true
         repo.pingDelayMillis = 5_000
-        viewModel
-        runCurrent()
+        recordStates()
 
         advanceTimeBy(999)
         runCurrent()
@@ -82,8 +94,7 @@ class WakeGateViewModelTest {
     @Test(timeout = 10_000)
     fun state_alwaysFails_failedAtDeadline() = runTest(mainDispatcherRule.testDispatcher) {
         repo.ok = false
-        viewModel
-        runCurrent()
+        recordStates()
 
         advanceTimeBy(89_999)
         runCurrent()
@@ -98,25 +109,46 @@ class WakeGateViewModelTest {
     @Test(timeout = 10_000)
     fun retry_fromFailed_showsTextImmediatelyThenReady() = runTest(mainDispatcherRule.testDispatcher) {
         repo.ok = false
-        viewModel
+        recordStates()
         advanceTimeBy(90_000)
         runCurrent()
         assertEquals(WakeGateState.Failed, viewModel.state.value)
 
         repo.ok = true
+        repo.pingDelayMillis = 100
         viewModel.retry()
+        // state 經 stateIn 多一次分派才更新，所以要 runCurrent；ping 設 100 ms 延遲，才看得到 Checking(true)
+        runCurrent()
         assertEquals(WakeGateState.Checking(true), viewModel.state.value)
 
+        advanceTimeBy(100)
         runCurrent()
         assertEquals(WakeGateState.Ready, viewModel.state.value)
+    }
+
+    // 收集者離開再回來（例如旋轉）：state 是 Lazily、不會因為沒人收集而停止，所以不會再跑一次首次檢查
+    @Test(timeout = 10_000)
+    fun state_collectorRestarts_doesNotCheckAgain() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.ok = true
+        repo.pingDelayMillis = 10_000
+        val first = viewModel.state.onEach { }.launchIn(this)
+        runCurrent()
+        assertEquals(1, repo.pingCalls)
+
+        first.cancel()
+        runCurrent()
+
+        viewModel.state.onEach { }.launchIn(backgroundScope)
+        advanceTimeBy(20_000)
+        runCurrent()
+        assertEquals(1, repo.pingCalls)
     }
 
     // Checking 時按重試（理論上沒有按鈕，但 API 要擋住）：不能多開一輪 loop
     @Test(timeout = 10_000)
     fun retry_whileChecking_isIgnored() = runTest(mainDispatcherRule.testDispatcher) {
         repo.ok = false
-        viewModel
-        runCurrent()
+        recordStates()
         assertEquals(1, repo.pingCalls)
 
         viewModel.retry()

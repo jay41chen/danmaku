@@ -20,9 +20,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -101,7 +104,20 @@ fun RoomScreen(
                     .padding(innerPadding)
                     .consumeWindowInsets(innerPadding),
             ) {
-                val laneCount = danmakuLaneCount(maxHeight, DANMAKU_LANE_HEIGHT_DP.dp)
+                // 軌道高度跟著字體縮放：量一行代表字串（含上伸、下伸的字）的高度，再加自己的框的上下框線；
+                // 預設字體下仍是 DANMAKU_LANE_HEIGHT_DP。大字體時軌道變高、軌道數會變少，字和框才不會被切掉
+                val textMeasurer = rememberTextMeasurer()
+                val textStyle = danmakuTextStyle()
+                val density = LocalDensity.current
+                val laneHeight = remember(textStyle, density) {
+                    val textHeightPx = textMeasurer.measure("國Ag", textStyle, maxLines = 1, softWrap = false).size.height
+                    danmakuLaneHeight(
+                        textHeight = with(density) { textHeightPx.toDp() },
+                        verticalExtra = SelfBorderWidth * 2,
+                        min = DANMAKU_LANE_HEIGHT_DP.dp,
+                    )
+                }
+                val laneCount = danmakuLaneCount(maxHeight, laneHeight)
                 // imePadding 放在 Column：鍵盤開啟時輸入框仍在鍵盤上方、列表縮小，但不影響上面量的 maxHeight
                 Column(modifier = Modifier.fillMaxSize().imePadding()) {
                     Text(
@@ -114,6 +130,7 @@ fun RoomScreen(
                         hiddenUserIds = state.danmakuHiddenUserIds,
                         selfId = state.selfId,
                         laneCount = laneCount,
+                        laneHeight = laneHeight,
                         onLaunched = onLaunched,
                         nowMillis = nowMillis,
                     )

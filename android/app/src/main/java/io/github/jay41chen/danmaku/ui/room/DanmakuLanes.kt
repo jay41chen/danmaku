@@ -15,7 +15,7 @@ const val DANMAKU_MIN_LANE_COUNT = 2
 // 彈幕帶最多佔內容區高度的比例
 const val DANMAKU_MAX_HEIGHT_FRACTION = 0.3f
 
-// 軌道高度（dp）
+// 軌道高度（dp）的最小值：字體放大時實際高度會更高（見 danmakuLaneHeight）
 const val DANMAKU_LANE_HEIGHT_DP = 32
 
 // 同一條軌道前後兩則的最小進場間隔（dp），呼叫端換成 px 後當 gapPx 傳進來
@@ -114,6 +114,17 @@ fun danmakuLaneCount(availableHeight: Dp, laneHeight: Dp): Int {
     val raw = (availableHeight.value * DANMAKU_MAX_HEIGHT_FRACTION / laneHeight.value).toInt()
     return raw.coerceIn(DANMAKU_MIN_LANE_COUNT, DANMAKU_MAX_LANE_COUNT)
 }
+
+/**
+ * 算一條軌道的高度：文字一行的高度加上自己的訊息框的垂直空間，但不低於 min（預設字體下文字放得下，結果就是 min，行為不變）。
+ *
+ * @param textHeight 一行彈幕文字量出來的高度（跟著字體縮放變大）。
+ * @param verticalExtra 自己的訊息的框額外需要的垂直空間（上下框線）。
+ * @param min 最小軌道高度。
+ * @return 軌道高度。
+ */
+fun danmakuLaneHeight(textHeight: Dp, verticalExtra: Dp, min: Dp): Dp =
+    maxOf(min, textHeight + verticalExtra)
 
 /**
  * 算彈幕目前的 x 座標（左緣，px）：從起飛時的 stageWidthPx 線性移動到飛完時的 -widthPx，
