@@ -8,7 +8,7 @@
 
 **Android APK**：GitHub Releases 的 [android-v1.0](https://github.com/jay41chen/danmaku/releases/tag/android-v1.0)（Android 8.0 以上）
 
-![左邊是 Android、右邊是網頁版，在同一個房間：兩邊各送一則，兩邊都即時出現](docs/media/demo.gif)
+![左邊是 Android、右邊是網頁版，在同一個房間：兩邊各送一則，兩邊的列表都即時出現、彈幕帶上也都飛過](docs/media/demo.gif)
 
 我原本做 mobile（Kotlin / Flutter），這個專案是用來學後端的。重點放在教學文章通常不會講的部分：server 不只一台時、Redis 卡住時、client 很慢時、新舊版本同時在線時，會壞在哪裡、要怎麼設計。比較重要的設計決策都寫在 [`docs/design/`](docs/design/README.md)（目前只有英文）。
 

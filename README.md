@@ -10,7 +10,7 @@ client (Kotlin, Jetpack Compose).
 
 **Android APK**: [android-v1.0](https://github.com/jay41chen/danmaku/releases/tag/android-v1.0) on GitHub Releases (Android 8.0+).
 
-![Android (left) and web (right) in the same room: a message sent from each side appears on both](docs/media/demo.gif)
+![Android (left) and web (right) in the same room: a message sent from each side appears in both lists and flies across both danmaku bands](docs/media/demo.gif)
 
 I built this to learn backend engineering after years of mobile development (Kotlin / Flutter). The focus
 is on the parts tutorials skip: what breaks when there is more than one server, when Redis stalls, when a
