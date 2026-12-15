@@ -1,0 +1,223 @@
+package io.github.jay41chen.danmaku.ui.room
+
+import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
+import io.github.jay41chen.danmaku.domain.model.SendMessageResult
+
+// 房間頁收到的所有事件：使用者操作、資料來源更新、送出結果、舞台回報
+internal sealed interface RoomMsg {
+    // 輸入框文字改變
+    data class InputChanged(val text: String) : RoomMsg
+
+    // 按送出
+    data object SendRequested : RoomMsg
+
+    // 送出請求回來了
+    data class SendFinished(val result: SendMessageResult) : RoomMsg
+
+    // 在錯誤畫面按重試
+    data object RetryRequested : RoomMsg
+
+    // 房間內容（載入狀態）更新
+    data class ContentChanged(val content: RoomContent) : RoomMsg
+
+    // 目前使用者更新
+    data class UserChanged(val user: CurrentUser) : RoomMsg
+
+    // 這一次 emission 的彈幕 effects；atMillis 是收到當下的時間，Launch 進佇列時蓋上去
+    data class DanmakuEffects(val effects: List<DanmakuEffect>, val atMillis: Long) : RoomMsg
+
+    // 舞台處理完一則等著飛的訊息（飛出去或被丟掉）
+    data class Launched(val id: Long) : RoomMsg
+}
+
+// reducer 要求外面去做的事（副作用）；reducer 本身不執行
+internal sealed interface RoomCommand {
+    // 把這段內容送到 server
+    data class SendMessage(val content: String) : RoomCommand
+
+    // 重新載入房間內容
+    data object Reload : RoomCommand
+}
+
+// reducer 的結果：新狀態，加上要執行的命令
+internal data class RoomUpdate(
+    val state: RoomUiState,
+    val commands: List<RoomCommand> = emptyList()
+)
+
+/**
+ * 房間頁的 reducer：依收到的事件算出新狀態，以及要外面去執行的命令。純函式，不做 IO。
+ *
+ * @param state 目前的畫面狀態。
+ * @param msg 收到的事件。
+ * @return 新狀態與要執行的命令；不需要動就回傳原狀態與空 list。
+ */
+internal fun reduceRoom(state: RoomUiState, msg: RoomMsg): RoomUpdate {
+    return when (msg) {
+        is RoomMsg.InputChanged -> state.onInputChanged(msg.text)
+        RoomMsg.SendRequested -> state.onSendRequested()
+        is RoomMsg.SendFinished -> state.onSendFinished(msg.result)
+        RoomMsg.RetryRequested -> state.onRetryRequested()
+        is RoomMsg.ContentChanged -> state.onContentChanged(msg.content)
+        is RoomMsg.UserChanged -> state.onUserChanged(msg.user)
+        is RoomMsg.DanmakuEffects -> state.onDanmakuEffects(msg.effects, msg.atMillis)
+        is RoomMsg.Launched -> state.onLaunched(msg.id)
+    }
+}
+
+/**
+ * 輸入框文字改變。
+ *
+ * @param text 輸入框最新的文字。
+ */
+private fun RoomUiState.onInputChanged(text: String): RoomUpdate {
+    return RoomUpdate(
+        state = this.copy(input = text, sendError = null),
+        commands = emptyList(),
+    )
+}
+
+/** 按下送出。 */
+private fun RoomUiState.onSendRequested(): RoomUpdate {
+    // 沿用 sendEnabled（和送出鈕同一條規則）；isSending 在同一次 update 設成 true，第二次點擊時 sendEnabled 已經是 false，不會重複送出
+    return if (sendEnabled) {
+        RoomUpdate(
+            state = this.copy(
+                isSending = true,
+                sendError = null,
+            ),
+            commands = listOf(RoomCommand.SendMessage(this.input)),
+        )
+    } else {
+        RoomUpdate(
+            state = this,
+            commands = emptyList(),
+        )
+    }
+}
+
+/**
+ * 送出請求回來了。
+ *
+ * @param result 送出的結果，成功或失敗。
+ */
+private fun RoomUiState.onSendFinished(result: SendMessageResult): RoomUpdate {
+    return when (result) {
+        is SendMessageResult.Success -> RoomUpdate(
+            state = copy(isSending = false, input = ""),
+            commands = emptyList(),
+        )
+
+        is SendMessageResult.Error -> RoomUpdate(
+            state = copy(isSending = false, sendError = result),
+            commands = emptyList(),
+        )
+    }
+}
+
+/** 在錯誤畫面按重試。 */
+private fun RoomUiState.onRetryRequested(): RoomUpdate {
+    // 這裡自己把 content 設成 Loading，所以載入中再按一次會被忽略
+    return if (content is RoomContent.Error) {
+        RoomUpdate(copy(content = RoomContent.Loading), listOf(RoomCommand.Reload))
+    } else {
+        RoomUpdate(this)
+    }
+}
+
+/**
+ * 房間內容（載入狀態）更新。
+ *
+ * @param content 最新的房間內容。
+ */
+private fun RoomUiState.onContentChanged(content: RoomContent): RoomUpdate {
+    return RoomUpdate(
+        state = this.copy(content = content),
+        commands = emptyList(),
+    )
+}
+
+/**
+ * 目前使用者更新。
+ *
+ * @param user 目前的使用者，已登入或訪客。
+ */
+private fun RoomUiState.onUserChanged(user: CurrentUser): RoomUpdate {
+    val (availability, id) = when (user) {
+        CurrentUser.Guest -> SendAvailability.LoginRequired to null
+        is CurrentUser.Loaded -> SendAvailability.Allowed to user.user.id
+    }
+    return RoomUpdate(
+        state = this.copy(
+            availability = availability,
+            selfId = id,
+        ),
+        commands = emptyList(),
+    )
+}
+
+/**
+ * 處理一次 emission 的彈幕 effects。
+ *
+ * @param effects 這次收到的 effects，依 list 順序處理。
+ * @param atMillis 收到當下的時間，Launch 進佇列時蓋上去。
+ */
+private fun RoomUiState.onDanmakuEffects(effects: List<DanmakuEffect>, atMillis: Long): RoomUpdate {
+    if (effects.isEmpty()) {
+        return RoomUpdate(
+            state = this,
+            commands = emptyList(),
+        )
+    } else {
+        // 每個 effect 作用在前一個的結果上，依 list 順序
+        val state = effects.fold(this) { state, effect -> state.applyEffect(effect, atMillis) }
+        return RoomUpdate(
+            state = state,
+            commands = emptyList(),
+        )
+    }
+}
+
+/**
+ * 套用單一個 DanmakuEffect，回傳套用後的新狀態。
+ *
+ * @param effect 要套用的 effect。
+ * @param atMillis 收到當下的時間，Launch 進佇列時蓋上去。
+ */
+private fun RoomUiState.applyEffect(effect: DanmakuEffect, atMillis: Long): RoomUiState {
+    return when (effect) {
+        is DanmakuEffect.Launch -> copy(
+            launchQueue = launchQueue + QueuedDanmaku(effect.message, atMillis),
+        )
+
+        // 佇列和隱藏集合在同一次 copy 裡一起改，不會有中間狀態
+        is DanmakuEffect.RemoveUser -> copy(
+            launchQueue = launchQueue.filterNot { it.message.userId == effect.userId },
+            danmakuHiddenUserIds = danmakuHiddenUserIds + effect.userId,
+        )
+    }
+}
+
+/**
+ * 舞台處理完一則等著飛的訊息（飛出去或被丟掉）。
+ *
+ * @param id 處理完的訊息 id。
+ */
+private fun RoomUiState.onLaunched(id: Long): RoomUpdate {
+    val list = launchQueue.toMutableList()
+    val removed = list
+        .removeAll { queuedDanmaku -> queuedDanmaku.message.id == id }
+
+    return if (removed) {
+        RoomUpdate(
+            state = this.copy(launchQueue = list),
+            commands = emptyList(),
+        )
+    } else {
+        RoomUpdate(
+            state = this,
+            commands = emptyList(),
+        )
+    }
+}

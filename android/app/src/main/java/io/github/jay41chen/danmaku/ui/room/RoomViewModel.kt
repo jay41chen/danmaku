@@ -6,22 +6,18 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
-import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
-import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.RoomResult
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.domain.usecase.GetRoomUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomMessagesUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SendMessageUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -48,84 +44,34 @@ class RoomViewModel @AssistedInject constructor(
         fun create(publicId: String): RoomViewModel
     }
 
-    // 每按一次有效的重試就 +1，content 用 flatMapLatest 跟著它重新載入
+    // 每按一次有效的重試就 +1，內容用 flatMapLatest 跟著它重新載入
     private val retryTrigger = MutableStateFlow(0)
 
-    // 輸入框狀態，只有 ViewModel 寫；做判斷時讀這裡（讀寫同源，3.21）
-    private data class RoomForm(
-        val input: String = "",
-        val isSending: Boolean = false,
-        val sendError: SendMessageResult.Error? = null,
-    )
+    // 整個畫面的唯一狀態來源：只經 dispatch → reduceRoom 改，不直接寫
+    private val _state = MutableStateFlow(RoomUiState())
 
-    private val _form = MutableStateFlow(RoomForm())
-
-    // 彈幕的待發射佇列與被隱藏名單放在同一份狀態：RemoveUser 要同時改兩個欄位，一次 update 才不會有「名單有他、佇列還有他的訊息」的中間狀態
-    private data class DanmakuQueue(
-        // 等彈幕帶發射的即時訊息，舊的在前
-        val toLaunch: List<QueuedDanmaku> = emptyList(),
-        // 在這間房被隱藏的使用者：他們的彈幕要移除、不再發射
-        val hiddenUserIds: Set<Long> = emptySet(),
-    ) {
-        // 拿掉佇列裡訊息符合條件的項目，回傳新的狀態（名單不變）
-        fun removeFromLaunchQueue(predicate: (Message) -> Boolean): DanmakuQueue =
-            copy(toLaunch = toLaunch.filterNot { predicate(it.message) })
-    }
-
-    // 由 loadContent 的上游依 DanmakuEffect 更新；舞台飛出去後經 onLaunched 移除
-    private val _danmaku = MutableStateFlow(DanmakuQueue())
-
-    private var sendingJob: Job? = null
-
+    // 官方建議：developer.android.com 的 state production 頁，「When possible, initialize the state production pipeline lazily」；不在 init 啟動非同步工作
     /**
-     * 房間內容的載入狀態：uiState 組合它和輸入框狀態；retry() 會讓它重新載入。
-     * 沒有 collector 之前不會開始載入（Lazily），第一次有人 collect 才抓。
+     * 畫面狀態：RoomRoute 收集它。內容、目前使用者的更新都轉成 RoomMsg 進 dispatch。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val content: StateFlow<RoomContent> =
-        retryTrigger.flatMapLatest { loadContent() }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.Lazily,
-                initialValue = RoomContent.Loading,
-            )
-
-    /**
-     * 畫面狀態：RoomRoute 收集它。content、輸入框狀態、目前使用者任一個變了就重算。
-     */
-    val uiState: StateFlow<RoomUiState> = combine(
-        flow = content,
-        flow2 = observeCurrentUser.run(),
-        flow3 = _form,
-        flow4 = _danmaku,
-    ) { content, user, form, danmaku ->
-        RoomUiState(
-            content = content,
-            input = form.input,
-            isSending = form.isSending,
-            sendError = form.sendError,
-            availability = user.toAvailability(),
-            launchQueue = danmaku.toLaunch,
-            danmakuHiddenUserIds = danmaku.hiddenUserIds,
-            selfId = (user as? CurrentUser.Loaded)?.user?.id,
-        )
+    val uiState: StateFlow<RoomUiState> = channelFlow {
+        launch {
+            retryTrigger.flatMapLatest { loadContent() }
+                .collect { dispatch(RoomMsg.ContentChanged(it)) }
+        }
+        launch {
+            observeCurrentUser.run().collect { dispatch(RoomMsg.UserChanged(it)) }
+        }
+        _state.collect { send(it) }
     }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RoomUiState())
-
-    // 目前使用者 → 能不能發言：已登入可送、訪客要先登入
-    private fun CurrentUser.toAvailability(): SendAvailability = when (this) {
-        is CurrentUser.Loaded -> SendAvailability.Allowed
-        CurrentUser.Guest -> SendAvailability.LoginRequired
-    }
+        .stateIn(viewModelScope, SharingStarted.Lazily, RoomUiState())
 
     /**
      * 使用者在錯誤畫面按重試時呼叫。
      */
     fun retry() {
-        if (content.value !is RoomContent.Error) {
-            return
-        }
-        retryTrigger.update { it + 1 }
+        dispatch(RoomMsg.RetryRequested)
     }
 
     /**
@@ -134,59 +80,39 @@ class RoomViewModel @AssistedInject constructor(
      * @param text 輸入框目前的完整文字。
      */
     fun onInputChange(text: String) {
-        _form.update {
-            it.copy(input = text, sendError = null)
-        }
+        dispatch(RoomMsg.InputChanged(text))
     }
 
     /**
      * 使用者按送出（或鍵盤的送出鍵）時呼叫；條件不符就什麼都不做。
      */
     fun send() {
-        if (sendingJob?.isActive == true) {
-            return
-        }
-        // 用和送出按鈕同一套規則（RoomUiState.sendEnabled）判斷；讀 _form 而不是 uiState，剛寫入的 input 才看得到
-        val form = _form.value
-        val state = RoomUiState(
-            content = content.value,
-            input = form.input,
-            isSending = form.isSending,
-            sendError = form.sendError,
-            availability = uiState.value.availability,
-        )
-        if (!state.sendEnabled) {
-            return
-        }
-        // 送出通過檢查的那份內容，不在 launch 裡重讀
-        val content = form.input
-        sendingJob = viewModelScope.launch {
-            // 再送一次時清掉上一次的錯誤，不然成功後紅字還留著
-            _form.update { it.copy(isSending = true, sendError = null) }
+        dispatch(RoomMsg.SendRequested)
+    }
 
-            val result = sendMessage.run(
-                publicId = publicId,
-                content = content
-            )
-            when (result) {
-                is SendMessageResult.Error -> {
-                    _form.update {
-                        it.copy(
-                            isSending = false,
-                            sendError = result,
-                        )
-                    }
+    /**
+     * 把一個事件交給 reduceRoom 算出新狀態，並執行它要求的命令。
+     *
+     * @param msg 收到的事件。
+     */
+    private fun dispatch(msg: RoomMsg) {
+        var pendingCommands = emptyList<RoomCommand>()
+        // 在 update 裡用 it 算：讀、算、寫是同一個原子步驟，中間插進來的 dispatch 不會被蓋掉
+        _state.update {
+            val result = reduceRoom(it, msg)
+            // 用 = 不用 +=：compareAndSet 失敗會重跑 lambda，只留最後（成功）那次的 commands
+            pendingCommands = result.commands
+            result.state
+        }
+        // 命令在 update 之外執行，副作用只會跑一次
+        for (command in pendingCommands) {
+            when (command) {
+                is RoomCommand.SendMessage -> viewModelScope.launch {
+                    val result = sendMessage.run(publicId = publicId, content = command.content)
+                    dispatch(RoomMsg.SendFinished(result)) // 結果也走 reducer 回到迴圈
                 }
 
-                is SendMessageResult.Success -> {
-                    _form.update {
-                        it.copy(
-                            isSending = false,
-                            input = "",
-                        )
-                    }
-                }
-
+                RoomCommand.Reload -> retryTrigger.update { it + 1 }
             }
         }
     }
@@ -206,46 +132,23 @@ class RoomViewModel @AssistedInject constructor(
     fun onLaunched(id: Long) {
         // 彈幕帶發射（或因軌道全滿丟掉）後回報，從佇列拿掉；狀態佇列＋回報是官方「events 轉成 UI state」做法，
         // 轉螢幕時沒發射的還在佇列裡
-        _danmaku.update { it.removeFromLaunchQueue { msg -> msg.id == id } }
+        dispatch(RoomMsg.Launched(id))
     }
 
     private fun loadContent(): Flow<RoomContent> =
         combine(
             flow { emit(getRoom.run(publicId)) },
-            // 放在 combine 之前：combine 在房間資料回來前只留最新一次 emission、stateIn 的讀取端也會合併，放後面會漏掉中間的 Launch
+            // 放在 combine 之前：combine 在房間資料回來前只留最新一次 emission，放後面會漏掉中間的 Launch
             flow2 = observeRoomMessages.run(publicId)
-                .onEach(::applyDanmakuEffects),
+                .onEach { result ->
+                    // effects 是 List，整包一次交給 reducer（它會逐個處理）
+                    if (result is RoomMessagesResult.Success && result.effects.isNotEmpty()) {
+                        dispatch(RoomMsg.DanmakuEffects(result.effects, clock.millis()))
+                    }
+                },
             transform = ::toRoomContent
         )
             .onStart { emit(RoomContent.Loading) }
-
-    /**
-     * 依這次 emission 的 effects 更新彈幕佇列與被隱藏名單；不是 Success 就不做事。
-     *
-     * @param result observeRoomMessages 的這一次 emission。
-     */
-    private fun applyDanmakuEffects(result: RoomMessagesResult) {
-        if (result !is RoomMessagesResult.Success) return
-        // effects 是 List，每一個都要處理（不能只取第一個）
-        result.effects.forEach { effect ->
-            when (effect) {
-                is DanmakuEffect.Launch -> {
-                    // 讀和算都在 update 的 lambda 裡：兩次 emission 接連到時不會互相蓋掉
-                    // 蓋進佇列的時間：舞台據此丟掉排太久的（畫面不在前景時累積的），見 isStaleDanmaku
-                    val queued = QueuedDanmaku(effect.message, clock.millis())
-                    _danmaku.update { it.copy(toLaunch = it.toLaunch + queued) }
-                }
-
-                is DanmakuEffect.RemoveUser -> {
-                    // 同一次 update 改佇列和名單，沒有中間狀態
-                    _danmaku.update {
-                        it.removeFromLaunchQueue { msg -> msg.userId == effect.userId }
-                            .copy(hiddenUserIds = it.hiddenUserIds + effect.userId)
-                    }
-                }
-            }
-        }
-    }
 
     private fun toRoomContent(
         roomResult: RoomResult,
