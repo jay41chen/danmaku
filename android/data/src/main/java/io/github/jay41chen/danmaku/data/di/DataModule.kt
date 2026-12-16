@@ -15,6 +15,7 @@ import io.github.jay41chen.danmaku.data.repository.MessageRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.RoomRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.ServerRepositoryImpl
 import io.github.jay41chen.danmaku.data.repository.UserRepositoryImpl
+import io.github.jay41chen.danmaku.domain.repository.AppForegroundRepository
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import io.github.jay41chen.danmaku.domain.repository.RoomRepository
@@ -56,6 +57,10 @@ abstract class DataModule {
     // RealtimeManager 靠它知道 app 在前景還是背景；測試換成假的
     @Binds
     internal abstract fun bindAppForegroundSource(impl: ProcessLifecycleForegroundSource): AppForegroundSource
+
+    // 同一個實作也以 domain 介面提供給 app 層（WakeGate 判斷回到前景）；domain 介面是另一個型別，需要自己的 binding；實作沒有狀態，各自產生一個 instance 也沒關係
+    @Binds
+    internal abstract fun bindAppForegroundRepository(impl: ProcessLifecycleForegroundSource): AppForegroundRepository
 
     // 啟動閘門（WakeGate）用的 /ping；無狀態，不需要 @Singleton
     @Binds

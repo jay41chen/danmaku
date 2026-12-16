@@ -2,8 +2,15 @@ package io.github.jay41chen.danmaku.ui.wake
 
 import io.github.jay41chen.danmaku.FakeServerRepository
 import io.github.jay41chen.danmaku.MainDispatcherRule
+import io.github.jay41chen.danmaku.domain.repository.AppForegroundRepository
+import io.github.jay41chen.danmaku.domain.usecase.ObserveAppForegroundUseCase
 import io.github.jay41chen.danmaku.domain.usecase.WakeServerUseCase
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.test.TestScope
@@ -12,6 +19,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -22,11 +30,28 @@ class WakeGateViewModelTest {
 
     private val repo = FakeServerRepository()
 
+    // 前景訊號：起始 true（和真的 ProcessLifecycle 訂閱時立刻給目前值一致）
+    private class FakeForeground : AppForegroundRepository {
+        val state = MutableStateFlow(true)
+        override val isForeground: Flow<Boolean> = state
+    }
+
+    // 可手動前進的 wall-clock
+    private class FakeClock(var nowMillis: Long = 1_000_000L) : Clock() {
+        override fun getZone(): ZoneId = ZoneId.of("UTC")
+        override fun withZone(zone: ZoneId?): Clock = this
+        override fun instant(): Instant = Instant.ofEpochMilli(nowMillis)
+    }
+
+    private val foreground = FakeForeground()
+    private val clock = FakeClock()
+    private val tenMinutes = 10 * 60 * 1000L
+
     // viewModelScope 在建構時就綁定 Main dispatcher，要等 rule 設好 Main 之後（by lazy）才建立
-    private val viewModel by lazy { WakeGateViewModel(WakeServerUseCase(repo)) }
+    private val viewModel by lazy { WakeGateViewModel(WakeServerUseCase(repo), ObserveAppForegroundUseCase(foreground), clock) }
 
     // 記錄 state 出現過的每個值（StateFlow 會合併，所以要邊跑邊收）
-    private fun TestScope.recordStates(): List<WakeGateState> {
+    private fun TestScope.recordStates(): MutableList<WakeGateState> {
         val seen = mutableListOf<WakeGateState>()
         viewModel.state.onEach { seen += it }.launchIn(backgroundScope)
         runCurrent()
@@ -160,5 +185,141 @@ class WakeGateViewModelTest {
         advanceTimeBy(2_000)
         runCurrent()
         assertEquals(2, repo.pingCalls)
+    }
+
+    // 背景 → 前景；中間讓 wall-clock 走 backgroundMillis
+    private fun TestScope.backgroundThenReturn(backgroundMillis: Long) {
+        foreground.state.value = false
+        runCurrent()
+        clock.nowMillis += backgroundMillis
+        foreground.state.value = true
+        runCurrent()
+    }
+
+    private fun TestScope.readyFirst() {
+        repo.ok = true
+        recordStates()
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(WakeGateState.Ready, viewModel.state.value)
+        assertEquals(1, repo.pingCalls)
+    }
+
+    // 起始的 true 沒有背景時間，不能觸發重檢
+    @Test
+    fun foreground_initialTrue_doesNotRecheck() = runTest(mainDispatcherRule.testDispatcher) {
+        readyFirst()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(1, repo.pingCalls)
+    }
+
+    @Test
+    fun foreground_backgroundUnderTenMinutes_noRecheck() = runTest(mainDispatcherRule.testDispatcher) {
+        readyFirst()
+        backgroundThenReturn(tenMinutes - 1)
+        assertEquals(WakeGateState.Ready, viewModel.state.value)
+        assertEquals(1, repo.pingCalls)
+    }
+
+    // 剛好 10 分鐘就重檢：靜默期內不顯示文字，server 醒著 → 回 Ready 且文字沒出現過
+    @Test
+    fun foreground_backgroundTenMinutes_rechecksOnceWithQuietPeriod() = runTest(mainDispatcherRule.testDispatcher) {
+        readyFirst()
+        repo.pingDelayMillis = 500
+        val seen = recordStates()
+        seen.clear()
+
+        backgroundThenReturn(tenMinutes)
+        assertEquals(2, repo.pingCalls)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(WakeGateState.Ready, viewModel.state.value)
+        assertFalse(seen.contains(WakeGateState.Checking(true)))
+        assertEquals(2, repo.pingCalls)
+    }
+
+    // server 睡了：1 秒後才顯示文字（安靜期照用）
+    @Test
+    fun foreground_recheckSlowServer_textAppearsAfterOneSecond() = runTest(mainDispatcherRule.testDispatcher) {
+        readyFirst()
+        repo.pingDelayMillis = 5_000
+        backgroundThenReturn(tenMinutes)
+
+        advanceTimeBy(999)
+        runCurrent()
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(WakeGateState.Checking(true), viewModel.state.value)
+    }
+
+    @Test(timeout = 10_000)
+    fun foreground_returnWhileFailed_noExtraCheck() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.ok = false
+        recordStates()
+        advanceTimeBy(90_000)
+        runCurrent()
+        assertEquals(WakeGateState.Failed, viewModel.state.value)
+        val calls = repo.pingCalls
+
+        backgroundThenReturn(tenMinutes * 2)
+        assertEquals(WakeGateState.Failed, viewModel.state.value)
+        assertEquals(calls, repo.pingCalls)
+    }
+
+    @Test(timeout = 10_000)
+    fun foreground_returnWhileChecking_noExtraCheck() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.ok = false
+        recordStates()
+        assertEquals(1, repo.pingCalls)
+
+        backgroundThenReturn(tenMinutes * 2)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        assertEquals(1, repo.pingCalls)
+    }
+
+    // 回前景一次只重檢一次：之後沒有再進背景，不會再觸發
+    @Test
+    fun foreground_afterRecheck_notRepeated() = runTest(mainDispatcherRule.testDispatcher) {
+        readyFirst()
+        backgroundThenReturn(tenMinutes)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, repo.pingCalls)
+        advanceTimeBy(20_000)
+        runCurrent()
+        assertEquals(2, repo.pingCalls)
+    }
+
+    // hasBeenReady：Ready 前是 false；Ready 後即使重檢回 Checking 也保持 true
+    @Test
+    fun hasBeenReady_falseUntilFirstReady_thenStaysTrueDuringRecheck() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.ok = true
+        repo.pingDelayMillis = 500
+        recordStates()
+        assertFalse(viewModel.hasBeenReady.value)
+
+        advanceTimeBy(500)
+        runCurrent()
+        assertTrue(viewModel.hasBeenReady.value)
+
+        repo.pingDelayMillis = 5_000
+        backgroundThenReturn(tenMinutes)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        assertTrue(viewModel.hasBeenReady.value)
+    }
+
+    // 首次檢查失敗：hasBeenReady 仍是 false（閘門要取代內容）
+    @Test(timeout = 10_000)
+    fun hasBeenReady_firstCheckFailed_stillFalse() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.ok = false
+        recordStates()
+        advanceTimeBy(90_000)
+        runCurrent()
+        assertEquals(WakeGateState.Failed, viewModel.state.value)
+        assertFalse(viewModel.hasBeenReady.value)
     }
 }

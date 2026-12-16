@@ -7,6 +7,7 @@ import io.github.jay41chen.danmaku.data.remote.LOGIN_200_JSON
 import io.github.jay41chen.danmaku.data.remote.createAuthApi
 import io.github.jay41chen.danmaku.data.remote.createTokenApi
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
+import io.github.jay41chen.danmaku.domain.model.ExpiredLogin
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
 import kotlinx.coroutines.flow.first
@@ -30,6 +31,7 @@ class AuthRepositoryImplTest {
 
     private lateinit var server: MockWebServer
     private lateinit var localSource: InMemoryAccountLocalDataSource
+    private lateinit var sessionManager: TokenSessionManager
     private lateinit var repo: AuthRepositoryImpl
     private val fixedClock: Clock =
         Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC)
@@ -39,15 +41,16 @@ class AuthRepositoryImplTest {
         server = MockWebServer()
         server.start()
         localSource = InMemoryAccountLocalDataSource()
+        sessionManager = TokenSessionManager(
+            createTokenApi(server.url("/")),
+            localSource,
+            fixedClock,
+        )
         repo = AuthRepositoryImpl(
             createAuthApi(server.url("/")),
             localSource,
             fixedClock,
-            TokenSessionManager(
-                createTokenApi(server.url("/")),
-                localSource,
-                fixedClock,
-            ),
+            sessionManager,
         )
     }
 
@@ -100,6 +103,49 @@ class AuthRepositoryImplTest {
         repo.login("jay", "pw")
 
         assertEquals(listOf("1:access-abc", "7:b-access"), localSource.snapshot.summary())
+    }
+
+    // 讓 A（id 1，LOGIN_200_JSON 登入的就是它）過期：清單只有 A，refresh 被拒絕
+    private suspend fun expireAccountA() {
+        localSource.set(account(1, "a-access", "a-refresh"))
+        server.enqueue(MockResponse.Builder().code(401).build())
+        sessionManager.refresh(1, "a-access")
+    }
+
+    // 登入的就是有過期提示的帳號：提示清掉
+    @Test
+    fun login_200_clearsExpiredLoginOfSameUser() = runTest {
+        expireAccountA()
+        assertEquals(ExpiredLogin(1, "user1"), repo.expiredLogin.value)
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+
+        repo.login("jay", "pw")
+
+        assertNull(repo.expiredLogin.value)
+    }
+
+    // 登入的是別人：提示留著
+    @Test
+    fun login_200_keepsExpiredLoginOfOtherUser() = runTest {
+        localSource.set(account(7, "b-access", "b-refresh"))
+        server.enqueue(MockResponse.Builder().code(401).build())
+        sessionManager.refresh(7, "b-access")
+        assertEquals(ExpiredLogin(7, "user7"), repo.expiredLogin.value)
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+
+        repo.login("jay", "pw")
+
+        assertEquals(ExpiredLogin(7, "user7"), repo.expiredLogin.value)
+    }
+
+    // repo.dismissExpiredLogin 委派給 sessionManager
+    @Test
+    fun dismissExpiredLogin_delegatesToSessionManager() = runTest {
+        expireAccountA()
+
+        repo.dismissExpiredLogin(1)
+
+        assertNull(sessionManager.expiredLogin.value)
     }
 
     // 驗證 400 + invalid_credentials 轉成 InvalidCredentials

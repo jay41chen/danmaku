@@ -4,6 +4,7 @@ import io.github.jay41chen.danmaku.data.local.InMemoryAccountLocalDataSource
 import io.github.jay41chen.danmaku.data.local.account
 import io.github.jay41chen.danmaku.data.local.summary
 import io.github.jay41chen.danmaku.data.remote.createTokenApi
+import io.github.jay41chen.danmaku.domain.model.ExpiredLogin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -163,6 +164,98 @@ class TokenSessionManagerTest {
         }
         assertEquals(1, server.requestCount)
         assertEquals(listOf("new-access", "new-access"), results.map { it?.accessToken })
+    }
+
+    // ---- expiredLogin ----
+
+    // 清單 [A(目前), B]，A 被 server 拒絕：提示 A，A 被移除
+    @Test
+    fun refresh_unauthorized_currentAccount_setsExpiredLoginAndRemoves() = runTest {
+        localSource.set(account(1, "a-access", "a-refresh"), account(2, "b-access", "b-refresh"))
+        server.enqueue(unauthorizedResponse())
+
+        assertNull(sessionManager.refresh(1, "a-access"))
+
+        assertEquals(ExpiredLogin(1, "user1"), sessionManager.expiredLogin.value)
+        assertEquals(listOf("2:b-access"), localSource.snapshot.summary())
+    }
+
+    // 清單 [A(目前), B]，B 被拒絕：不是目前帳號，不提示，B 被移除
+    @Test
+    fun refresh_unauthorized_nonCurrentAccount_noExpiredLogin_butRemoves() = runTest {
+        localSource.set(account(1, "a-access", "a-refresh"), account(2, "b-access", "b-refresh"))
+        server.enqueue(unauthorizedResponse())
+
+        assertNull(sessionManager.refresh(2, "b-access"))
+
+        assertNull(sessionManager.expiredLogin.value)
+        assertEquals(listOf("1:a-access"), localSource.snapshot.summary())
+    }
+
+    // 網路錯誤 / 5xx：不提示、帳號留著
+    @Test
+    fun refresh_unavailable503_noExpiredLogin_keepsAccount() = runTest {
+        localSource.set(account(1, "a-access", "a-refresh"))
+        server.enqueue(MockResponse.Builder().code(503).build())
+
+        assertNull(sessionManager.refresh(1, "a-access"))
+
+        assertNull(sessionManager.expiredLogin.value)
+        assertEquals(listOf("1:a-access"), localSource.snapshot.summary())
+    }
+
+    @Test
+    fun refresh_networkError_noExpiredLogin_keepsAccount() = runTest {
+        localSource.set(account(1, "a-access", "a-refresh"))
+        server.close()
+
+        assertNull(sessionManager.refresh(1, "a-access"))
+
+        assertNull(sessionManager.expiredLogin.value)
+        assertEquals(listOf("1:a-access"), localSource.snapshot.summary())
+    }
+
+    @Test
+    fun refresh_success_noExpiredLogin() = runTest {
+        saveOldToken()
+        server.enqueue(successResponse())
+
+        sessionManager.refresh(1, "old-access")
+
+        assertNull(sessionManager.expiredLogin.value)
+    }
+
+    // 讓 sessionManager 先有一個 A 的提示
+    private suspend fun expireCurrentAccountA() {
+        localSource.set(account(1, "a-access", "a-refresh"))
+        server.enqueue(unauthorizedResponse())
+        sessionManager.refresh(1, "a-access")
+    }
+
+    @Test
+    fun dismissExpiredLogin_matchingId_clears() = runTest {
+        expireCurrentAccountA()
+        assertEquals(ExpiredLogin(1, "user1"), sessionManager.expiredLogin.value)
+
+        sessionManager.dismissExpiredLogin(1)
+
+        assertNull(sessionManager.expiredLogin.value)
+    }
+
+    @Test
+    fun dismissExpiredLogin_otherId_keepsNotice() = runTest {
+        expireCurrentAccountA()
+
+        sessionManager.dismissExpiredLogin(2)
+
+        assertEquals(ExpiredLogin(1, "user1"), sessionManager.expiredLogin.value)
+    }
+
+    @Test
+    fun dismissExpiredLogin_whenNull_staysNull() = runTest {
+        sessionManager.dismissExpiredLogin(1)
+
+        assertNull(sessionManager.expiredLogin.value)
     }
 
     // ---- logout ----

@@ -12,9 +12,11 @@ import io.github.jay41chen.danmaku.data.remote.dto.toModel
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.domain.model.ExpiredLogin
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.time.Clock
@@ -27,6 +29,12 @@ internal class AuthRepositoryImpl @Inject constructor(
     private val sessionManager: TokenSessionManager,
 ) : AuthRepository {
     override val isLoggedIn: Flow<Boolean> = localSource.current.map { it != null }.distinctUntilChanged()
+
+    override val expiredLogin: StateFlow<ExpiredLogin?> = sessionManager.expiredLogin
+
+    override fun dismissExpiredLogin(userId: Long) {
+        sessionManager.dismissExpiredLogin(userId)
+    }
 
     override suspend fun login(username: String, password: String): LoginResult {
         val result = when (val loginResult = remoteSource.login(LoginRequest(username, password))) {
@@ -41,6 +49,8 @@ internal class AuthRepositoryImpl @Inject constructor(
                 // 登入成功的帳號放到清單最前面 = 成為目前使用中的帳號；同一個人再登入會取代舊的項目
                 // update 只要記憶體更新就算成功，磁碟寫檔失敗由資料源自己吞掉（登入與持久化是兩件事），所以這裡不會丟 IOException
                 localSource.update { addOrMoveToFront(it, StoredAccount(response.user.toModel(), token)) }
+                // 重新登入成功 = 這個帳號的過期提示作廢；dismiss 只在 id 相同時才清
+                sessionManager.dismissExpiredLogin(response.user.id)
                 loginResult
             }
         }

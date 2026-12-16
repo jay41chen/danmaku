@@ -9,6 +9,10 @@ import io.github.jay41chen.danmaku.data.remote.dto.RefreshRequest
 import io.github.jay41chen.danmaku.data.remote.dto.toAuthToken
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
+import io.github.jay41chen.danmaku.domain.model.ExpiredLogin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Clock
@@ -24,6 +28,29 @@ internal class TokenSessionManager @Inject constructor(
     private val clock: Clock,
 ) {
     private val mutex = Mutex()
+
+    private val _expiredLogin = MutableStateFlow<ExpiredLogin?>(null)
+
+    // 使用中帳號的登入過期提示；只存在記憶體，沒有待顯示的提示時是 null
+    val expiredLogin: StateFlow<ExpiredLogin?> = _expiredLogin
+
+    /**
+     * 清掉過期提示：只有目前的提示是這個 userId 才清。
+     *
+     * @param userId 要清掉提示的帳號。
+     */
+    fun dismissExpiredLogin(userId: Long) {
+        // 在 update 裡比對再清（compare-and-clear）：舊的確認不會把另一個帳號的新提示清掉
+        _expiredLogin.update { current ->
+            return@update if (current == null) {
+                current
+            } else if (current.userId == userId) {
+                null
+            } else {
+                current
+            }
+        }
+    }
 
     // 登出目前使用中的帳號（只有這一個，其他帳號不動）：先從本機移除，再作廢 server 上的 refresh token
     // 跟 refresh() 拿同一把 mutex：等正在跑的 refresh 存完新 token 才讀，避免移除之後又被寫回來（Q803）
@@ -66,7 +93,13 @@ internal class TokenSessionManager @Inject constructor(
                 is ApiResult.Failure -> {
                     // 只有 Unauthorized（refresh token 失效）才移除這個帳號；網路 / 5xx 等暫時性錯誤不能把使用者登出
                     if (result.error == ApiError.Unauthorized) {
+                        // 一定要在移除之前讀：移除之後 current() 會變成下一個帳號，比對就永遠失敗
+                        val wasCurrent = localSource.current()?.user?.id == userId
                         localSource.update { removeAccount(it, userId) }
+                        // 先移除再設提示：提示出現時，這個帳號一定已經不在清單裡
+                        if (wasCurrent) {
+                            _expiredLogin.value = ExpiredLogin(userId = userId, username = account.user.username)
+                        }
                     }
                     null
                 }
