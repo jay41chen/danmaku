@@ -9,14 +9,19 @@ import io.github.jay41chen.danmaku.domain.model.CurrentUser
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.Room
+import io.github.jay41chen.danmaku.domain.model.PendingSend
+import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.RoomDetail
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.RoomResult
 import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.domain.model.User
+import io.github.jay41chen.danmaku.domain.usecase.DiscardPendingSendUseCase
 import io.github.jay41chen.danmaku.domain.usecase.GetRoomUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObservePendingSendsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomMessagesUseCase
+import io.github.jay41chen.danmaku.domain.usecase.RetrySendMessageUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SendMessageUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -50,6 +55,9 @@ class RoomViewModelTest {
     // repository 已經排好（依 id 由小到大）的 list；排序是 repository 的工作，ViewModel 原樣顯示
     private val ascending = listOf(msg(1), msg(2), msg(3))
 
+    private fun pending(key: String, status: PendingSendStatus, publicId: String = "a1", owner: Long = 7) =
+        PendingSend(key, publicId, "c-$key", owner, status)
+
     private fun msg(id: Long, content: String = "m$id") = Message(id, 7, "jay", content)
 
     // 固定的時間，Launch 蓋的時間戳就是這個值
@@ -62,6 +70,9 @@ class RoomViewModelTest {
         GetRoomUseCase(roomRepo),
         ObserveRoomMessagesUseCase(messageRepo, userRepo),
         SendMessageUseCase(messageRepo),
+        RetrySendMessageUseCase(messageRepo),
+        DiscardPendingSendUseCase(messageRepo),
+        ObservePendingSendsUseCase(messageRepo),
         ObserveCurrentUserUseCase(userRepo),
         clock,
     )
@@ -88,13 +99,13 @@ class RoomViewModelTest {
 
     private fun loadedState(
         input: String,
-        isSending: Boolean = false,
+        pendingSends: List<PendingSend> = emptyList(),
         availability: SendAvailability = SendAvailability.Allowed,
         content: RoomContent = RoomContent.Loaded(detail, emptyList()),
     ) = RoomUiState(
         content = content,
         input = input,
-        isSending = isSending,
+        pendingSends = pendingSends,
         availability = availability,
     )
 
@@ -120,8 +131,15 @@ class RoomViewModelTest {
     }
 
     @Test
-    fun sendEnabled_isSending_isFalse() {
-        assertFalse(loadedState("hi", isSending = true).sendEnabled)
+    fun sendEnabled_pendingSending_isFalse() {
+        assertFalse(loadedState("hi", pendingSends = listOf(pending("k1", PendingSendStatus.Sending))).sendEnabled)
+    }
+
+    // Failed 的待送紀錄不擋送出
+    @Test
+    fun sendEnabled_pendingFailed_isTrue() {
+        val failed = pending("k1", PendingSendStatus.Failed(SendMessageResult.RoomNotFound))
+        assertTrue(loadedState("hi", pendingSends = listOf(failed)).sendEnabled)
     }
 
     @Test
@@ -328,110 +346,136 @@ class RoomViewModelTest {
         return viewModel
     }
 
+    // 新行為：按送出當下輸入框就清掉，use case 收到原樣的內容；結果不再經 ViewModel 回報
     @Test
-    fun send_success_clearsInputAndListComesFromRepository() = runTest(mainDispatcherRule.testDispatcher) {
+    fun send_clearsInputImmediatelyAndCallsUseCase() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
         viewModel.onInputChange("  hi  ")
 
         viewModel.send()
         runCurrent()
-        assertTrue(viewModel.uiState.value.isSending)
-        assertEquals(listOf("a1" to "  hi  "), messageRepo.sendCalls)
-
-        messageRepo.completeSend(SendMessageResult.Success(msg(4, "  hi  ")))
-        advanceUntilIdle()
 
         assertEquals("", viewModel.uiState.value.input)
-        assertFalse(viewModel.uiState.value.isSending)
-        // ViewModel 自己不合併：repository emit 之前 list 不變
-        assertEquals(listOf(1L, 2L, 3L), viewModel.loaded().messages.map { it.id })
+        assertEquals(listOf("a1" to "  hi  "), messageRepo.sendCalls)
+        // ownerUserId = 按送出當下的 selfId
+        assertEquals(listOf(7L), messageRepo.sendOwners)
+    }
 
-        // list 由 repository 自己 emit 新的，不是 ViewModel 合併
-        messageRepo.emitMessages(RoomMessagesResult.Success(listOf(msg(1), msg(2), msg(3), msg(4, "  hi  "))))
+    // 換帳號：A 的待送列在 B 登入後從畫面消失（repository 依 userId 過濾，ViewModel 要跟著新的 userId 重新訂閱）
+    @Test
+    fun pendingSends_switchUser_hidesPreviousUsersRows() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedAsUser() // user 7
+        val rowOfA = pending("kA", PendingSendStatus.Failed(SendMessageResult.RoomNotFound), owner = 7)
+        val rowOfB = pending("kB", PendingSendStatus.Failed(SendMessageResult.RoomNotFound), owner = 8)
+        messageRepo.setPending(listOf(rowOfA, rowOfB))
         advanceUntilIdle()
-        assertEquals(listOf(1L, 2L, 3L, 4L), viewModel.loaded().messages.map { it.id })
+        assertEquals(listOf("kA"), viewModel.uiState.value.pendingSends.map { it.key })
+
+        userRepo.current.value = CurrentUser.Loaded(User(8, "bob"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("kB"), viewModel.uiState.value.pendingSends.map { it.key })
+        assertEquals(listOf<Long?>(7L, 8L), messageRepo.pendingSendsUserIds)
+        // 舊帳號（7）的訂閱要被取消，只剩新帳號（8）
+        assertEquals(listOf<Long?>(8L), messageRepo.activePendingSendsUserIds)
+
+        // 換人後只有舊帳號的資料變動：畫面仍只能是 B 的列
+        messageRepo.setPending(listOf(rowOfA, rowOfB, pending("kA2", PendingSendStatus.Sending, owner = 7)))
+        advanceUntilIdle()
+        assertEquals(listOf("kB"), viewModel.uiState.value.pendingSends.map { it.key })
+    }
+
+    // 同一個人的 CurrentUser 再 emit（id 相同、暱稱不同）：不重新訂閱
+    @Test
+    fun pendingSends_sameUserEmittedAgain_doesNotResubscribe() = runTest(mainDispatcherRule.testDispatcher) {
+        loadedAsUser() // user 7
+        advanceUntilIdle()
+
+        userRepo.current.value = CurrentUser.Loaded(User(7, "renamed"))
+        advanceUntilIdle()
+
+        assertEquals(listOf<Long?>(7L), messageRepo.pendingSendsUserIds)
+    }
+
+    // 登出變訪客：待送列清空
+    @Test
+    fun pendingSends_switchToGuest_isEmpty() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedAsUser()
+        messageRepo.setPending(listOf(pending("kA", PendingSendStatus.Failed(SendMessageResult.RoomNotFound))))
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.pendingSends.size)
+
+        userRepo.current.value = CurrentUser.Guest
+        advanceUntilIdle()
+
+        assertEquals(emptyList<PendingSend>(), viewModel.uiState.value.pendingSends)
     }
 
     @Test
-    fun send_invalidContent_keepsInputAndSetsError() = runTest(mainDispatcherRule.testDispatcher) {
+    fun pendingSends_fromRepository_appearInState() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedAsUser()
+        val list = listOf(pending("k1", PendingSendStatus.Sending))
+
+        messageRepo.setPending(list)
+        advanceUntilIdle()
+
+        assertEquals(listOf("a1"), messageRepo.pendingSendsCalls)
+        assertEquals(list, viewModel.uiState.value.pendingSends)
+    }
+
+    // 有 Sending 的待送紀錄時送出鈕關掉；變成 Failed 後可以再送
+    @Test
+    fun send_whilePendingSending_blocked_thenAllowedAfterFailed() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
         viewModel.onInputChange("hi")
         viewModel.send()
-        runCurrent()
-
-        val error = SendMessageResult.InvalidContent("content_invalid")
-        messageRepo.completeSend(error)
+        messageRepo.setPending(listOf(pending("k1", PendingSendStatus.Sending)))
         advanceUntilIdle()
+        viewModel.onInputChange("next")
+        runCurrent()
+        assertFalse(viewModel.uiState.value.sendEnabled)
 
-        val state = viewModel.uiState.value
-        assertEquals(error, state.sendError)
-        assertEquals("hi", state.input)
-        assertFalse(state.isSending)
+        viewModel.send()
+        runCurrent()
+        assertEquals(1, messageRepo.sendCalls.size)
+
+        messageRepo.setPending(listOf(pending("k1", PendingSendStatus.Failed(SendMessageResult.RoomNotFound))))
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.sendEnabled)
     }
 
     @Test
-    fun send_rateLimited_keepsInputAndSetsError() = runTest(mainDispatcherRule.testDispatcher) {
+    fun resend_callsRetryUseCaseWithKey() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
-        viewModel.onInputChange("hi")
-        viewModel.send()
+
+        viewModel.resend("k1")
         runCurrent()
 
-        val error = SendMessageResult.RateLimited(5)
-        messageRepo.completeSend(error)
-        advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertEquals(error, state.sendError)
-        assertEquals("hi", state.input)
-    }
-
-    // 送出失敗後 sendError 還在、輸入沒改：可以直接再送（sendEnabled 不看 sendError）
-    @Test
-    fun send_afterError_canSendAgainWithoutEditing() = runTest(mainDispatcherRule.testDispatcher) {
-        val viewModel = loadedAsUser()
-        viewModel.onInputChange("hi")
-        viewModel.send()
-        runCurrent()
-        messageRepo.completeSend(SendMessageResult.RateLimited(30))
-        advanceUntilIdle()
-        assertEquals(SendMessageResult.RateLimited(30), viewModel.uiState.value.sendError)
-
-        viewModel.send()
-        runCurrent()
-
-        // 再送一次時，上一次的錯誤要先清掉
-        assertEquals(null, viewModel.uiState.value.sendError)
-        assertEquals(listOf("a1" to "hi", "a1" to "hi"), messageRepo.sendCalls)
-    }
-
-    // RoomNotFound 只顯示錯誤，不把整頁切成 NotFound
-    @Test
-    fun send_roomNotFound_onlySetsSendError() = runTest(mainDispatcherRule.testDispatcher) {
-        val viewModel = loadedAsUser()
-        viewModel.onInputChange("hi")
-        viewModel.send()
-        runCurrent()
-
-        messageRepo.completeSend(SendMessageResult.RoomNotFound)
-        advanceUntilIdle()
-
-        assertEquals(SendMessageResult.RoomNotFound, viewModel.uiState.value.sendError)
+        assertEquals(listOf("k1"), messageRepo.retryCalls)
     }
 
     @Test
-    fun send_failure_keepsInputAndSetsError() = runTest(mainDispatcherRule.testDispatcher) {
+    fun discard_callsDiscardUseCaseWithKey() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
-        viewModel.onInputChange("hi")
-        viewModel.send()
+
+        viewModel.discard("k1")
         runCurrent()
 
-        val error = SendMessageResult.Failure(ApiError.NetworkError)
-        messageRepo.completeSend(error)
+        assertEquals(listOf("k1"), messageRepo.discardCalls)
+    }
+
+    // WebSocket 先把這則送到（list 裡有同 key 的訊息）：待送列不顯示
+    @Test
+    fun visiblePendingSends_hiddenWhenMessageWithSameKeyLoaded() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedAsUser()
+        messageRepo.setPending(listOf(pending("k1", PendingSendStatus.Sending)))
+        advanceUntilIdle()
+        assertEquals(listOf("k1"), viewModel.uiState.value.visiblePendingSends.map { it.key })
+
+        messageRepo.emitMessages(RoomMessagesResult.Success(ascending + msg(4).copy(idempotencyKey = "k1")))
         advanceUntilIdle()
 
-        val state = viewModel.uiState.value
-        assertEquals(error, state.sendError)
-        assertEquals("hi", state.input)
+        assertEquals(emptyList<PendingSend>(), viewModel.uiState.value.visiblePendingSends)
     }
 
     @Test
@@ -439,7 +483,10 @@ class RoomViewModelTest {
         val viewModel = loadedAsUser()
         viewModel.onInputChange("hi")
         viewModel.send()
-        runCurrent()
+        // 真的 repository 會馬上 emit Sending 的待送紀錄
+        messageRepo.setPending(listOf(pending("k1", PendingSendStatus.Sending)))
+        advanceUntilIdle()
+        viewModel.onInputChange("hi")
         viewModel.send()
         runCurrent()
 
@@ -497,24 +544,6 @@ class RoomViewModelTest {
         runCurrent()
 
         assertEquals(0, messageRepo.sendCalls.size)
-    }
-
-    @Test
-    fun onInputChange_clearsSendError() = runTest(mainDispatcherRule.testDispatcher) {
-        val viewModel = loadedAsUser()
-        viewModel.onInputChange("hi")
-        viewModel.send()
-        runCurrent()
-        messageRepo.completeSend(SendMessageResult.RoomNotFound)
-        advanceUntilIdle()
-        assertEquals(SendMessageResult.RoomNotFound, viewModel.uiState.value.sendError)
-
-        viewModel.onInputChange("hi!")
-        // uiState 可能是 combine + stateIn 出來的，要讓 dispatcher 跑過才會反映剛寫入的值
-        runCurrent()
-
-        assertEquals(null, viewModel.uiState.value.sendError)
-        assertEquals("hi!", viewModel.uiState.value.input)
     }
 
     // ---- launchQueue（要飛的即時訊息）----

@@ -36,8 +36,11 @@
     <string name="room_send_error_content_other">訊息內容不符規定</string>
     <string name="room_send_error_rate_limited">發送太頻繁，請 %1$d 秒後再試</string>
     <string name="room_send_error_unauthorized">登入已過期，請重新登入</string>
-    <string name="room_send_error_network">連線失敗，訊息可能已送出，請確認後再重送</string>
+    <string name="room_send_error_network">連線失敗，請重送</string>
     <string name="room_send_error_failure">發送失敗，請稍後再試</string>
+    <string name="room_pending_sending">傳送中…</string>
+    <string name="room_pending_resend">重送</string>
+    <string name="room_pending_discard">刪除</string>
     <string name="room_not_found">房間不存在</string>
     <string name="room_error">無法載入房間</string>
     <string name="create_room_title">建立房間</string>

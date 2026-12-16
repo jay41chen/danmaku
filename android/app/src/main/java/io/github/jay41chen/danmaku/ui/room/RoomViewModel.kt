@@ -6,11 +6,16 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.RoomResult
+import io.github.jay41chen.danmaku.domain.usecase.DiscardPendingSendUseCase
 import io.github.jay41chen.danmaku.domain.usecase.GetRoomUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObservePendingSendsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomMessagesUseCase
+import io.github.jay41chen.danmaku.domain.usecase.RetrySendMessageUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SendMessageUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -19,8 +24,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -35,6 +42,9 @@ class RoomViewModel @AssistedInject constructor(
     private val getRoom: GetRoomUseCase,
     private val observeRoomMessages: ObserveRoomMessagesUseCase,
     private val sendMessage: SendMessageUseCase,
+    private val retrySendMessage: RetrySendMessageUseCase,
+    private val discardPendingSend: DiscardPendingSendUseCase,
+    private val observePendingSends: ObservePendingSendsUseCase,
     private val observeCurrentUser: ObserveCurrentUserUseCase,
     // 進佇列時蓋時間戳用（TimeModule 提供；test 換成固定的 Clock）
     private val clock: Clock,
@@ -62,6 +72,9 @@ class RoomViewModel @AssistedInject constructor(
         }
         launch {
             observeCurrentUser.run().collect { dispatch(RoomMsg.UserChanged(it)) }
+        }
+        launch {
+            pendingSendsOfCurrentUser().collect { dispatch(RoomMsg.PendingChanged(it)) }
         }
         _state.collect { send(it) }
     }
@@ -91,6 +104,24 @@ class RoomViewModel @AssistedInject constructor(
     }
 
     /**
+     * 使用者在失敗的待送列按重送時呼叫。
+     *
+     * @param key 待送紀錄的 key。
+     */
+    fun resend(key: String) {
+        dispatch(RoomMsg.ResendRequested(key))
+    }
+
+    /**
+     * 使用者在待送列按刪除時呼叫。
+     *
+     * @param key 待送紀錄的 key。
+     */
+    fun discard(key: String) {
+        dispatch(RoomMsg.DiscardRequested(key))
+    }
+
+    /**
      * 把一個事件交給 reduceRoom 算出新狀態，並執行它要求的命令。
      *
      * @param msg 收到的事件。
@@ -107,9 +138,21 @@ class RoomViewModel @AssistedInject constructor(
         // 命令在 update 之外執行，副作用只會跑一次
         for (command in pendingCommands) {
             when (command) {
+                // 只是建立待送紀錄，馬上返回；送出的結果由 pendingSends 的更新經 PendingChanged 回到 reducer
                 is RoomCommand.SendMessage -> viewModelScope.launch {
-                    val result = sendMessage.run(publicId = publicId, content = command.content)
-                    dispatch(RoomMsg.SendFinished(result)) // 結果也走 reducer 回到迴圈
+                    sendMessage.run(
+                        publicId = publicId,
+                        content = command.content,
+                        ownerUserId = command.ownerUserId,
+                    )
+                }
+
+                is RoomCommand.ResendPending -> viewModelScope.launch { retrySendMessage.run(command.key) }
+
+                is RoomCommand.DiscardPending -> viewModelScope.launch {
+                    discardPendingSend.run(
+                        command.key
+                    )
                 }
 
                 RoomCommand.Reload -> retryTrigger.update { it + 1 }
@@ -133,6 +176,29 @@ class RoomViewModel @AssistedInject constructor(
         // 彈幕帶發射（或因軌道全滿丟掉）後回報，從佇列拿掉；狀態佇列＋回報是官方「events 轉成 UI state」做法，
         // 轉螢幕時沒發射的還在佇列裡
         dispatch(RoomMsg.Launched(id))
+    }
+
+    /**
+     * 這間房「目前使用者」的待送紀錄；使用者換人時要跟著換成新使用者的紀錄。
+     *
+     * @return 目前使用者在這間房的待送 list（每次變動 emit 完整 list）；訪客或還不知道是誰時是空 list。
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun pendingSendsOfCurrentUser(): Flow<List<PendingSend>> {
+        return observeCurrentUser.run()
+            // Guest 要轉成 null 往下傳、不能過濾掉：登出時下游要收到 null 才會切到空的 list，過濾掉會留著上一個帳號的待送列
+            .map { currentUser ->
+                when (currentUser) {
+                    is CurrentUser.Loaded -> currentUser.user.id
+                    CurrentUser.Guest -> null
+                }
+            }
+            // 比對的是 id：同一個人的 CurrentUser 再 emit（例如改暱稱）不重新訂閱
+            .distinctUntilChanged()
+            // 換人時取消舊帳號的訂閱再訂新的（RxJava 的 switchMap）；flatMapMerge 會讓兩個帳號的 list 同時活著、互相蓋掉
+            .flatMapLatest { id ->
+                observePendingSends.run(publicId = publicId, userId = id)
+            }
     }
 
     private fun loadContent(): Flow<RoomContent> =

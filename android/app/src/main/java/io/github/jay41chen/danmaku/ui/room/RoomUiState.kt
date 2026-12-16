@@ -1,8 +1,9 @@
 package io.github.jay41chen.danmaku.ui.room
 
 import io.github.jay41chen.danmaku.domain.model.Message
+import io.github.jay41chen.danmaku.domain.model.PendingSend
+import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.RoomDetail
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 
 // 訊息內容的長度上限：100 個 Unicode code point（server 數 rune），不是 UTF-16 的 length
 const val MAX_MESSAGE_CODE_POINTS = 100
@@ -14,8 +15,8 @@ data class QueuedDanmaku(val message: Message, val enqueuedAtMillis: Long)
 data class RoomUiState(
     val content: RoomContent = RoomContent.Loading,
     val input: String = "",
-    val isSending: Boolean = false,
-    val sendError: SendMessageResult.Error? = null,
+    // 這間房還沒送達的待送紀錄（來自 repository 的 outbox）；是否正在送由它推導，不另存旗標
+    val pendingSends: List<PendingSend> = emptyList(),
     val availability: SendAvailability = SendAvailability.Unavailable,
     // 等著飛的即時訊息（舞台飛出去後會通知 ViewModel 移除）
     val launchQueue: List<QueuedDanmaku> = emptyList(),
@@ -24,7 +25,7 @@ data class RoomUiState(
     // 目前使用者的 id；訪客或還不知道 = null（舞台用它認出自己的訊息）
     val selfId: Long? = null,
 ) {
-    // 能不能送出：內容已載入、可發言、沒有送出中、內容不是空白、且不超過長度上限
+    // 能不能送出：內容已載入、可發言、這間房沒有 Sending 的待送紀錄（一次只送一則；Failed 的不擋）、內容不是空白、且不超過長度上限
     val sendEnabled: Boolean
         get() {
             if (content !is RoomContent.Loaded) {
@@ -33,7 +34,7 @@ data class RoomUiState(
             if (availability != SendAvailability.Allowed) {
                 return false
             }
-            if (isSending) {
+            if (pendingSends.any { it.status is PendingSendStatus.Sending }) {
                 return false
             }
             if (input.isBlank()) {
@@ -41,6 +42,14 @@ data class RoomUiState(
             }
             val count = input.codePointCount(0, input.length)
             return count <= MAX_MESSAGE_CODE_POINTS
+        }
+
+    // 要顯示的待送紀錄：已載入的訊息裡有同一個 idempotencyKey（WebSocket 比 POST 回應先把這則送到）的就藏起來，免得同一則出現兩次
+    val visiblePendingSends: List<PendingSend>
+        get() {
+            val loaded = content as? RoomContent.Loaded ?: return pendingSends
+            val deliveredKeys = loaded.messages.mapNotNullTo(HashSet()) { it.idempotencyKey }
+            return pendingSends.filterNot { it.key in deliveredKeys }
         }
 }
 

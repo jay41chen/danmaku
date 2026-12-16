@@ -103,7 +103,7 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideMessageApi(@ApiClient retrofit: Retrofit): MessageApi {
+    internal fun provideMessageApi(@ApiClient retrofit: Retrofit): MessageApi {
         return retrofit.create(MessageApi::class.java)
     }
 

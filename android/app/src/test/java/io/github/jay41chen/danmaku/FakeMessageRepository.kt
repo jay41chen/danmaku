@@ -1,14 +1,17 @@
 package io.github.jay41chen.danmaku
 
+import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 
 // ViewModel 測試共用：roomMessages(publicId) 回傳測試手動 emit 的 flow（emitMessages），
-// send(publicId, content) 會卡在 deferred 上，等測試用 completeSend 手動完成；calls 記錄每次收到的參數
+// send / retry / discard 只記錄參數；pendingSends 是測試用 setPending 控制的 flow
 class FakeMessageRepository : MessageRepository {
     // 每次 roomMessages 收到的 publicId
     val roomMessagesCalls = mutableListOf<String>()
@@ -31,17 +34,49 @@ class FakeMessageRepository : MessageRepository {
 
     // (publicId, content)，content 要和使用者輸入的一模一樣
     val sendCalls = mutableListOf<Pair<String, String>>()
-    var pendingSend = CompletableDeferred<SendMessageResult>()
 
-    // 記錄參數並等測試完成這次 call
-    override suspend fun send(publicId: String, content: String): SendMessageResult {
+    // 記錄參數後馬上返回（和真的 repository 一樣不等 POST）
+    override suspend fun send(publicId: String, content: String, ownerUserId: Long) {
         sendCalls += publicId to content
-        return pendingSend.await()
+        sendOwners += ownerUserId
     }
 
-    // 完成目前這次 send call，並換一個新的 deferred 給下一次
-    fun completeSend(result: SendMessageResult) {
-        pendingSend.complete(result)
-        pendingSend = CompletableDeferred()
+    // 每次 send 收到的 ownerUserId（依呼叫順序）
+    val sendOwners = mutableListOf<Long>()
+
+    val retryCalls = mutableListOf<String>()
+
+    override suspend fun retry(key: String) {
+        retryCalls += key
+    }
+
+    val discardCalls = mutableListOf<String>()
+
+    override suspend fun discard(key: String) {
+        discardCalls += key
+    }
+
+    // 測試用 setPending 改它，等於 repository 的待送紀錄有變動
+    private val pending = MutableStateFlow<List<PendingSend>>(emptyList())
+
+    // 每次 pendingSends 收到的 publicId 與 userId
+    val pendingSendsCalls = mutableListOf<String>()
+    val pendingSendsUserIds = mutableListOf<Long?>()
+
+    // 和真的 repository 一樣只回傳 ownerUserId == userId 的紀錄（null = 空）
+    override fun pendingSends(publicId: String, userId: Long?): Flow<List<PendingSend>> {
+        pendingSendsCalls += publicId
+        pendingSendsUserIds += userId
+        return pending
+            .map { list -> list.filter { it.ownerUserId == userId } }
+            .onStart { activePendingSendsUserIds += userId }
+            .onCompletion { activePendingSendsUserIds -= userId }
+    }
+
+    // 目前還活著（已開始 collect、尚未被取消）的 pendingSends 訂閱的 userId；用來確認換人時舊訂閱有被取消
+    val activePendingSendsUserIds = mutableListOf<Long?>()
+
+    fun setPending(list: List<PendingSend>) {
+        pending.value = list
     }
 }

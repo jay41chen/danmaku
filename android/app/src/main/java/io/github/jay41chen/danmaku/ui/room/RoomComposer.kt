@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,8 +24,6 @@ import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 @Composable
 internal fun Composer(
     input: String,
-    isSending: Boolean,
-    sendError: SendMessageResult.Error?,
     availability: SendAvailability,
     sendEnabled: Boolean,
     onInputChange: (String) -> Unit,
@@ -57,7 +54,6 @@ internal fun Composer(
                         onValueChange = onInputChange,
                         modifier = Modifier.weight(1f),
                         enabled = allowed,
-                        readOnly = isSending,
                         label = { Text(stringResource(R.string.room_input_label)) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -71,20 +67,12 @@ internal fun Composer(
                 }
             }
         }
-        sendError?.let { error ->
-            Text(
-                text = error.toMessage(),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
     }
 }
 
 // 把 domain 的發送失敗翻成給使用者看的文字；when 窮舉，新增 Error 時 compiler 會提醒
 @Composable
-private fun SendMessageResult.Error.toMessage(): String = when (this) {
+internal fun SendMessageResult.Error.toMessage(): String = when (this) {
     is SendMessageResult.InvalidContent -> when (code) {
         "content_empty" -> stringResource(R.string.room_send_error_empty)
         "content_too_long" -> stringResource(R.string.room_send_error_too_long)

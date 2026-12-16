@@ -16,10 +16,19 @@ class MessageDto(
     val username: String? = null,
     @SerialName("content")
     val content: String,
+    // 建立這則訊息時帶的 Idempotency-Key；沒帶、或來自歷史 GET 時沒有這個欄位
+    @SerialName("idempotency_key")
+    val idempotencyKey: String? = null,
 )
 
 // DTO → domain 的轉換放在 data 層，domain 不知道 DTO
-fun MessageDto.toMessage(): Message = Message(id = id, userId = userId, username = username, content = content)
+fun MessageDto.toMessage(): Message = Message(
+    id = id,
+    userId = userId,
+    username = username,
+    content = content,
+    idempotencyKey = idempotencyKey,
+)
 
 // POST /rooms/{public_id}/messages 的 request body
 @Serializable

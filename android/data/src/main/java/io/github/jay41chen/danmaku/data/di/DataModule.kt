@@ -6,6 +6,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.github.jay41chen.danmaku.data.local.DataStoreAccountLocalDataSource
 import io.github.jay41chen.danmaku.data.local.AccountLocalDataSource
+import io.github.jay41chen.danmaku.data.local.InMemoryPendingSendLocalDataSource
+import io.github.jay41chen.danmaku.data.local.PendingSendLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.realtime.AppForegroundSource
 import io.github.jay41chen.danmaku.data.remote.realtime.ProcessLifecycleForegroundSource
 import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeManager
@@ -44,6 +46,11 @@ abstract class DataModule {
     @Binds
     @Singleton
     internal abstract fun bindAccountLocalDataSource(impl: DataStoreAccountLocalDataSource): AccountLocalDataSource
+
+    // 待送紀錄是全 app 唯一的一份；之後換成 Room 只改這一行
+    @Binds
+    @Singleton
+    internal abstract fun bindPendingSendLocalDataSource(impl: InMemoryPendingSendLocalDataSource): PendingSendLocalDataSource
 
     // 目前使用中帳號是全 app 共用的單一來源，改成 @Singleton，讓所有畫面共用同一個 instance
     @Binds

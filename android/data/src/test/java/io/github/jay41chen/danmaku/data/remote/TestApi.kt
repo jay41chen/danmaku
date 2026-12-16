@@ -4,6 +4,7 @@ import io.github.jay41chen.danmaku.data.remote.adapter.ApiResultCallAdapterFacto
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
@@ -59,3 +60,17 @@ internal fun createServerApi(baseUrl: HttpUrl): ServerApi =
         .addCallAdapterFactory(ApiResultCallAdapterFactory())
         .build()
         .create(ServerApi::class.java)
+
+// 建立指向假 server 的 MessageApi（和 NetworkModule 同一種 converter）
+// client：要攔 request 檢查 tag 時傳入帶 interceptor 的 client
+internal fun createMessageApi(baseUrl: HttpUrl, client: OkHttpClient = OkHttpClient()): MessageApi =
+    Retrofit.Builder()
+        .baseUrl(baseUrl)
+        .client(client)
+        .addConverterFactory(Json {
+            ignoreUnknownKeys = true
+        }.asConverterFactory("application/json".toMediaType()))
+        // 讓 API 可以宣告成回傳 ApiResult
+        .addCallAdapterFactory(ApiResultCallAdapterFactory())
+        .build()
+        .create(MessageApi::class.java)

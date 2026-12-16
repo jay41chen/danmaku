@@ -6,6 +6,8 @@ import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.model.RoomDetail
+import io.github.jay41chen.danmaku.domain.model.PendingSend
+import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.domain.model.User
 import org.junit.Assert.assertEquals
@@ -24,16 +26,18 @@ class RoomReducerTest {
         content = loaded,
         input = input,
         availability = SendAvailability.Allowed,
+        selfId = 7,
     )
+
+    private fun pending(key: String, status: PendingSendStatus) = PendingSend(key, "a1", "c-$key", 7, status)
 
     private fun reduce(state: RoomUiState, msg: RoomMsg) = reduceRoom(state, msg)
 
     // ---- InputChanged ----
 
     @Test
-    fun inputChanged_setsInput_clearsSendError() {
-        val error = SendMessageResult.RateLimited(3)
-        val update = reduce(sendable("a").copy(sendError = error), RoomMsg.InputChanged("ab"))
+    fun inputChanged_setsInput() {
+        val update = reduce(sendable("a"), RoomMsg.InputChanged("ab"))
 
         assertEquals(sendable("ab"), update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
@@ -41,21 +45,43 @@ class RoomReducerTest {
 
     // ---- SendRequested ----
 
+    // 新行為：輸入框當下就清掉，並發出 SendMessage 命令（不再設 isSending）
     @Test
-    fun sendRequested_sendable_setsSendingAndEmitsSendMessage() {
-        val update = reduce(sendable("hi").copy(sendError = SendMessageResult.RoomNotFound), RoomMsg.SendRequested)
+    fun sendRequested_sendable_clearsInputAndEmitsSendMessage() {
+        val update = reduce(sendable("hi"), RoomMsg.SendRequested)
 
-        assertEquals(sendable("hi").copy(isSending = true, sendError = null), update.state)
-        assertEquals(listOf<RoomCommand>(RoomCommand.SendMessage("hi")), update.commands)
+        assertEquals(sendable(""), update.state)
+        assertEquals(listOf<RoomCommand>(RoomCommand.SendMessage("hi", 7)), update.commands)
     }
 
+    // selfId 不知道（null）時不送：沒有帳號可以記在待送紀錄上
     @Test
-    fun sendRequested_whileSending_isNoOp() {
-        val state = sendable("hi").copy(isSending = true)
+    fun sendRequested_noSelfId_isNoOp() {
+        val state = sendable("hi").copy(selfId = null)
         val update = reduce(state, RoomMsg.SendRequested)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
+    }
+
+    // 新行為：有 Sending 的待送紀錄時不能再送（取代舊的 isSending）
+    @Test
+    fun sendRequested_whilePendingSending_isNoOp() {
+        val state = sendable("hi").copy(pendingSends = listOf(pending("k1", PendingSendStatus.Sending)))
+        val update = reduce(state, RoomMsg.SendRequested)
+
+        assertEquals(state, update.state)
+        assertEquals(emptyList<RoomCommand>(), update.commands)
+    }
+
+    // Failed 的待送紀錄不擋送出
+    @Test
+    fun sendRequested_whilePendingFailed_stillSends() {
+        val failed = pending("k1", PendingSendStatus.Failed(SendMessageResult.RoomNotFound))
+        val update = reduce(sendable("hi").copy(pendingSends = listOf(failed)), RoomMsg.SendRequested)
+
+        assertEquals(sendable("").copy(pendingSends = listOf(failed)), update.state)
+        assertEquals(listOf<RoomCommand>(RoomCommand.SendMessage("hi", 7)), update.commands)
     }
 
     @Test
@@ -94,25 +120,98 @@ class RoomReducerTest {
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
-    // ---- SendFinished ----
+    // ---- PendingChanged / ResendRequested / DiscardRequested ----
 
     @Test
-    fun sendFinished_success_clearsInputAndSending() {
-        val state = sendable("hi").copy(isSending = true)
-        val update = reduce(state, RoomMsg.SendFinished(SendMessageResult.Success(msg(1))))
+    fun pendingChanged_replacesPendingSends_keepsOtherFields() {
+        val list = listOf(pending("k1", PendingSendStatus.Sending))
+        val update = reduce(sendable("draft"), RoomMsg.PendingChanged(list))
 
-        assertEquals(sendable("").copy(isSending = false), update.state)
+        assertEquals(sendable("draft").copy(pendingSends = list), update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
     @Test
-    fun sendFinished_error_setsSendErrorKeepsInput() {
-        val error = SendMessageResult.Failure(ApiError.NetworkError)
-        val state = sendable("hi").copy(isSending = true)
-        val update = reduce(state, RoomMsg.SendFinished(error))
+    fun resendRequested_emitsResendPending_stateUnchanged() {
+        val state = sendable("draft")
+        val update = reduce(state, RoomMsg.ResendRequested("k1"))
 
-        assertEquals(sendable("hi").copy(isSending = false, sendError = error), update.state)
+        assertEquals(state, update.state)
+        assertEquals(listOf<RoomCommand>(RoomCommand.ResendPending("k1")), update.commands)
+    }
+
+    @Test
+    fun resendRequested_whileAnotherSending_isNoOp() {
+        val state = sendable("draft").copy(
+            pendingSends = listOf(
+                pending("k1", PendingSendStatus.Sending),
+                pending("k2", PendingSendStatus.Failed(SendMessageResult.RoomNotFound)),
+            ),
+        )
+        val update = reduce(state, RoomMsg.ResendRequested("k2"))
+
+        assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
+    }
+
+    @Test
+    fun discardRequested_emitsDiscardPending_stateUnchanged() {
+        val state = sendable("draft")
+        val update = reduce(state, RoomMsg.DiscardRequested("k1"))
+
+        assertEquals(state, update.state)
+        assertEquals(listOf<RoomCommand>(RoomCommand.DiscardPending("k1")), update.commands)
+    }
+
+    // ---- visiblePendingSends（待送列的隱藏規則）----
+
+    @Test
+    fun visiblePendingSends_hidesPendingWhoseKeyIsInLoadedMessages() {
+        val delivered = msg(5).copy(idempotencyKey = "k1")
+        val state = sendable().copy(
+            content = RoomContent.Loaded(detail, listOf(msg(4), delivered)),
+            pendingSends = listOf(
+                pending("k1", PendingSendStatus.Sending),
+                pending("k2", PendingSendStatus.Sending),
+            ),
+        )
+
+        assertEquals(listOf("k2"), state.visiblePendingSends.map { it.key })
+    }
+
+    @Test
+    fun visiblePendingSends_noMatchingKey_showsAllInOrder() {
+        val state = sendable().copy(
+            content = RoomContent.Loaded(detail, listOf(msg(4).copy(idempotencyKey = "other"), msg(5))),
+            pendingSends = listOf(
+                pending("k1", PendingSendStatus.Sending),
+                pending("k2", PendingSendStatus.Failed(SendMessageResult.RoomNotFound)),
+            ),
+        )
+
+        assertEquals(listOf("k1", "k2"), state.visiblePendingSends.map { it.key })
+    }
+
+    @Test
+    fun visiblePendingSends_contentNotLoaded_showsAll() {
+        val state = sendable().copy(
+            content = RoomContent.Loading,
+            pendingSends = listOf(pending("k1", PendingSendStatus.Sending)),
+        )
+
+        assertEquals(listOf("k1"), state.visiblePendingSends.map { it.key })
+    }
+
+    // 隱藏只影響顯示：被藏起來的 Sending 仍擋住再次送出
+    @Test
+    fun hiddenPendingSending_stillBlocksSendEnabled() {
+        val state = sendable("hi").copy(
+            content = RoomContent.Loaded(detail, listOf(msg(5).copy(idempotencyKey = "k1"))),
+            pendingSends = listOf(pending("k1", PendingSendStatus.Sending)),
+        )
+
+        assertEquals(emptyList<PendingSend>(), state.visiblePendingSends)
+        assertEquals(false, state.sendEnabled)
     }
 
     // ---- RetryRequested ----
@@ -167,7 +266,7 @@ class RoomReducerTest {
         val state = RoomUiState(
             content = RoomContent.Loading,
             input = "draft",
-            isSending = true,
+            pendingSends = listOf(pending("k1", PendingSendStatus.Sending)),
             launchQueue = listOf(QueuedDanmaku(msg(1), 100L)),
             danmakuHiddenUserIds = setOf(9L),
             availability = SendAvailability.Allowed,

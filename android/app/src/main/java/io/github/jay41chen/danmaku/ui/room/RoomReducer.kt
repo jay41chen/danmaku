@@ -2,7 +2,8 @@ package io.github.jay41chen.danmaku.ui.room
 
 import io.github.jay41chen.danmaku.domain.model.CurrentUser
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
+import io.github.jay41chen.danmaku.domain.model.PendingSend
+import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 
 // 房間頁收到的所有事件：使用者操作、資料來源更新、送出結果、舞台回報
 internal sealed interface RoomMsg {
@@ -12,8 +13,14 @@ internal sealed interface RoomMsg {
     // 按送出
     data object SendRequested : RoomMsg
 
-    // 送出請求回來了
-    data class SendFinished(val result: SendMessageResult) : RoomMsg
+    // 這間房的待送紀錄有變動（整份 list）
+    data class PendingChanged(val pendingSends: List<PendingSend>) : RoomMsg
+
+    // 在失敗的待送列按重送
+    data class ResendRequested(val key: String) : RoomMsg
+
+    // 在待送列按刪除
+    data class DiscardRequested(val key: String) : RoomMsg
 
     // 在錯誤畫面按重試
     data object RetryRequested : RoomMsg
@@ -33,8 +40,14 @@ internal sealed interface RoomMsg {
 
 // reducer 要求外面去做的事（副作用）；reducer 本身不執行
 internal sealed interface RoomCommand {
-    // 把這段內容送到 server
-    data class SendMessage(val content: String) : RoomCommand
+    // 把這段內容送到 server；ownerUserId = 按送出當下的使用者 id（重送時也用這個帳號）
+    data class SendMessage(val content: String, val ownerUserId: Long) : RoomCommand
+
+    // 重送一筆失敗的待送紀錄
+    data class ResendPending(val key: String) : RoomCommand
+
+    // 刪掉一筆待送紀錄
+    data class DiscardPending(val key: String) : RoomCommand
 
     // 重新載入房間內容
     data object Reload : RoomCommand
@@ -57,7 +70,9 @@ internal fun reduceRoom(state: RoomUiState, msg: RoomMsg): RoomUpdate {
     return when (msg) {
         is RoomMsg.InputChanged -> state.onInputChanged(msg.text)
         RoomMsg.SendRequested -> state.onSendRequested()
-        is RoomMsg.SendFinished -> state.onSendFinished(msg.result)
+        is RoomMsg.PendingChanged -> RoomUpdate(state.copy(pendingSends = msg.pendingSends))
+        is RoomMsg.ResendRequested -> state.onResendRequested(msg.key)
+        is RoomMsg.DiscardRequested -> RoomUpdate(state, listOf(RoomCommand.DiscardPending(msg.key)))
         RoomMsg.RetryRequested -> state.onRetryRequested()
         is RoomMsg.ContentChanged -> state.onContentChanged(msg.content)
         is RoomMsg.UserChanged -> state.onUserChanged(msg.user)
@@ -73,44 +88,38 @@ internal fun reduceRoom(state: RoomUiState, msg: RoomMsg): RoomUpdate {
  */
 private fun RoomUiState.onInputChanged(text: String): RoomUpdate {
     return RoomUpdate(
-        state = this.copy(input = text, sendError = null),
+        state = this.copy(input = text),
         commands = emptyList(),
     )
 }
 
+/**
+ * 在失敗的待送列按重送。
+ *
+ * @param key 要重送的待送紀錄 key。
+ */
+private fun RoomUiState.onResendRequested(key: String): RoomUpdate {
+    // 一次只送一則：已有傳送中的就忽略重送（同 sendEnabled 的規則）
+    return if (pendingSends.any { it.status is PendingSendStatus.Sending }) {
+        RoomUpdate(this)
+    } else {
+        RoomUpdate(this, listOf(RoomCommand.ResendPending(key)))
+    }
+}
+
 /** 按下送出。 */
 private fun RoomUiState.onSendRequested(): RoomUpdate {
-    // 沿用 sendEnabled（和送出鈕同一條規則）；isSending 在同一次 update 設成 true，第二次點擊時 sendEnabled 已經是 false，不會重複送出
-    return if (sendEnabled) {
+    // 沿用 sendEnabled（和送出鈕同一條規則）；輸入框當下就清掉，內容交給命令送出，之後的狀態由待送紀錄呈現
+    // selfId 是按下當下的使用者；null（訪客或還不知道）不送，和 sendEnabled 的 Allowed 一致
+    val owner = selfId
+    return if (sendEnabled && owner != null) {
         RoomUpdate(
-            state = this.copy(
-                isSending = true,
-                sendError = null,
-            ),
-            commands = listOf(RoomCommand.SendMessage(this.input)),
+            state = this.copy(input = ""),
+            commands = listOf(RoomCommand.SendMessage(this.input, owner)),
         )
     } else {
         RoomUpdate(
             state = this,
-            commands = emptyList(),
-        )
-    }
-}
-
-/**
- * 送出請求回來了。
- *
- * @param result 送出的結果，成功或失敗。
- */
-private fun RoomUiState.onSendFinished(result: SendMessageResult): RoomUpdate {
-    return when (result) {
-        is SendMessageResult.Success -> RoomUpdate(
-            state = copy(isSending = false, input = ""),
-            commands = emptyList(),
-        )
-
-        is SendMessageResult.Error -> RoomUpdate(
-            state = copy(isSending = false, sendError = result),
             commands = emptyList(),
         )
     }

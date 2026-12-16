@@ -1,10 +1,7 @@
 package io.github.jay41chen.danmaku.domain.model
 
 sealed interface SendMessageResult {
-    // 發送成功（201）：帶回 server 存下的訊息
-    data class Success(val message: Message) : SendMessageResult
-
-    // 所有「沒發送成功」的結果；UI 的 sendError 欄位只收這一類
+    // PendingSendStatus.Failed 帶的失敗原因；UI 用它選文字
     sealed interface Error : SendMessageResult
 
     // 400 content_*：內容不合規定；code 給 UI 選字串

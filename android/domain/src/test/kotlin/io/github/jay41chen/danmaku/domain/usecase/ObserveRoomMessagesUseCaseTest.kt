@@ -1,8 +1,8 @@
 package io.github.jay41chen.danmaku.domain.usecase
 
 import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import io.github.jay41chen.danmaku.domain.repository.UserRepository
@@ -44,8 +44,13 @@ class ObserveRoomMessagesUseCaseTest {
             return flow
         }
 
-        override suspend fun send(publicId: String, content: String): SendMessageResult =
-            error("not used")
+        override suspend fun send(publicId: String, content: String, ownerUserId: Long): Unit = error("not used")
+
+        override suspend fun retry(key: String): Unit = error("not used")
+
+        override suspend fun discard(key: String): Unit = error("not used")
+
+        override fun pendingSends(publicId: String, userId: Long?): Flow<List<PendingSend>> = error("not used")
     }
 
     private val messageRepo = FakeMessageRepository()

@@ -1,8 +1,12 @@
 package io.github.jay41chen.danmaku.data.repository
 
+import io.github.jay41chen.danmaku.data.di.IdempotencyKeyGenerator
+import io.github.jay41chen.danmaku.data.local.InMemoryPendingSendLocalDataSource
+import io.github.jay41chen.danmaku.data.local.PendingSendLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.MessageApi
 import io.github.jay41chen.danmaku.data.remote.dto.MessageDto
 import io.github.jay41chen.danmaku.data.remote.dto.SendMessageRequest
+import io.github.jay41chen.danmaku.data.remote.interceptor.AccountTag
 import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeConfig
 import io.github.jay41chen.danmaku.data.remote.realtime.RoomEventSource
 import io.github.jay41chen.danmaku.data.remote.realtime.ServerFrame
@@ -10,13 +14,19 @@ import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
+import io.github.jay41chen.danmaku.domain.model.PendingSend
+import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
 import io.github.jay41chen.danmaku.domain.model.SendMessageResult
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -31,13 +41,14 @@ import org.junit.Test
 //   | Success(dtos)                     | Success(messages)，保留 server 順序（新的在前）|
 //   | Failure(Other("room_not_found"))  | NotFound                                     |
 //   | 其他 Failure（網路、Unavailable、Other(null)…）| Failure(error)                  |
-//   send（content 原樣送出，不 trim）：
-//   | ApiResult                                  | → SendMessageResult        |
-//   | Success(dto)                               | Success(message)           |
-//   | Failure(Other(code)) 且 code 以 "content_" 開頭 | InvalidContent(code)  |
-//   | Failure(Other("room_not_found"))           | RoomNotFound               |
-//   | Failure(RateLimited(s))                    | RateLimited(s)             |
-//   | 其他（Other("invalid_json")、Other(null)、Unauthorized、NetworkError、Unavailable） | Failure(error) |
+//   send（outbox）：send 只建立一筆 Sending 的待送紀錄並在 app scope 送出，deliver 依結果更新：
+//   | ApiResult                                  | → 待送紀錄 / 事件                                  |
+//   | Success(dto)                               | 先 emit Sent(message)，再移除紀錄                    |
+//   | Failure(Other(code)) 且 code 以 "content_" 開頭 | 紀錄變 Failed(InvalidContent(code))             |
+//   | Failure(Other("room_not_found"))           | Failed(RoomNotFound)                               |
+//   | Failure(RateLimited(s))                    | Failed(RateLimited(s))                             |
+//   | 其他（Other("invalid_json")、Other(null)、Unauthorized、NetworkError、Unavailable） | Failed(Failure(error)) |
+//   retry：只有存在且 Failed 的紀錄才會重送（同一個 key）；其他情況不發 request
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessageRepositoryImplTest {
 
@@ -51,9 +62,21 @@ class MessageRepositoryImplTest {
         private val historyResult: ApiResult<List<MessageDto>> = ApiResult.Success(emptyList()),
         private val sendResult: ApiResult<MessageDto> = ApiResult.Success(MessageDto(1, 1, "jay", "x")),
         private val historyGate: CompletableDeferred<Unit>? = null,
+        // 不為 null 時，send() 會先等它完成（模擬還在飛的 POST）
+        private val sendGate: CompletableDeferred<Unit>? = null,
     ) : MessageApi {
         var lastPublicId: String? = null
         var lastBody: SendMessageRequest? = null
+
+        // 每次 send() 收到的 Idempotency-Key（依呼叫順序）與 (publicId, content)
+        val sendKeys = mutableListOf<String>()
+
+        // 每次 send() 收到的 AccountTag 的 userId（依呼叫順序）
+        val sendOwners = mutableListOf<Long>()
+        val sendRequests = mutableListOf<Pair<String, String>>()
+
+        // 可以在兩次 send() 之間改；send() 回傳它
+        var currentSendResult: ApiResult<MessageDto> = sendResult
 
         // history() 被呼叫的次數；historyResult 可以在兩次呼叫之間改
         var historyCalls = 0
@@ -77,10 +100,19 @@ class MessageRepositoryImplTest {
             return currentHistoryResult
         }
 
-        override suspend fun send(publicId: String, body: SendMessageRequest): ApiResult<MessageDto> {
+        override suspend fun send(
+            publicId: String,
+            body: SendMessageRequest,
+            idempotencyKey: String,
+            accountTag: AccountTag,
+        ): ApiResult<MessageDto> {
+            sendOwners += accountTag.userId
             lastPublicId = publicId
             lastBody = body
-            return sendResult
+            sendKeys += idempotencyKey
+            sendRequests += publicId to body.content
+            sendGate?.await()
+            return currentSendResult
         }
     }
 
@@ -111,14 +143,33 @@ class MessageRepositoryImplTest {
         joinTimeoutMillis = 5_000L,
     )
 
-    private fun repo(api: MessageApi, source: RoomEventSource = FakeRoomEventSource()) =
-        MessageRepositoryImpl(api, source, testConfig)
+    // 依序給固定的 key；用完還要就丟錯，免得測試悄悄拿到沒預期的 key
+    private class FixedKeys(vararg keys: String) : IdempotencyKeyGenerator {
+        private val queue = ArrayDeque(keys.toList())
+        override fun newKey(): String = queue.removeFirst()
+    }
 
-    private suspend fun sendWith(result: ApiResult<MessageDto>): SendMessageResult =
-        repo(FakeMessageApi(sendResult = result)).send("p1", "hi")
+    // app scope 用 backgroundScope：和真的 @ApplicationScope 一樣，不屬於呼叫 send 的那個 coroutine
+    private fun TestScope.repo(
+        api: MessageApi,
+        source: RoomEventSource = FakeRoomEventSource(),
+        store: PendingSendLocalDataSource = InMemoryPendingSendLocalDataSource(),
+        keys: IdempotencyKeyGenerator = FixedKeys("k1", "k2", "k3"),
+        scope: CoroutineScope = backgroundScope,
+        config: RealtimeConfig = testConfig,
+    ) = MessageRepositoryImpl(api, source, config, store, keys, scope)
 
-    private suspend fun historyWith(result: ApiResult<List<MessageDto>>): RoomMessagesResult =
+    private suspend fun TestScope.historyWith(result: ApiResult<List<MessageDto>>): RoomMessagesResult =
         repo(FakeMessageApi(historyResult = result)).history("p1")
+
+    // 送一則（key 固定 k1），跑完送出，回傳之後那筆紀錄的狀態；成功時紀錄已被移除 → null
+    private suspend fun TestScope.sendAndSettle(result: ApiResult<MessageDto>): PendingSend? {
+        val store = InMemoryPendingSendLocalDataSource()
+        val repo = repo(FakeMessageApi(sendResult = result), store = store)
+        repo.send("p1", "hi", 7)
+        runCurrent()
+        return store.get("k1")
+    }
 
     @Test
     fun history_success_keepsServerOrderAndMaps() = runTest {
@@ -156,42 +207,171 @@ class MessageRepositoryImplTest {
         assertEquals("abc", api.lastPublicId)
     }
 
+    // ---- send / retry / deliver（outbox）----
+
+    private fun failed(error: SendMessageResult.Error) = PendingSendStatus.Failed(error)
+
+    // send 馬上建立 Sending 紀錄（用產生的 key），並帶著 Idempotency-Key 送出；content 不 trim
     @Test
-    fun send_success_mapsMessage() = runTest {
+    fun send_addsSendingRecordAndPostsWithKey() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val store = InMemoryPendingSendLocalDataSource()
+        val api = FakeMessageApi(sendGate = gate)
+        val repo = repo(api, store = store)
+
+        repo.send("abc", "  hi  ", 7)
+        runCurrent()
+
         assertEquals(
-            SendMessageResult.Success(Message(9, 7, "jay", "hi")),
-            sendWith(ApiResult.Success(MessageDto(9, 7, "jay", "hi"))),
+            listOf(PendingSend("k1", "abc", "  hi  ", 7, PendingSendStatus.Sending)),
+            repo.pendingSends("abc", 7).first(),
         )
+        assertEquals(listOf("k1"), api.sendKeys)
+        assertEquals(listOf("abc" to "  hi  "), api.sendRequests)
+    }
+
+    // 每次 send 用新的 key
+    @Test
+    fun send_twice_usesDifferentKeys() = runTest {
+        val api = FakeMessageApi()
+        val repo = repo(api)
+
+        repo.send("p1", "a", 7)
+        repo.send("p1", "b", 7)
+        runCurrent()
+
+        assertEquals(listOf("k1", "k2"), api.sendKeys)
+    }
+
+    // pendingSends 只給這間房的
+    @Test
+    fun pendingSends_onlyThatRoom() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val repo = repo(FakeMessageApi(sendGate = gate))
+
+        repo.send("p1", "a", 7)
+        repo.send("p2", "b", 7)
+        runCurrent()
+
+        assertEquals(listOf("k1"), repo.pendingSends("p1", 7).first().map { it.key })
+        assertEquals(listOf("k2"), repo.pendingSends("p2", 7).first().map { it.key })
+    }
+
+    // pendingSends 只給這個帳號的；null（訪客）= 空
+    @Test
+    fun pendingSends_filtersByOwner_nullIsEmpty() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val repo = repo(FakeMessageApi(sendGate = gate))
+
+        repo.send("p1", "a", 7)
+        repo.send("p1", "b", 8)
+        runCurrent()
+
+        assertEquals(listOf("k1"), repo.pendingSends("p1", 7).first().map { it.key })
+        assertEquals(listOf("k2"), repo.pendingSends("p1", 8).first().map { it.key })
+        assertEquals(emptyList<PendingSend>(), repo.pendingSends("p1", 99).first())
+        assertEquals(emptyList<PendingSend>(), repo.pendingSends("p1", null).first())
+    }
+
+    // deliver 帶 AccountTag(owner)：用按送出的帳號的 token，不是目前使用中的帳號
+    @Test
+    fun send_attachesAccountTagOfOwner() = runTest {
+        val api = FakeMessageApi()
+        val repo = repo(api)
+
+        repo.send("p1", "hi", 42)
+        runCurrent()
+
+        assertEquals(listOf(42L), api.sendOwners)
+    }
+
+    // 重送也用原本的帳號（「切換帳號」後 retry 仍是 owner）
+    @Test
+    fun retry_afterSwitchingAccount_stillUsesOwnerTag() = runTest {
+        val store = InMemoryPendingSendLocalDataSource()
+        val api = FakeMessageApi(sendResult = ApiResult.Failure(ApiError.NetworkError))
+        val repo = repo(api, store = store)
+        repo.send("p1", "hi", 42)
+        runCurrent()
+        // 帳號 99 此刻是目前使用者，看不到這筆；但 key 直接 retry 時仍用 owner 的 tag
+        assertEquals(emptyList<PendingSend>(), repo.pendingSends("p1", 99).first())
+
+        repo.retry("k1")
+        runCurrent()
+
+        assertEquals(listOf(42L, 42L), api.sendOwners)
     }
 
     @Test
-    fun send_contentCodes_areInvalidContent() = runTest {
+    fun deliver_success_removesRecord() = runTest {
+        assertEquals(null, sendAndSettle(ApiResult.Success(MessageDto(9, 7, "jay", "hi"))))
+    }
+
+    // 成功：Sent 事件要在紀錄移除「之前」就已經送到 roomMessages 的 collector（短暫兩個都顯示，好過短暫兩個都沒有）
+    @Test
+    fun deliver_success_emitsSentBeforeRemovingRecord() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val inner = InMemoryPendingSendLocalDataSource()
+        val results = mutableListOf<RoomMessagesResult>()
+        // 移除當下 collector 已經收到的 list 長度
+        var resultsWhenRemoved: Int? = null
+        val store = object : PendingSendLocalDataSource by inner {
+            override suspend fun remove(key: String) {
+                resultsWhenRemoved = results.size
+                inner.remove(key)
+            }
+        }
+        val repo = repo(
+            FakeMessageApi(sendResult = ApiResult.Success(dto(5)), sendGate = gate),
+            store = store,
+        )
+        // Unconfined：emit 一發出 collector 就在同一個呼叫裡收下，才能比較先後
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { repo.roomMessages("p1", null).toList(results) }
+        runCurrent()
+        val before = results.size
+
+        repo.send("p1", "x", 7)
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(before + 1, resultsWhenRemoved)
+        assertEquals(success(5).messages, messagesOf(results.last()))
+    }
+
+    @Test
+    fun deliver_contentCodes_markFailedInvalidContent() = runTest {
         listOf("content_empty", "content_too_long", "content_invalid").forEach { code ->
-            assertEquals(
-                SendMessageResult.InvalidContent(code),
-                sendWith(ApiResult.Failure(ApiError.Other(code))),
+            val store = InMemoryPendingSendLocalDataSource()
+            val repo = repo(
+                FakeMessageApi(sendResult = ApiResult.Failure(ApiError.Other(code))),
+                store = store,
+                keys = FixedKeys("k1"),
             )
+            repo.send("p1", "hi", 7)
+            runCurrent()
+            assertEquals(failed(SendMessageResult.InvalidContent(code)), store.get("k1")?.status)
         }
     }
 
     @Test
-    fun send_roomNotFound() = runTest {
+    fun deliver_roomNotFound_marksFailed() = runTest {
         assertEquals(
-            SendMessageResult.RoomNotFound,
-            sendWith(ApiResult.Failure(ApiError.Other("room_not_found"))),
+            PendingSend("k1", "p1", "hi", 7, failed(SendMessageResult.RoomNotFound)),
+            sendAndSettle(ApiResult.Failure(ApiError.Other("room_not_found"))),
         )
     }
 
     @Test
-    fun send_rateLimited() = runTest {
+    fun deliver_rateLimited_marksFailedWithSeconds() = runTest {
         assertEquals(
-            SendMessageResult.RateLimited(12),
-            sendWith(ApiResult.Failure(ApiError.RateLimited(12))),
+            PendingSend("k1", "p1", "hi", 7, failed(SendMessageResult.RateLimited(12))),
+            sendAndSettle(ApiResult.Failure(ApiError.RateLimited(12))),
         )
     }
 
     @Test
-    fun send_otherFailures_passThrough() = runTest {
+    fun deliver_otherFailures_markFailedWithError() = runTest {
         listOf(
             ApiError.Other("invalid_json"),
             ApiError.Other(null),
@@ -199,18 +379,144 @@ class MessageRepositoryImplTest {
             ApiError.NetworkError,
             ApiError.Unavailable,
         ).forEach { error ->
-            assertEquals(SendMessageResult.Failure(error), sendWith(ApiResult.Failure(error)))
+            assertEquals(
+                failed(SendMessageResult.Failure(error)),
+                sendAndSettle(ApiResult.Failure(error))?.status,
+            )
         }
     }
 
-    // content 不 trim、不改動；path 用傳入的 publicId
+    // 失敗時不發 Sent：roomMessages 不會多出東西
     @Test
-    fun send_passesContentUnchangedAndUsesPublicId() = runTest {
-        val api = FakeMessageApi()
-        repo(api).send("abc", "  hi  ")
+    fun deliver_failure_emitsNoSent() = runTest {
+        val repo = repo(FakeMessageApi(sendResult = ApiResult.Failure(ApiError.NetworkError)))
+        val results = mutableListOf<RoomMessagesResult>()
+        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        runCurrent()
+        val countBefore = results.size
 
-        assertEquals("  hi  ", api.lastBody?.content)
-        assertEquals("abc", api.lastPublicId)
+        repo.send("p1", "x", 7)
+        runCurrent()
+
+        assertEquals(countBefore, results.size)
+    }
+
+    // retry：Failed 的紀錄用同一個 key 再送，並且先變 Sending
+    @Test
+    fun retry_failedRecord_reusesKeyAndGoesSending() = runTest {
+        val store = InMemoryPendingSendLocalDataSource()
+        val api = FakeMessageApi(sendResult = ApiResult.Failure(ApiError.NetworkError))
+        val repo = repo(api, store = store)
+        repo.send("p1", "hi", 7)
+        runCurrent()
+        assertEquals(failed(SendMessageResult.Failure(ApiError.NetworkError)), store.get("k1")?.status)
+        val gate = CompletableDeferred<Unit>()
+        val api2 = FakeMessageApi(sendGate = gate)
+        val retryRepo = repo(api2, store = store)
+
+        retryRepo.retry("k1")
+        runCurrent()
+
+        assertEquals(PendingSendStatus.Sending, store.get("k1")?.status)
+        assertEquals(listOf("k1"), api2.sendKeys)
+        assertEquals(listOf("p1" to "hi"), api2.sendRequests)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(null, store.get("k1"))
+    }
+
+    // retry 又失敗：回到 Failed（新的錯誤）
+    @Test
+    fun retry_failsAgain_backToFailed() = runTest {
+        val store = InMemoryPendingSendLocalDataSource()
+        val api = FakeMessageApi(sendResult = ApiResult.Failure(ApiError.NetworkError))
+        val repo = repo(api, store = store)
+        repo.send("p1", "hi", 7)
+        runCurrent()
+        api.currentSendResult = ApiResult.Failure(ApiError.RateLimited(5))
+
+        repo.retry("k1")
+        runCurrent()
+
+        assertEquals(failed(SendMessageResult.RateLimited(5)), store.get("k1")?.status)
+        assertEquals(listOf("k1", "k1"), api.sendKeys)
+    }
+
+    // 不存在的 key、或不是 Failed（還在 Sending）：什麼都不做、不發 request
+    @Test
+    fun retry_unknownOrSendingKey_doesNothing() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val api = FakeMessageApi(sendGate = gate)
+        val repo = repo(api)
+        repo.send("p1", "hi", 7)
+        runCurrent()
+        assertEquals(listOf("k1"), api.sendKeys)
+
+        repo.retry("nope")
+        repo.retry("k1")
+        runCurrent()
+
+        assertEquals(listOf("k1"), api.sendKeys)
+        assertEquals(listOf(PendingSendStatus.Sending), repo.pendingSends("p1", 7).first().map { it.status })
+    }
+
+    // 連續兩次 retry 同一筆 Failed 紀錄：只有第一次拿到「Failed → Sending」，只發一個 POST
+    @Test
+    fun retry_twiceBackToBack_postsOnce() = runTest {
+        val store = InMemoryPendingSendLocalDataSource()
+        val api = FakeMessageApi(sendResult = ApiResult.Failure(ApiError.NetworkError))
+        val repo = repo(api, store = store)
+        repo.send("p1", "hi", 7)
+        runCurrent()
+        assertEquals(listOf("k1"), api.sendKeys)
+
+        repo.retry("k1")
+        repo.retry("k1")
+        runCurrent()
+
+        assertEquals(listOf("k1", "k1"), api.sendKeys)
+    }
+
+    // 呼叫端的 coroutine 被取消（例如離開房間）：POST 照樣跑完、紀錄照樣被移除
+    @Test
+    fun send_callerCancelled_deliveryStillCompletes() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val store = InMemoryPendingSendLocalDataSource()
+        val api = FakeMessageApi(sendResult = ApiResult.Success(dto(5)), sendGate = gate)
+        val repo = repo(api, store = store)
+        val caller = launch { repo.send("p1", "hi", 7) }
+        runCurrent()
+        assertEquals(listOf("k1"), api.sendKeys)
+
+        caller.cancel()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(null, store.get("k1"))
+    }
+
+    @Test
+    fun discard_removesRecord() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val repo = repo(FakeMessageApi(sendGate = gate))
+        repo.send("p1", "hi", 7)
+        runCurrent()
+
+        repo.discard("k1")
+
+        assertEquals(emptyList<PendingSend>(), repo.pendingSends("p1", 7).first())
+    }
+
+    @Test
+    fun discard_unknownKey_doesNothing() = runTest {
+        val repo = repo(FakeMessageApi(sendGate = CompletableDeferred()))
+        repo.send("p1", "hi", 7)
+        runCurrent()
+
+        repo.discard("nope")
+
+        assertEquals(listOf("k1"), repo.pendingSends("p1", 7).first().map { it.key })
     }
 
     // --- roomMessages：同一個 repo instance 同時給 send 與 roomMessages 用 ---
@@ -268,7 +574,7 @@ class MessageRepositoryImplTest {
         backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
-        launch { repo.send("p1", "x") }
+        launch { repo.send("p1", "x", 7) }
         runCurrent()
 
         assertEquals(success(1, 5).messages, messagesOf(results.last()))
@@ -287,7 +593,7 @@ class MessageRepositoryImplTest {
         runCurrent()
         val countBefore = results.size
 
-        launch { repo.send("p2", "x") }
+        launch { repo.send("p2", "x", 7) }
         runCurrent()
 
         assertEquals(success(1).messages, messagesOf(results.last()))
@@ -307,7 +613,7 @@ class MessageRepositoryImplTest {
         runCurrent()
         val countBefore = results.size
 
-        launch { repo.send("p1", "x") }
+        launch { repo.send("p1", "x", 7) }
         runCurrent()
 
         assertEquals(countBefore, results.size)
@@ -325,7 +631,7 @@ class MessageRepositoryImplTest {
         backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
         runCurrent()
 
-        launch { repo.send("p1", "x") }
+        launch { repo.send("p1", "x", 7) }
         runCurrent()
 
         assertEquals(success(5).messages, messagesOf(results.last()))
@@ -348,7 +654,7 @@ class MessageRepositoryImplTest {
         runCurrent()
 
         // send 會卡在 emit，直到 collector 接收；這是預期的
-        launch { repo.send("p1", "x") }
+        launch { repo.send("p1", "x", 7) }
         runCurrent()
 
         gate.complete(Unit)
@@ -358,12 +664,16 @@ class MessageRepositoryImplTest {
         assertEquals(success(1, 5).messages, messagesOf(results.last()))
     }
 
-    // 沒有人在 collect roomMessages 時，send 不能卡住
+    // 沒有人在 collect roomMessages 時，送出不能卡住：紀錄照樣被移除
     @Test
-    fun send_withoutCollector_returnsSuccess() = runTest {
-        val repo = repo(FakeMessageApi(sendResult = ApiResult.Success(dto(5))))
+    fun send_withoutCollector_stillCompletes() = runTest {
+        val store = InMemoryPendingSendLocalDataSource()
+        val repo = repo(FakeMessageApi(sendResult = ApiResult.Success(dto(5))), store = store)
 
-        assertEquals(SendMessageResult.Success(msg(5)), repo.send("p1", "x"))
+        repo.send("p1", "x", 7)
+        runCurrent()
+
+        assertEquals(null, store.get("k1"))
     }
 
     // --- roomMessages 加上 WebSocket 事件 ---
@@ -454,7 +764,7 @@ class MessageRepositoryImplTest {
             )
         )
 
-        launch { ws.repo.send("p1", "x") }
+        launch { ws.repo.send("p1", "x", 7) }
         runCurrent()
         ws.source.emit(ServerFrame.NewMessage(msg(5)))
         runCurrent()
@@ -899,7 +1209,7 @@ class MessageRepositoryImplTest {
         val attempts = mutableListOf<Int>()
         val config = testConfig.copy(backoff = { attempt -> attempts += attempt; 1_000L })
         val api = FakeMessageApi(historyResult = ApiResult.Failure(ApiError.NetworkError))
-        val repo = MessageRepositoryImpl(api, FakeRoomEventSource(), config)
+        val repo = repo(api, config = config)
         collectRoom(repo)
 
         advanceTimeBy(10_000)

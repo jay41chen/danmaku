@@ -47,6 +47,23 @@ class RealtimeFramesTest {
         )
     }
 
+    // 帶 idempotency_key 的 message frame：key 進 domain Message
+    @Test
+    fun decode_messageWithIdempotencyKey_carriesKey() {
+        val text = """{"type":"message","payload":{"id":7,"user_id":3,"username":"amy","content":"hi","idempotency_key":"k-1"}}"""
+        assertEquals(
+            ServerFrame.NewMessage(Message(id = 7, userId = 3, username = "amy", content = "hi", idempotencyKey = "k-1")),
+            decodeServerFrame(json, text),
+        )
+    }
+
+    // 沒帶 key 的 frame：idempotencyKey 為 null（已由上面 decode_message_returnsNewMessage 涵蓋預設值，這裡明確檢查）
+    @Test
+    fun decode_messageWithoutIdempotencyKey_isNull() {
+        val text = """{"type":"message","payload":{"id":7,"user_id":3,"username":"amy","content":"hi"}}"""
+        assertEquals(null, (decodeServerFrame(json, text) as ServerFrame.NewMessage).message.idempotencyKey)
+    }
+
     @Test
     fun decode_messageWithNullUser_returnsNewMessageWithNulls() {
         val text = """{"type":"message","payload":{"id":8,"user_id":null,"username":null,"content":"anon"}}"""
