@@ -1,6 +1,6 @@
 # 0038 — Android naming conventions: a name says what the thing is and does, one action keeps one word across layers, and one word means one thing
 
-**Status**: Accepted (2026-12-16). Android only; the server was not reviewed in this pass. Names in earlier ADRs
+**Status**: Accepted (2026-12-16); follow-up on one source for the account state added the same day. Android only; the server was not reviewed in this pass. Names in earlier ADRs
 (0029, 0030, 0033, 0034, 0036, 0037) are left as written; the rename table below maps old names to new ones.
 
 ## Context
@@ -82,5 +82,29 @@ assistant instructions; this ADR holds the project-specific rules.
   passed; a Judge checked the diff for behaviour changes and found none.
 - Hilt kept generated classes for the old names; `./gradlew :app:clean` was needed after renames that touch injected
   types.
-- Not done here: whether "logged in" should have one source (`AuthRepository.isLoggedIn` duplicates
-  `UserRepository.accountState`) is the next refactor (single source of truth). The server was not reviewed.
+- The server was not reviewed.
+
+## Follow-up: one source for the account state (2026-12-16)
+
+"Is anyone logged in" had two APIs derived from the same `AccountLocalDataSource.current`:
+`AuthRepository.isLoggedIn` (used only by `MainViewModel`) and `UserRepository.accountState`. The rule
+"account → user id" was also written three times (`RoomViewModel`, `ObserveRoomMessagesUseCase`, `RoomReducer`).
+
+| Change | Why |
+|---|---|
+| Deleted `AuthRepository.isLoggedIn` and `ObserveLoggedInUseCase`; `MainViewModel` maps `ObserveAccountStateUseCase` to `SessionState` | One question, one API. `SessionState` stays because the app shell also needs `Loading` (DataStore not read yet). |
+| `SessionState.LoggedOut` → `Guest` | Same word as `AccountState.Guest`. |
+| `val AccountState.userId: Long?` in domain, used by the three call sites | The mapping lives in one place; a new account state is handled once. |
+| `LoginUiState.isLoggedIn` → `loginSucceeded` | It is a one-shot "this request succeeded" flag, not "is anyone logged in". The `LoginRoute` callback `onLoggedIn` became `onLoginSucceeded`, so the chain reads `loginSucceeded` → `onLoginSucceeded` → `NavEvent.LoginSucceeded`. |
+
+Behaviour is unchanged: switching from account A to B now reaches `MainViewModel` as a new value, but both map to
+`SessionState.LoggedIn` and the `StateFlow` drops the equal value, so `NavEvent.SessionChanged` is not sent again.
+
+Considered and not done: the Room screen subscribes to the account state in three places. When the identity changes
+inside a room (a guest logs in from the room, or the active account expires), the sender id, send button and outbox
+rows switch immediately, while the message list switches only after the new identity's history GET returns. Until
+then it shows the previous identity's view, which differs only in shadow-banned messages. A single subscription in
+the ViewModel would not remove this gap (the GET still takes a round trip); hiding the gap means either delaying
+the send button or clearing the list to `Loading`, both worse for the common case where the two lists are identical.
+Recorded in the ROADMAP backlog: clear the list on identity change once content depends on identity (e.g. private
+rooms) or devices are shared between people.
