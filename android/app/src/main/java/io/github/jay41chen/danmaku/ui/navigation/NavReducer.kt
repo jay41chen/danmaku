@@ -57,7 +57,7 @@ private fun openCreateRoom(stack: List<AppKey>, session: SessionState): List<App
         when (session) {
             SessionState.LoggedIn -> stack + AppKey.CreateRoom
             SessionState.Loading -> null
-            SessionState.LoggedOut -> stack + AppKey.Login(AppKey.CreateRoom)
+            SessionState.Guest -> stack + AppKey.Login(AppKey.CreateRoom)
         }
     } else {
         null
@@ -85,7 +85,7 @@ private fun loginSucceeded(stack: List<AppKey>): List<AppKey>? {
     return stack.dropLast(1) + listOfNotNull(login.redirectTo)
 }
 
-// 狀態：session 改變或畫面重建時對一下 stack；Loading 不動；LoggedOut 移除受保護頁面；LoggedIn 不動（離開 Login 由 LoginSucceeded 負責）
+// 狀態：session 改變或畫面重建時對一下 stack；Loading 不動；Guest 移除受保護頁面；LoggedIn 不動（離開 Login 由 LoginSucceeded 負責）
 private fun syncSession(stack: List<AppKey>, session: SessionState): List<AppKey>? {
     return when (session) {
         // Loading 不動（還不知道登入狀態）。
@@ -94,7 +94,7 @@ private fun syncSession(stack: List<AppKey>, session: SessionState): List<AppKey
         SessionState.Loading,
         SessionState.LoggedIn -> null
 
-        SessionState.LoggedOut -> {
+        SessionState.Guest -> {
             // 移除所有 `requiresLogin` 的頁面
             val kept = stack.filterNot { it.requiresLogin }
             if (kept.size == stack.size) {

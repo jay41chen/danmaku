@@ -6,10 +6,10 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
-import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.model.RoomResult
+import io.github.jay41chen.danmaku.domain.model.userId
 import io.github.jay41chen.danmaku.domain.usecase.DiscardPendingSendUseCase
 import io.github.jay41chen.danmaku.domain.usecase.GetRoomUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountStateUseCase
@@ -196,12 +196,7 @@ class RoomViewModel @AssistedInject constructor(
     private fun pendingSendsOfCurrentAccount(): Flow<List<PendingSend>> {
         return observeAccountState.run()
             // Guest 要轉成 null 往下傳、不能過濾掉：登出時下游要收到 null 才會切到空的 list，過濾掉會留著上一個帳號的待送列
-            .map { accountState ->
-                when (accountState) {
-                    is AccountState.LoggedIn -> accountState.user.id
-                    AccountState.Guest -> null
-                }
-            }
+            .map { it.userId }
             // 比對的是 id：同一個人的 AccountState 再 emit（例如改暱稱）不重新訂閱
             .distinctUntilChanged()
             // 換人時取消舊帳號的訂閱再訂新的（RxJava 的 switchMap）；flatMapMerge 會讓兩個帳號的 list 同時活著、互相蓋掉

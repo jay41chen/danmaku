@@ -4,6 +4,7 @@ import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
+import io.github.jay41chen.danmaku.domain.model.userId
 
 // 房間頁收到的所有事件：使用者操作、資料來源更新、送出結果、舞台回報
 internal sealed interface RoomMsg {
@@ -153,14 +154,14 @@ private fun RoomUiState.onContentChanged(content: RoomContent): RoomUpdate {
  * @param accountState 目前的帳號狀態，已登入或訪客。
  */
 private fun RoomUiState.onAccountChanged(accountState: AccountState): RoomUpdate {
-    val (availability, id) = when (accountState) {
-        AccountState.Guest -> SendAvailability.LoginRequired to null
-        is AccountState.LoggedIn -> SendAvailability.Allowed to accountState.user.id
+    val availability = when (accountState) {
+        AccountState.Guest -> SendAvailability.LoginRequired
+        is AccountState.LoggedIn -> SendAvailability.Allowed
     }
     return RoomUpdate(
         state = this.copy(
             availability = availability,
-            selfId = id,
+            selfId = accountState.userId,
         ),
         commands = emptyList(),
     )

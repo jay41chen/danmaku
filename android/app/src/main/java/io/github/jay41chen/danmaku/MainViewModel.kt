@@ -3,10 +3,11 @@ package io.github.jay41chen.danmaku
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.ExpiredLogin
 import io.github.jay41chen.danmaku.domain.usecase.DismissExpiredLoginUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountStateUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveExpiredLoginUseCase
-import io.github.jay41chen.danmaku.domain.usecase.ObserveLoggedInUseCase
 import io.github.jay41chen.danmaku.ui.session.SessionState
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -16,12 +17,12 @@ import javax.inject.Inject
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
-    observeLoggedIn: ObserveLoggedInUseCase,
+    observeAccountState: ObserveAccountStateUseCase,
     observeExpiredLogin: ObserveExpiredLoginUseCase,
     private val dismissExpiredLogin: DismissExpiredLoginUseCase,
 ) : ViewModel() {
     val session: StateFlow<SessionState> =
-        observeLoggedIn.run().map { stateMapper(it) }
+        observeAccountState.run().map { stateMapper(it) }
             .stateIn(
                 scope = viewModelScope,
                 initialValue = SessionState
@@ -37,7 +38,10 @@ class MainViewModel @Inject constructor(
         dismissExpiredLogin.run(userId)
     }
 
-    private fun stateMapper(isLoggedIn: Boolean): SessionState {
-        return if (isLoggedIn) SessionState.LoggedIn else SessionState.LoggedOut
+    private fun stateMapper(accountState: AccountState): SessionState {
+        return when (accountState) {
+            AccountState.Guest -> SessionState.Guest
+            is AccountState.LoggedIn -> SessionState.LoggedIn
+        }
     }
 }

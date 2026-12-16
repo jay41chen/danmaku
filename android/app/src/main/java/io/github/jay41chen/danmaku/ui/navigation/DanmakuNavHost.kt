@@ -60,7 +60,7 @@ private fun EntryProviderScope<AppKey>.appEntries(onEvent: (NavEvent) -> Unit) {
     entry<AppKey.Login> {
         LoginRoute(
             onBack = { onEvent(NavEvent.Back) },
-            onLoggedIn = { onEvent(NavEvent.LoginSucceeded) },
+            onLoginSucceeded = { onEvent(NavEvent.LoginSucceeded) },
         )
     }
     entry<AppKey.Home> {

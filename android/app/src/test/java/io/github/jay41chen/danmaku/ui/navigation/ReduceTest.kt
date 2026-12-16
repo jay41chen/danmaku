@@ -40,7 +40,7 @@ class ReduceTest {
     fun `Back pops Login and stays guest`() {
         assertEquals(
             listOf(home),
-            run(listOf(home, AppKey.Login(createRoom)), NavEvent.Back, SessionState.LoggedOut),
+            run(listOf(home, AppKey.Login(createRoom)), NavEvent.Back, SessionState.Guest),
         )
     }
 
@@ -63,7 +63,7 @@ class ReduceTest {
     fun `OpenRoom from Home pushes Room for a guest`() {
         assertEquals(
             listOf(home, roomA),
-            run(listOf(home), NavEvent.OpenRoom("a"), SessionState.LoggedOut),
+            run(listOf(home), NavEvent.OpenRoom("a"), SessionState.Guest),
         )
     }
 
@@ -82,7 +82,7 @@ class ReduceTest {
     // 頂端不是 Home（登入頁）
     @Test
     fun `OpenRoom is ignored when Login is on top`() {
-        assertNull(run(listOf(home, AppKey.Login()), NavEvent.OpenRoom("a"), SessionState.LoggedOut))
+        assertNull(run(listOf(home, AppKey.Login()), NavEvent.OpenRoom("a"), SessionState.Guest))
     }
 
     // ---- RoomCreated ----
@@ -121,10 +121,10 @@ class ReduceTest {
 
     // 訪客：先去登入頁，登入後接著去建立房間頁
     @Test
-    fun `OpenCreateRoom when LoggedOut from Home pushes Login with redirect`() {
+    fun `OpenCreateRoom when Guest from Home pushes Login with redirect`() {
         assertEquals(
             listOf(home, AppKey.Login(redirectTo = createRoom)),
-            run(listOf(home), NavEvent.OpenCreateRoom, SessionState.LoggedOut),
+            run(listOf(home), NavEvent.OpenCreateRoom, SessionState.Guest),
         )
     }
 
@@ -153,7 +153,7 @@ class ReduceTest {
             run(
                 listOf(home, AppKey.Login(createRoom)),
                 NavEvent.OpenCreateRoom,
-                SessionState.LoggedOut,
+                SessionState.Guest,
             )
         )
     }
@@ -162,19 +162,19 @@ class ReduceTest {
 
     // 訪客在 Home 按「登入」
     @Test
-    fun `OpenLogin when LoggedOut from Home pushes Login`() {
+    fun `OpenLogin when Guest from Home pushes Login`() {
         assertEquals(
             listOf(home, AppKey.Login()),
-            run(listOf(home), NavEvent.OpenLogin, SessionState.LoggedOut),
+            run(listOf(home), NavEvent.OpenLogin, SessionState.Guest),
         )
     }
 
     // 訪客在房間頁也能開登入頁（B1 會用）
     @Test
-    fun `OpenLogin when LoggedOut from Room pushes Login`() {
+    fun `OpenLogin when Guest from Room pushes Login`() {
         assertEquals(
             listOf(home, roomA, AppKey.Login()),
-            run(listOf(home, roomA), NavEvent.OpenLogin, SessionState.LoggedOut),
+            run(listOf(home, roomA), NavEvent.OpenLogin, SessionState.Guest),
         )
     }
 
@@ -182,7 +182,7 @@ class ReduceTest {
     @Test
     fun `OpenLogin is ignored when Login is already on top`() {
         assertNull(
-            run(listOf(home, AppKey.Login()), NavEvent.OpenLogin, SessionState.LoggedOut)
+            run(listOf(home, AppKey.Login()), NavEvent.OpenLogin, SessionState.Guest)
         )
     }
 
@@ -242,12 +242,12 @@ class ReduceTest {
         assertNull(run(listOf(home, roomA), NavEvent.LoginSucceeded))
     }
 
-    // 離開登入頁只看 stack、不看 session：session 還是 LoggedOut（本機清單的更新晚一步）時，LoginSucceeded 照樣 pop Login 並導向 redirect
+    // 離開登入頁只看 stack、不看 session：session 還是 Guest（本機清單的更新晚一步）時，LoginSucceeded 照樣 pop Login 並導向 redirect
     @Test
     fun `LoginSucceeded ignores session and pops Login then pushes redirect`() {
         assertEquals(
             listOf(home, createRoom),
-            run(listOf(home, AppKey.Login(createRoom)), NavEvent.LoginSucceeded, SessionState.LoggedOut),
+            run(listOf(home, AppKey.Login(createRoom)), NavEvent.LoginSucceeded, SessionState.Guest),
         )
     }
 
@@ -283,43 +283,43 @@ class ReduceTest {
         assertNull(sync(listOf(home, roomA), SessionState.LoggedIn))
     }
 
-    // ---- SessionChanged(LoggedOut) ----
+    // ---- SessionChanged(Guest) ----
 
     // 登出：需要登入的頁面被丟掉
     @Test
-    fun `LoggedOut drops CreateRoom`() {
-        assertEquals(listOf(home), sync(listOf(home, createRoom), SessionState.LoggedOut))
+    fun `Guest drops CreateRoom`() {
+        assertEquals(listOf(home), sync(listOf(home, createRoom), SessionState.Guest))
     }
 
     // 防禦：只有一頁且是受保護頁面，移除後為空 → [Home]
     @Test
-    fun `LoggedOut on a lone CreateRoom falls back to Home`() {
-        assertEquals(listOf(home), sync(listOf(createRoom), SessionState.LoggedOut))
+    fun `Guest on a lone CreateRoom falls back to Home`() {
+        assertEquals(listOf(home), sync(listOf(createRoom), SessionState.Guest))
     }
 
     // 訪客在 Home：不動
     @Test
-    fun `LoggedOut keeps Home`() {
-        assertNull(sync(listOf(home), SessionState.LoggedOut))
+    fun `Guest keeps Home`() {
+        assertNull(sync(listOf(home), SessionState.Guest))
     }
 
     // 訪客留在房間
     @Test
-    fun `LoggedOut keeps a guest in Room`() {
-        assertNull(sync(listOf(home, roomA), SessionState.LoggedOut))
+    fun `Guest keeps a guest in Room`() {
+        assertNull(sync(listOf(home, roomA), SessionState.Guest))
     }
 
     // 登入頁不受影響
     @Test
-    fun `LoggedOut keeps Login`() {
-        assertNull(sync(listOf(home, AppKey.Login()), SessionState.LoggedOut))
+    fun `Guest keeps Login`() {
+        assertNull(sync(listOf(home, AppKey.Login()), SessionState.Guest))
     }
 
     // 冪等：套用一次之後再套一次必須回 null
     @Test
-    fun `LoggedOut is idempotent`() {
-        val once = sync(listOf(home, createRoom), SessionState.LoggedOut)!!
-        assertNull(sync(once, SessionState.LoggedOut))
+    fun `Guest is idempotent`() {
+        val once = sync(listOf(home, createRoom), SessionState.Guest)!!
+        assertNull(sync(once, SessionState.Guest))
     }
 
     // ---- SessionChanged(Loading) ----

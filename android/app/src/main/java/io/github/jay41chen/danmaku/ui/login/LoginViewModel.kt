@@ -38,7 +38,7 @@ class LoginViewModel @Inject constructor(private val loginUseCase: LoginUseCase)
             try {
                 when (val result = loginUseCase.run(snapshot.username, snapshot.password)) {
                     // 標記成功；LoginRoute 觀察到後送 LoginSucceeded 給導航
-                    is LoginResult.Success -> _uiState.update { it.copy(isLoggedIn = true) }
+                    is LoginResult.Success -> _uiState.update { it.copy(loginSucceeded = true) }
 
                     is LoginResult.Failure ->
                         _uiState.update { it.copy(error = result) }

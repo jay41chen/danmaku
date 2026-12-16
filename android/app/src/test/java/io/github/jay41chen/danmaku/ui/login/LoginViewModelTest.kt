@@ -56,7 +56,7 @@ class LoginViewModelTest {
         assertEquals(false, viewModel.uiState.value.isSubmitting)
     }
 
-    // 成功：isLoggedIn 變 true；失敗時不會變（見 login_failure_setsError）
+    // 成功：loginSucceeded 變 true；失敗時不會變（見 login_failure_setsError）
     @Test
     fun login_success_leavesNoErrorAndStopsLoading() = runTest(mainDispatcherRule.testDispatcher) {
         typeCredentials()
@@ -71,7 +71,7 @@ class LoginViewModelTest {
                 password = "secret",
                 isSubmitting = false,
                 error = null,
-                isLoggedIn = true,
+                loginSucceeded = true,
             ),
             viewModel.uiState.value,
         )

@@ -3,10 +3,8 @@ package io.github.jay41chen.danmaku.domain.usecase
 import io.github.jay41chen.danmaku.domain.model.ExpiredLogin
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -15,7 +13,6 @@ class ExpiredLoginUseCaseTest {
         val expired = MutableStateFlow<ExpiredLogin?>(null)
         val dismissed = mutableListOf<Long>()
         override val expiredLogin: StateFlow<ExpiredLogin?> = expired
-        override val isLoggedIn: Flow<Boolean> = flowOf(true)
         override fun dismissExpiredLogin(userId: Long) {
             dismissed += userId
         }

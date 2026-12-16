@@ -10,16 +10,13 @@ import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import io.github.jay41chen.danmaku.domain.model.ExpiredLogin
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.model.User
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.time.Clock
@@ -263,21 +260,6 @@ class AuthRepositoryImplTest {
         val request = server.takeRequest()
         assertEquals("POST", request.method)
         assertEquals("/logout", request.url.encodedPath)
-    }
-
-    // 沒有 token 時 isLoggedIn 是 false
-    @Test
-    fun isLoggedIn_noToken_isFalse() = runTest {
-        assertFalse(repo.isLoggedIn.first())
-    }
-
-    // 有帳號變 true，全部移除後回到 false
-    @Test
-    fun isLoggedIn_followsAccountList() = runTest {
-        localSource.set(account(1, "a", "r"))
-        assertTrue(repo.isLoggedIn.first())
-        localSource.set()
-        assertFalse(repo.isLoggedIn.first())
     }
 
     @Test

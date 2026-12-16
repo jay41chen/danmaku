@@ -45,13 +45,13 @@ import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 @Composable
 fun LoginRoute(
     onBack: () -> Unit,
-    onLoggedIn: () -> Unit,
+    onLoginSucceeded: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // UI events as state：成功旗標變 true 時通知導航一次
-    LaunchedEffect(state.isLoggedIn) { if (state.isLoggedIn) onLoggedIn() }
+    LaunchedEffect(state.loginSucceeded) { if (state.loginSucceeded) onLoginSucceeded() }
     LoginScreen(
         modifier = modifier,
         state = state,

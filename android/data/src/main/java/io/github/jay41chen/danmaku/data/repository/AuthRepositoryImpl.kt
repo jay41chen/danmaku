@@ -15,10 +15,7 @@ import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.ExpiredLogin
 import io.github.jay41chen.danmaku.domain.model.LoginResult
 import io.github.jay41chen.danmaku.domain.repository.AuthRepository
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import java.time.Clock
 import javax.inject.Inject
 
@@ -28,8 +25,6 @@ internal class AuthRepositoryImpl @Inject constructor(
     private val clock: Clock,
     private val sessionManager: TokenSessionManager,
 ) : AuthRepository {
-    override val isLoggedIn: Flow<Boolean> = localSource.current.map { it != null }.distinctUntilChanged()
-
     override val expiredLogin: StateFlow<ExpiredLogin?> = sessionManager.expiredLogin
 
     override fun dismissExpiredLogin(userId: Long) {
