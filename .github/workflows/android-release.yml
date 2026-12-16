@@ -1,0 +1,138 @@
+name: Android Release
+
+on:
+  push:
+    tags: ["android-v*"]
+
+permissions:
+  contents: write
+
+# 同一個 tag 的 release 不能被中途取消，否則可能留下做到一半的 draft
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # 這是簽章憑證的公開指紋（SHA-256），不是機密，release notes 也會公布。
+  # 不符代表 secrets 設錯，或 build.gradle.kts 靜默退回 debug 簽章
+  EXPECTED_CERT_SHA256: 5eae98d9df9d5286f9baf60324ab194dd161158861376525cdd97b8afe3a266e
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+
+      # secrets 一律先對應到 env，不直接 ${{ secrets.* }} 插進 run 腳本（避免被當成 shell 程式碼注入）。
+      # build.gradle.kts 在 storeFile 缺少時會靜默退回 debug 簽章與 https://example.invalid/，
+      # 所以五個值任一為空就直接失敗，且訊息只講變數名稱、不印值。
+      # 不 cat / echo 這些檔案或值
+      - name: Write keystore and local.properties
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_RELEASE_BASE_URL: ${{ secrets.ANDROID_RELEASE_BASE_URL }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_STORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_RELEASE_BASE_URL; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::secret ${name} is empty or not set"
+              exit 1
+            fi
+          done
+          keystore="$RUNNER_TEMP/release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          printf '%s\n' \
+            "danmaku.release.storeFile=$keystore" \
+            "danmaku.release.storePassword=$ANDROID_STORE_PASSWORD" \
+            "danmaku.release.keyAlias=$ANDROID_KEY_ALIAS" \
+            "danmaku.release.keyPassword=$ANDROID_KEY_PASSWORD" \
+            "danmaku.release.baseUrl=$ANDROID_RELEASE_BASE_URL" \
+            > android/local.properties
+
+      # 版本只來自 tag：android-v1.2.3 -> name 1.2.3、code 10203（major*10000 + minor*100 + patch）。
+      # 輸出只有驗證過的數字與點，可安全帶進後面的指令
+      - name: Compute version from tag
+        id: version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#android-v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::tag '$GITHUB_REF_NAME' is not android-vMAJOR.MINOR[.PATCH]"
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$version"
+          patch="${patch:-0}"
+          if [ "$minor" -gt 99 ] || [ "$patch" -gt 99 ]; then
+            echo "::error::minor and patch must be <= 99 (got $version)"
+            exit 1
+          fi
+          code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+          echo "name=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "versionName: $version"
+          echo "versionCode: $code"
+
+      - name: Assemble release
+        working-directory: android
+        run: ./gradlew :app:assembleRelease -Pdanmaku.versionName=${{ steps.version.outputs.name }} -Pdanmaku.versionCode=${{ steps.version.outputs.code }}
+
+      # 只印非機密的值（指紋、版本）。任何不符都 fail，避免把錯誤簽章的 APK 發出去
+      - name: Verify signature and version
+        run: |
+          set -euo pipefail
+          build_tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+
+          actual_sha="$("$build_tools/apksigner" verify --print-certs "$apk" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          echo "signing cert SHA-256: $actual_sha"
+          if [ "$actual_sha" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::signing cert mismatch (expected $EXPECTED_CERT_SHA256)"
+            exit 1
+          fi
+
+          expected_version="${{ steps.version.outputs.name }}"
+          expected_code="${{ steps.version.outputs.code }}"
+          badging="$("$build_tools/aapt2" dump badging "$apk")"
+          actual_version="$(printf '%s\n' "$badging" \
+            | sed -n "s/.* versionName='\([^']*\)'.*/\1/p" | head -n 1)"
+          actual_code="$(printf '%s\n' "$badging" \
+            | sed -n "s/.* versionCode='\([^']*\)'.*/\1/p" | head -n 1)"
+          echo "versionName: $actual_version"
+          if [ "$actual_version" != "$expected_version" ]; then
+            echo "::error::versionName '$actual_version' does not match tag version '$expected_version'"
+            exit 1
+          fi
+          echo "versionCode: $actual_code"
+          if [ "$actual_code" != "$expected_code" ]; then
+            echo "::error::versionCode '$actual_code' does not match expected '$expected_code'"
+            exit 1
+          fi
+
+      # 用 runner 內建的 gh，不用第三方 release action。
+      # --draft：發佈前由人補 release notes；--verify-tag：tag 必須已存在於 remote
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.name }}"
+          asset="danmaku-android-v${version}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$asset"
+          gh release create "$GITHUB_REF_NAME" "$asset" \
+            --draft --verify-tag \
+            --title "Android v${version}" \
+            --notes "Draft — fill in release notes before publishing."
+
+      # 無論前面成功與否，都把 keystore 與 local.properties 清掉
+      - name: Remove signing files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" android/local.properties
