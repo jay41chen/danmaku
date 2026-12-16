@@ -9,7 +9,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -34,26 +33,30 @@ class WakeGateViewModel @Inject constructor(
     // 用 wall-clock：手動改系統時間可能多觸發或漏掉一次重檢，可以接受
     private val clock: Clock,
 ) : ViewModel() {
-    private val _state = MutableStateFlow<WakeGateState>(WakeGateState.Checking(showText = false))
-
-    // 是否曾經 Ready 過；放在 ViewModel 才能撐過旋轉。UI 用它決定閘門是「取代內容」還是「蓋在內容上」，避免重檢時把 NavHost 拆掉
-    private val _hasBeenReady = MutableStateFlow(false)
-    val hasBeenReady: StateFlow<Boolean> = _hasBeenReady.asStateFlow()
+    // gateOpenedOnce（是否曾經 Ready 過）放在 ViewModel 才能撐過旋轉；UI 用它決定閘門是「取代內容」還是「蓋在內容上」，避免重檢時把 NavHost 拆掉。
+    // 和 gate 放同一個 state（一起改的位置見 check() 結尾）
+    private val _state = MutableStateFlow(
+        WakeGateUiState(gate = WakeGateState.Checking(showText = false), gateOpenedOnce = false),
+    )
 
     // 不在 init 放非同步工作（官方 state production 建議）：第一次有人收集 state 才開始首次檢查。
     // SharingStarted.Lazily 啟動後永遠不會停止/重啟，所以 onStart 在每個 ViewModel 只會跑一次，
     // 不需要額外的 guard；收集者離開再回來（例如旋轉）也不會重複檢查。
     // 前景監聽也放在這裡，沿用同一個「只啟動一次」的保證
-    val state: StateFlow<WakeGateState> = _state
+    val state: StateFlow<WakeGateUiState> = _state
         .onStart {
             check(quietMillis = QUIET_MILLIS)
             watchForeground()
         }
-        .stateIn(viewModelScope, SharingStarted.Lazily, WakeGateState.Checking(showText = false))
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Lazily,
+            WakeGateUiState(gate = WakeGateState.Checking(showText = false), gateOpenedOnce = false),
+        )
 
     // 只有失敗畫面有重試鈕；其他狀態下忽略，避免同時跑兩輪
     fun retry() {
-        if (_state.value !is WakeGateState.Failed) return
+        if (_state.value.gate !is WakeGateState.Failed) return
         check(quietMillis = 0L)
     }
 
@@ -69,7 +72,7 @@ class WakeGateViewModel @Inject constructor(
                     backgroundedAtMillis = null
                     val longEnough = since != null && clock.millis() - since >= RECHECK_AFTER_BACKGROUND_MILLIS
                     // 只在 Ready 時重檢：Checking 已經在跑，Failed 有重試鈕，不能多開一輪
-                    if (longEnough && _state.value is WakeGateState.Ready) {
+                    if (longEnough && _state.value.gate is WakeGateState.Ready) {
                         check(quietMillis = QUIET_MILLIS)
                     }
                 }
@@ -79,18 +82,25 @@ class WakeGateViewModel @Inject constructor(
 
     // quietMillis = 0（重試）：使用者剛按了按鈕，要立刻看到「喚醒中」，不再靜默
     private fun check(quietMillis: Long) {
-        _state.value = WakeGateState.Checking(showText = quietMillis == 0L)
+        _state.update { it.copy(gate = WakeGateState.Checking(showText = quietMillis == 0L)) }
         viewModelScope.launch {
             val quiet = launch {
                 delay(quietMillis)
-                _state.update { if (it is WakeGateState.Checking) WakeGateState.Checking(true) else it }
+                _state.update {
+                    if (it.gate is WakeGateState.Checking) it.copy(gate = WakeGateState.Checking(true)) else it
+                }
             }
             val ok = wakeServer.run()
             // 計時器 lambda 裡的 `if (it is Checking)` 守衛才是保證晚到的計時器不會蓋掉 Ready / Failed 的關鍵；
             // cancel() 只是讓計時器不用再白等
             quiet.cancel()
-            if (ok) _hasBeenReady.value = true
-            _state.value = if (ok) WakeGateState.Ready else WakeGateState.Failed
+            // gate 和 gateOpenedOnce 一定要在同一次 update 裡改：WakeGateUiState.replacesContent 只看 gateOpenedOnce，拆成兩次可能讓畫面看到「Ready 但還沒開過」（unit test 抓不到，見 WakeGateViewModelTest）
+            _state.update {
+                it.copy(
+                    gate = if (ok) WakeGateState.Ready else WakeGateState.Failed,
+                    gateOpenedOnce = it.gateOpenedOnce || ok,
+                )
+            }
         }
     }
 }

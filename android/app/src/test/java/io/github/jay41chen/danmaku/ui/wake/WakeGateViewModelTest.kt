@@ -53,15 +53,32 @@ class WakeGateViewModelTest {
     // 記錄 state 出現過的每個值（StateFlow 會合併，所以要邊跑邊收）
     private fun TestScope.recordStates(): MutableList<WakeGateState> {
         val seen = mutableListOf<WakeGateState>()
-        viewModel.state.onEach { seen += it }.launchIn(backgroundScope)
+        viewModel.state.onEach { seen += it.gate }.launchIn(backgroundScope)
         runCurrent()
         return seen
+    }
+
+    // 只驗最後的值是 (Ready, true)；「同一次 update 一起改」靠 WakeGateViewModel 的結構保證，這個 test 抓不到拆成兩次 update 的退化
+    // （StandardTestDispatcher 下 StateFlow 會合併沒有 suspend 隔開的中間值）
+    @Test
+    fun state_firstCheckSucceeds_endsReadyWithGateOpened() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.ok = true
+        repo.pingDelayMillis = 500
+        val all = mutableListOf<WakeGateUiState>()
+        viewModel.state.onEach { all += it }.launchIn(backgroundScope)
+        runCurrent()
+
+        advanceTimeBy(500)
+        runCurrent()
+
+        assertEquals(WakeGateUiState(WakeGateState.Ready, true), viewModel.state.value)
+        assertFalse(all.contains(WakeGateUiState(WakeGateState.Ready, false)))
     }
 
     @Test
     fun state_initially_isCheckingWithoutText() = runTest(mainDispatcherRule.testDispatcher) {
         repo.pingDelayMillis = 10_000
-        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value.gate)
     }
 
     // state 是 Lazily：沒人收集就不能開始首次檢查（不在 init 放非同步工作）
@@ -88,12 +105,12 @@ class WakeGateViewModelTest {
             advanceTimeBy(501)
             runCurrent()
 
-            assertEquals(WakeGateState.Ready, viewModel.state.value)
+            assertEquals(WakeGateState.Ready, viewModel.state.value.gate)
             assertFalse(seen.contains(WakeGateState.Checking(true)))
             // 安靜期計時器也要被取消：過了 1 秒狀態仍是 Ready
             advanceTimeBy(2_000)
             runCurrent()
-            assertEquals(WakeGateState.Ready, viewModel.state.value)
+            assertEquals(WakeGateState.Ready, viewModel.state.value.gate)
         }
 
     // server 慢：999 ms 還是安靜，1000 ms 才顯示文字，之後 ping 成功 → Ready
@@ -105,15 +122,15 @@ class WakeGateViewModelTest {
 
         advanceTimeBy(999)
         runCurrent()
-        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value.gate)
 
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(WakeGateState.Checking(true), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(true), viewModel.state.value.gate)
 
         advanceTimeBy(4_000)
         runCurrent()
-        assertEquals(WakeGateState.Ready, viewModel.state.value)
+        assertEquals(WakeGateState.Ready, viewModel.state.value.gate)
     }
 
     @Test(timeout = 10_000)
@@ -123,11 +140,11 @@ class WakeGateViewModelTest {
 
         advanceTimeBy(89_999)
         runCurrent()
-        assertEquals(WakeGateState.Checking(true), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(true), viewModel.state.value.gate)
 
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(WakeGateState.Failed, viewModel.state.value)
+        assertEquals(WakeGateState.Failed, viewModel.state.value.gate)
     }
 
     // Failed 後重試：立刻 Checking(true)（不再靜默）；之後 server 醒了 → Ready
@@ -137,18 +154,18 @@ class WakeGateViewModelTest {
         recordStates()
         advanceTimeBy(90_000)
         runCurrent()
-        assertEquals(WakeGateState.Failed, viewModel.state.value)
+        assertEquals(WakeGateState.Failed, viewModel.state.value.gate)
 
         repo.ok = true
         repo.pingDelayMillis = 100
         viewModel.retry()
         // state 經 stateIn 多一次分派才更新，所以要 runCurrent；ping 設 100 ms 延遲，才看得到 Checking(true)
         runCurrent()
-        assertEquals(WakeGateState.Checking(true), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(true), viewModel.state.value.gate)
 
         advanceTimeBy(100)
         runCurrent()
-        assertEquals(WakeGateState.Ready, viewModel.state.value)
+        assertEquals(WakeGateState.Ready, viewModel.state.value.gate)
     }
 
     // 收集者離開再回來（例如旋轉）：state 是 Lazily、不會因為沒人收集而停止，所以不會再跑一次首次檢查
@@ -179,7 +196,7 @@ class WakeGateViewModelTest {
         viewModel.retry()
         runCurrent()
 
-        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value.gate)
         assertEquals(1, repo.pingCalls)
         // 之後仍只有一個 loop：2 秒後只多 1 次 ping
         advanceTimeBy(2_000)
@@ -201,7 +218,7 @@ class WakeGateViewModelTest {
         recordStates()
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(WakeGateState.Ready, viewModel.state.value)
+        assertEquals(WakeGateState.Ready, viewModel.state.value.gate)
         assertEquals(1, repo.pingCalls)
     }
 
@@ -218,7 +235,7 @@ class WakeGateViewModelTest {
     fun foreground_backgroundUnderTenMinutes_noRecheck() = runTest(mainDispatcherRule.testDispatcher) {
         readyFirst()
         backgroundThenReturn(tenMinutes - 1)
-        assertEquals(WakeGateState.Ready, viewModel.state.value)
+        assertEquals(WakeGateState.Ready, viewModel.state.value.gate)
         assertEquals(1, repo.pingCalls)
     }
 
@@ -232,11 +249,11 @@ class WakeGateViewModelTest {
 
         backgroundThenReturn(tenMinutes)
         assertEquals(2, repo.pingCalls)
-        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value.gate)
 
         advanceTimeBy(500)
         runCurrent()
-        assertEquals(WakeGateState.Ready, viewModel.state.value)
+        assertEquals(WakeGateState.Ready, viewModel.state.value.gate)
         assertFalse(seen.contains(WakeGateState.Checking(true)))
         assertEquals(2, repo.pingCalls)
     }
@@ -250,10 +267,10 @@ class WakeGateViewModelTest {
 
         advanceTimeBy(999)
         runCurrent()
-        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value.gate)
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(WakeGateState.Checking(true), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(true), viewModel.state.value.gate)
     }
 
     @Test(timeout = 10_000)
@@ -262,11 +279,11 @@ class WakeGateViewModelTest {
         recordStates()
         advanceTimeBy(90_000)
         runCurrent()
-        assertEquals(WakeGateState.Failed, viewModel.state.value)
+        assertEquals(WakeGateState.Failed, viewModel.state.value.gate)
         val calls = repo.pingCalls
 
         backgroundThenReturn(tenMinutes * 2)
-        assertEquals(WakeGateState.Failed, viewModel.state.value)
+        assertEquals(WakeGateState.Failed, viewModel.state.value.gate)
         assertEquals(calls, repo.pingCalls)
     }
 
@@ -277,7 +294,7 @@ class WakeGateViewModelTest {
         assertEquals(1, repo.pingCalls)
 
         backgroundThenReturn(tenMinutes * 2)
-        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value.gate)
         assertEquals(1, repo.pingCalls)
     }
 
@@ -294,32 +311,32 @@ class WakeGateViewModelTest {
         assertEquals(2, repo.pingCalls)
     }
 
-    // hasBeenReady：Ready 前是 false；Ready 後即使重檢回 Checking 也保持 true
+    // gateOpenedOnce：Ready 前是 false；Ready 後即使重檢回 Checking 也保持 true
     @Test
-    fun hasBeenReady_falseUntilFirstReady_thenStaysTrueDuringRecheck() = runTest(mainDispatcherRule.testDispatcher) {
+    fun gateOpenedOnce_falseUntilFirstReady_thenStaysTrueDuringRecheck() = runTest(mainDispatcherRule.testDispatcher) {
         repo.ok = true
         repo.pingDelayMillis = 500
         recordStates()
-        assertFalse(viewModel.hasBeenReady.value)
+        assertFalse(viewModel.state.value.gateOpenedOnce)
 
         advanceTimeBy(500)
         runCurrent()
-        assertTrue(viewModel.hasBeenReady.value)
+        assertTrue(viewModel.state.value.gateOpenedOnce)
 
         repo.pingDelayMillis = 5_000
         backgroundThenReturn(tenMinutes)
-        assertEquals(WakeGateState.Checking(false), viewModel.state.value)
-        assertTrue(viewModel.hasBeenReady.value)
+        assertEquals(WakeGateState.Checking(false), viewModel.state.value.gate)
+        assertTrue(viewModel.state.value.gateOpenedOnce)
     }
 
-    // 首次檢查失敗：hasBeenReady 仍是 false（閘門要取代內容）
+    // 首次檢查失敗：gateOpenedOnce 仍是 false（閘門要取代內容）
     @Test(timeout = 10_000)
-    fun hasBeenReady_firstCheckFailed_stillFalse() = runTest(mainDispatcherRule.testDispatcher) {
+    fun gateOpenedOnce_firstCheckFailed_stillFalse() = runTest(mainDispatcherRule.testDispatcher) {
         repo.ok = false
         recordStates()
         advanceTimeBy(90_000)
         runCurrent()
-        assertEquals(WakeGateState.Failed, viewModel.state.value)
-        assertFalse(viewModel.hasBeenReady.value)
+        assertEquals(WakeGateState.Failed, viewModel.state.value.gate)
+        assertFalse(viewModel.state.value.gateOpenedOnce)
     }
 }

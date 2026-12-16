@@ -27,7 +27,6 @@ import io.github.jay41chen.danmaku.ui.session.ExpiredLoginSnackbar
 import io.github.jay41chen.danmaku.ui.session.SessionState
 import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 import io.github.jay41chen.danmaku.ui.wake.WakeGateScreen
-import io.github.jay41chen.danmaku.ui.wake.WakeGateState
 import io.github.jay41chen.danmaku.ui.wake.WakeGateViewModel
 
 /**
@@ -57,14 +56,13 @@ class MainActivity : ComponentActivity() {
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                 ) { innerPadding ->
                     val session by viewModel.session.collectAsStateWithLifecycle()
-                    val wakeState by wakeGateViewModel.state.collectAsStateWithLifecycle()
-                    val hasBeenReady by wakeGateViewModel.hasBeenReady.collectAsStateWithLifecycle()
+                    val wakeUi by wakeGateViewModel.state.collectAsStateWithLifecycle()
                     Box(modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)) {
                         // 閘門放最外層：server 還沒醒時，Home、房間列表、WebSocket 各自吃自己的 timeout，
                         // 畫面會出現零散的錯誤；改成這裡統一顯示一個狀態，Ready 之後才走原本的流程
                         // 第一次 Ready 之前：閘門「取代」內容，NavHost 不會被組合
-                        if (!hasBeenReady && wakeState != WakeGateState.Ready) {
-                            WakeGateScreen(state = wakeState, onRetry = wakeGateViewModel::retry)
+                        if (wakeUi.replacesContent) {
+                            WakeGateScreen(state = wakeUi.gate, onRetry = wakeGateViewModel::retry)
                         } else {
                             // 曾經 Ready 之後內容一直留在組合裡：背景重檢時閘門只是蓋上去，back stack 和房間不會被拆掉
                             when (session) {
@@ -78,12 +76,9 @@ class MainActivity : ComponentActivity() {
                                 else -> DanmakuNavHost(session = session)
                             }
                             // 靜默期（Checking 且沒文字）不蓋，server 醒著就完全無感；要蓋時：background 負責視覺上蓋住；有 pointer input 的最上層 sibling 會獨占 hit test，下層收不到觸控；不 consume，避免取消 overlay 裡 Retry 的點擊
-                            val gate = wakeState
-                            val showOverlay = gate == WakeGateState.Failed ||
-                                (gate is WakeGateState.Checking && gate.showText)
-                            if (showOverlay) {
+                            if (wakeUi.showsOverlay) {
                                 WakeGateScreen(
-                                    state = wakeState,
+                                    state = wakeUi.gate,
                                     onRetry = wakeGateViewModel::retry,
                                     modifier = Modifier
                                         .background(MaterialTheme.colorScheme.background)
