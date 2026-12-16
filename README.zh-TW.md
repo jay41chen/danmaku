@@ -6,7 +6,7 @@
 
 **線上 Demo**：<https://jay41chen.github.io/danmaku/>（後端在免費方案上，閒置會休眠，第一次開啟要等 30–60 秒喚醒）
 
-**Android APK**：GitHub Releases 的 [android-v1.0](https://github.com/jay41chen/danmaku/releases/tag/android-v1.0)（Android 8.0 以上）
+**Android APK**：GitHub Releases 的[最新版](https://github.com/jay41chen/danmaku/releases/latest)（Android 8.0 以上）
 
 ![左邊是 Android、右邊是網頁版，在同一個房間：兩邊各送一則，兩邊的列表都即時出現、彈幕帶上也都飛過](docs/media/demo.gif)
 
@@ -452,7 +452,7 @@ Observability stack（Loki、Promtail、Grafana、Prometheus）只存在於 loca
 |---|---|---|
 | Frontend | GitHub Pages | push 到 `dev` 且有改到 `client/**`（`.github/workflows/deploy-frontend.yml`），也可在 Actions 手動跑 `workflow_dispatch`；`VITE_API_URL` / `VITE_WS_URL` 放在 GitHub Secrets |
 | Backend | Render web service（Root Directory `server`，build `server/Dockerfile`）+ Neon（PostgreSQL）+ Render Key Value（Valkey），都在 Singapore | Render 從 GitHub repo build 並部署；migration 在 server 啟動時自動套用。免費方案閒置 15 分鐘會休眠，第一個 request 要等 30–60 秒喚醒（web 和 Android 都有 `WakeGate` 先打 `/ping` 等它醒） |
-| Android APK | GitHub Releases | 手動：`./gradlew :app:assembleRelease`，用 `local.properties` 的 `danmaku.release.*` 指定的 keystore 簽章，再用 `gh release create` 上傳 |
+| Android APK | GitHub Releases | push `android-vX.Y[.Z]` tag → `android-release` workflow：版本號從 tag 算（versionCode = major*10000+minor*100+patch），用 repo secrets 的 keystore 簽章，驗憑證 SHA-256 與版本號後建 draft release；手動填 release notes 再按 Publish。本機 build 的版本是 `dev` / 1，不拿來發布 |
 | Server CI | GitHub Actions | push 到 `dev` 且有改到 `server/**`（`.github/workflows/server-ci.yml`）：測試（Postgres、Redis 用 service container，`-count=1` 不吃測試快取）+ `docker build`，不擋部署 |
 
 Render 上的 env（`DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER=True-Client-IP`）都在 dashboard 設定，**不進 repo**。`DATABASE_URL` 用 Neon 的 direct 連線（不經 PgBouncer：transaction mode 會讓 migration 的 advisory lock 失效），`pool_max_conns=4`。`JWT_SECRET` 沒設時 server 會 fail fast 起不來，部署前先確認。

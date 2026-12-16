@@ -8,7 +8,7 @@ client (Kotlin, Jetpack Compose).
 
 **Live demo**: <https://jay41chen.github.io/danmaku/> (the backend is on a free tier that sleeps when idle, so the first visit can take 30–60 s to wake it).
 
-**Android APK**: [android-v1.0](https://github.com/jay41chen/danmaku/releases/tag/android-v1.0) on GitHub Releases (Android 8.0+).
+**Android APK**: [latest release](https://github.com/jay41chen/danmaku/releases/latest) on GitHub Releases (Android 8.0+).
 
 ![Android (left) and web (right) in the same room: a message sent from each side appears in both lists and flies across both danmaku bands](docs/media/demo.gif)
 
