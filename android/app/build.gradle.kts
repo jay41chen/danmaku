@@ -22,8 +22,11 @@ android {
         applicationId = "io.github.jay41chen.danmaku"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // 版本只來自 `android-v*` tag，由 CI 用 -P 傳入。
+        // 本機 build 一律是 dev / 1，不能拿去發佈。
+        // versionCode = major*10000 + minor*100 + patch
+        versionName = (project.findProperty("danmaku.versionName") as String?) ?: "dev"
+        versionCode = (project.findProperty("danmaku.versionCode") as String?)?.toInt() ?: 1
     }
 
     // keystore 放在 repo 外面，密碼只放 local.properties（gitignored），兩者都不能 commit；
