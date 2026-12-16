@@ -182,7 +182,7 @@ flowchart LR
 
 - **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。目前沒有排定的 milestone，已知的缺口在 backlog，例如被 shadow ban 的人重新進房後看不到自己以前的訊息
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
-- **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）。接下來做 POST idempotency key（server＋client）
+- **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）。接下來整理專案（refactor）
 
 細節見 [ROADMAP](ROADMAP.md#現況)。
 
@@ -293,7 +293,7 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 | Method | Path | 要登入 | 說明 |
 |---|---|---|---|
 | `GET` | `/rooms/{public_id}/messages` | | 該房間的歷史訊息；房間不存在或已刪除回 `404`，沒有訊息回 `[]`。發送者已刪除的訊息 `username` 是 `null` |
-| `POST` | `/rooms/{public_id}/messages` | ✓ | 在該房間發彈幕 `{"content": "..."}`：最多 100 字、不可全空白、不可含控制字元 / 零寬字元 / 雙向控制字元（PRECIS Freeform，RFC 8264；換行也不行）。只檢查不改寫：存的是原樣；按 user 限流（3 則 / 1 秒 + 20 則 / 10 秒）。房間不存在或已刪除回 `404`。成功回 `201` + 訊息，並廣播給已 `join` 這個房間的 WS 連線 |
+| `POST` | `/rooms/{public_id}/messages` | ✓ | 在該房間發彈幕 `{"content": "..."}`：最多 100 字、不可全空白、不可含控制字元 / 零寬字元 / 雙向控制字元（PRECIS Freeform，RFC 8264；換行也不行）。只檢查不改寫：存的是原樣；按 user 限流（3 則 / 1 秒 + 20 則 / 10 秒）。房間不存在或已刪除回 `404`。成功回 `201` + 訊息，並廣播給已 `join` 這個房間的 WS 連線。可帶 `Idempotency-Key: <UUID>`（格式錯回 `400 invalid_idempotency_key`）：同一個使用者 24 小時內用同一個 key 重送，回 `201` + 原本那則（不新增、不廣播、不受限流；內容不同也回原本那則）；帶 key 時回應和廣播多一個 `idempotency_key` 欄位；沒帶就照舊 |
 | 任何 method | `/messages` | | **已移除**：回 `410 Gone`，請改用 `/rooms/{public_id}/messages` |
 | `POST` | `/rooms` | ✓ | 建立房間 `{"room_name": "..."}`：1～30 字（彈幕的 100 字也一樣：以 Unicode code point 計，❤️ = U+2764 + U+FE0F 算 2 個），字元規則同彈幕，另外**頭尾不可有空白**（不幫忙 trim，直接回 `400`）、不可有連續空白、不可有超過 2 個連續的 combining mark；每個 user 最多 3 個未刪除的房間，超過回 `403`。成功回 `201` + 房間 `{"public_id", "room_name", "owner_username", "created_at"}` |
 | `GET` | `/rooms/{public_id}` | | 查房間；不存在或已刪除一律回 `404` |
@@ -315,7 +315,7 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 - 角色：房主 > 房管 > 一般觀眾，只能上對下；只有房主能指派或撤銷房管；房管能解除房主 ban 的以外的 ban。沒有權限回 `403 room_forbidden`，動不了這個對象回 `403 room_target_forbidden`，指派被 ban 的人回 `409 room_role_conflict`，對象不存在回 `404 user_not_found`，`role` 不合法回 `400 invalid_role`
 - Ban 是房間級的 shadow ban：被 ban 的人一樣回 `201`，但不廣播，`GET` 也會濾掉；解除後全部回來。不影響登入
 - WS 訊息格式是 `{"type": ..., "payload": ...}`：
-  - `message`：新彈幕，payload 跟 `POST /rooms/{public_id}/messages` 的回應相同
+  - `message`：新彈幕，payload 跟 `POST /rooms/{public_id}/messages` 的回應相同（帶 `Idempotency-Key` 送出的才有 `idempotency_key`，讓發送者的 client 對應自己的待送訊息；歷史 `GET` 不帶）
   - `user_hidden`：`{"user_id": ...}`，有人剛被 ban，client 移除他的彈幕。不發給本人，不保證送達
   - `error`：只送給那條連線，連線不會斷，`code` 有：
     - `ws_write_forbidden`：client 從 WS 送訊息（發彈幕要走 `POST /rooms/{public_id}/messages`）
@@ -358,6 +358,7 @@ CORS middleware 依 `CORS_ORIGINS` 決定哪些網站的前端可以讀取 API r
 - `*`（預設）：所有網站都允許
 - allowlist：Origin 在清單內才回寫 `Access-Control-Allow-Origin`，並加上 `Vary: Origin`
 - Preflight（`OPTIONS` + `Origin` + `Access-Control-Request-Method`）由 middleware 直接回 `204`，不進 handler
+- 允許的 request header：`Content-Type`、`Authorization`、`Idempotency-Key`
 - 允許的實際 response 會加 `Access-Control-Expose-Headers: Retry-After`：瀏覽器預設只讓 JS 讀少數幾個 response header，前端要讀 `429` 的 `Retry-After` 必須 expose（DevTools / curl 一律看得到，不受影響）
 - 設定格式錯誤（含 path、缺 scheme、`*` 與其他 origin 混用）時 server 啟動失敗，log 會指出是哪一項
 - 比對是字串完全相等，所以 origin 必須跟瀏覽器送的寫法一樣（全小寫、不寫預設 port `:443` / `:80`、沒有 query / fragment / 帳號），否則啟動失敗並提示正確寫法
@@ -393,6 +394,7 @@ Schema 由 [golang-migrate](https://github.com/golang-migrate/migrate) 管理。
 | `000012_create_user_credential_state` | `user_credential_state` 表（`user_id` PK/FK，`valid_after`）：refresh token 「撤銷全部」改成只寫 `valid_after`，`created_at` 在這之前（含）的 token 一律無效，不再 UPDATE `refresh_tokens`。並依既有的 `duplicate_use_detected` 資料 backfill `valid_after`（每個 user 取最晚的 `revoked_at` / `created_at`），舊 token 部署後再出現不會再觸發撤銷。只新增表，部署一次就好 |
 | `000013_rooms_created_at_public_id_idx` | `rooms(created_at, public_id) WHERE deleted_at IS NULL` 的 partial index，給房間列表的 cursor 分頁用（`ORDER BY created_at DESC, public_id DESC`，`public_id` 當 tiebreaker） |
 | `000014_create_room_roles` | `room_roles` 表（`room_id` + `user_id` PK，`role` 是 `moderator` / `banned`，`assigned_by`）：房管和房間級 ban。房主看 `rooms.owner_id` |
+| `000015_create_idempotency_keys` | `idempotency_keys` 表（`user_id` + `key` UUID PK，`message_id` FK cascade，`created_at` 有 index）：POST 訊息的 idempotency key；每台 server 每小時刪掉超過 24 小時的 |
 
 ### 新增 migration
 

@@ -311,11 +311,14 @@
   - B1 登入過期提示（Coder；使用者寫 `dismissExpiredLogin`，Unauthorized 分支與 Snackbar 由主 agent 給）：server 拒絕**目前帳號**的 refresh 時移除帳號並存 `ExpiredLogin` 狀態，`MainActivity` 用 app 層級 Snackbar 顯示一次後 `dismiss(userId)`（比對再清）；非目前帳號靜默移除；同帳號重新登入會清掉提示；一次性事件存成 state＋確認（同 ADR 0034）。E2E（`danmaku_test` 撤銷 refresh token＋換 `JWT_SECRET`）：提示一次、帳號移除、重新登入無殘留；顯示中轉螢幕會再顯示一次、結束後不再出現（at-least-once，接受，Q892 實測）；非目前帳號被拒 E2E 觸發不到（app 只 refresh 目前帳號），只有 unit test
   - B2 WakeGate 回前景重檢（Builder）：背景 ≥ 10 分鐘且曾 Ready 才重檢；第一次 Ready 後 NavHost 留在組合裡（房間、草稿不丟），只在 Failed 或顯示文字時蓋不透明 overlay；overlay 用空的 `pointerInput(Unit) {}` 成為 hit test 目標擋住下層（Judge 抓到只有 background 會穿透；consume 迴圈會取消 Retry 的點擊）
   - 抓歷史全失敗維持接受；POST idempotency key 另開任務
+- [x] POST idempotency key（2026-12-16，Coder，Judge 第二輪通過）：
+  - server：`Idempotency-Key`（只收 UUID）；另開 `idempotency_keys` 表（`(user_id, key)` PK），和訊息同一個 transaction 寫入、`ON CONFLICT DO NOTHING`，衝突就 rollback 回原本那則（不廣播）；查 key 在限流前；每台 server 每小時刪超過 24 小時的；WS `message` 帶 `idempotency_key`。使用者寫 `CreateMessageWithKey` 核心。curl E2E：同 key 三次一則、同 key 不吃 429、不同 key 照常限流
+  - Android：data 層 outbox（`PendingSendLocalDataSource` 介面照離線優先設計、先做記憶體版）；按送出就建 `PendingSend`（key＝紀錄 id）、輸入框清空，失敗的留在列表可重送（沿用 key）／刪除；送出在 `@ApplicationScope` 跑（離開房間不中斷）；一次一則傳送中；重送用 compare-and-set（`markSendingIfFailed`）；紀錄綁作者（`AccountTag`，換帳號看不到也不會用別人的 token 重送，Judge 抓到）；WS 帶回的 key 收掉對應的待送列。使用者寫 `send`／`retry`／`deliver`、`pendingSendsOfCurrentUser`。E2E 5 情境過（斷網重送、刪除、傳送中離開房間、一次一則）
 - 不進 MVP：註冊頁（用 web 註冊；學習價值低，做法同 Login）、房管介面（角色 / ban）、錯誤回報服務（新套件）；MVP 後用 Builder 一次清 known issues
 - Known issues（open 的才列；已修的見 git log 與各 ADR）：
   - 登入與 session（2026-12-02）：`/logout` 可能因 Home 被 pop 而取消（接受，best-effort）；refresh 成功但存檔失敗會遺失 token（接受）；沒有 Compose UI 測試（要新依賴；導航接線層因此沒有自動化測試，例如 2026-12-08 修的「登出後 Home 按鈕讀到舊 session」只靠 E2E + 突變驗證）；compileSdk 37 未升（要下載 SDK）；`ExpiredLoginSnackbar`（顯示完才 `onShown`、被取消不呼叫）同樣只靠 E2E；同一帳號 refresh 被拒的同時重新登入（mutex 外），剛登入的帳號可能被刪並跳出過期提示（帳號被刪是原本就有的競態，機率極低，2026-12-16 記）
   - WakeGate overlay（2026-12-16）：只擋觸控；鍵盤（已開的 IME）、TalkBack、D-pad 焦點與返回鍵仍作用在底下的 NavHost
-  - 發送（2026-12-08，B1 / B2a）：OkHttp 預設 `retryOnConnectionFailure` 可能在 POST 已到 server 後自動重送 → 彈幕重複（接受；根治是 server idempotency key，兩端一起做）
+  - 發送（2026-12-16，idempotency key／outbox，接受）：按送出到 pending 紀錄出現之間有幾毫秒 `sendEnabled` 仍為 true（輸入框已清空，要在這段時間打字再送才會同時送兩則）；WS 先到但 POST 回應失敗時，那筆 Failed 紀錄因同 key 被藏起來、看不到也刪不掉，留在記憶體直到 process 結束，之後 resync 重抓歷史（不帶 key）會再出現成重複的一列（Judge N5，量極小）；`@ApplicationScope` 沒有 `CoroutineExceptionHandler`，`deliver` 目前不會 throw（`ApiResultCall` 全部轉成 Failure），換 Room 後若 DAO 丟出未預期例外會 crash 且紀錄卡在 Sending → 換 Room 時在 `deliver` 外層 try/catch（排除 `CancellationException`）標成 Failed（Judge O1）；帳號被移除後它名下的 Failed 紀錄留在記憶體、UI 看不到也清不掉（換 Room 時決定登出是否一併清，Judge 第二輪 O-1）
   - 連線與補撈（2026-12-09 ～ 12-10，B3）：抓歷史重試全部失敗時仍停在 Failure，要等下次 `JoinOk` / `resync` 或手動重試；`resync` 每來一個就重新計時、沒有最長等待，Redis 反覆斷線讓間隔一直短於 2.5 秒時抓歷史會一直延後（kotlinx 沒有帶 maxWait 的 debounce，`sample` 會破壞合併）；`resync` 會取消還在等或重試中的進房抓取，進房剛好遇到 Redis 恢復時首次 list 晚 2.5–4.5 秒（接受）；`onSubscription` 換成 `onStart` 的退化在單執行緒 test 上抓不到；`ws_room_not_found` 不帶房間名，晚到時會記到下一間房、那間房在這條連線上不再重送 join（要重連，機率低，接受）；leave 被限流丟掉＋新房間 not_found 時 server 仍把連線算在舊房間觀眾數（極低，接受）；join 退避 1 s / 32 s 且 `join_unavailable` 等 5 秒逾時才退避（web 1 s / 30 s、立即退避；刻意的差異）
   - 多帳號（2026-12-11，U）：同一個帳號 refresh 進行中又重新登入，server 留一個孤兒 session；切到 B 的瞬間收到 A 晚到的 auth 拒絕會用掉這條連線唯一一次 refresh，緊接著 B 的 token 過期要等下次重連才換；refresh 換到新 token 但寫檔前 process 被殺，下次啟動用舊 refresh token 會被當成重複使用、全部登出（同 ADR 0025 已接受的風險）
   - 彈幕（2026-12-14，B4a E2E）：轉螢幕時飛行中的彈幕消失、不續飛（`flying` 用 `remember`，Activity 重建就清空；不會重飛，接受）；進房那一刻的空窗：歷史載入前到的訊息不飛（同「pending 合併時不飛」的決定），切房時晚到的 effect 跟著舊 ViewModel 消失（接受）；模擬器在鍵盤動畫時掉幀，effect 到起飛可延遲 1.5–3 秒（只在模擬器看到）
@@ -326,6 +329,12 @@
 ## Backlog
 
 > 知道、刻意先不做（2026-11-03 從 W5 移入）
+
+- [ ] 歷史 API 帶 idempotency key（2026-12-16，Q916，POST idempotency key 任務決定先不做）：這次只有 WS `new_message` 帶 key，Android 用它收掉對應的 pending 列。server 已寫入但 response 沒回來、WS 又剛好漏掉、重連後從 `GET /messages` 拿到這則時，畫面會同時有正常的訊息和「失敗」的 pending 列，點重送才收斂成一則。要做就讓歷史查詢 `LEFT JOIN idempotency_keys`，並在 `message_id` 加 index（新 migration）；每次進房、resync 都多一次 join。不選把 key 搬進 `messages`（key 只在送出後幾分鐘有用，永久存是浪費，同 Q898）
+- [ ] web 送訊息帶 `Idempotency-Key`（2026-12-16，POST idempotency key 任務只做 server＋Android）：web 逾時時提示「可能已送出，請確認後再重送」，手動重送仍可能重複
+- [ ] Android 多則同時傳送（2026-12-16，D8 B）：目前一次只能有一則「傳送中」，UX 較好但要處理送出順序與多則同時逾時
+- [ ] Android 持久 outbox（2026-12-16，D5 B）：`PendingSendLocalDataSource` 換成 Room、用 WorkManager 自動重試，被系統殺掉後還在（官方 offline-first 指南的 queued writes 做法）
+- [ ] 過期的 refresh token 沒有清理 job（2026-12-16，做 idempotency key 清理 worker 時發現）：`refresh_tokens` 只增不減
 
 - [x] 彈幕層（✅ 2026-11-24，Q598–Q610；2026-11-17，Q494 / Q500 A）：列表上方加 320px 舞台、10 條軌道。只有即時訊息會飛（WS `message` frame、自己 POST 的回應，依 id 去重）；開房、`join_ok`、`resync` 撈的歷史只進列表。固定時間模型（每則 8 秒，越長越快），照 bilibili DanmakuFlameMaster 檢查進場（前一則尾巴已進場 + 16px）和離場（追不上前一則）兩個條件，每條軌道只需比最後一則。軌道全滿就丟掉（只進列表，盡力而為，同 [ADR 0018](docs/design/0018-redis-restart-best-effort-resync.md)）；自己的訊息一定飛（硬塞進最早開始的那條，可能重疊）；分頁隱藏時不飛；ban 時舞台上的也移除。DOM + Web Animations API，不進 React state，`textContent` 放 `<bdi>`。瀏覽器實測：12 則同時送出 → 10 則飛、2 則丟、列表 12 則，50 ms 取樣 1138 次重疊 0；重新整理撈回 21 則歷史不飛；自己的飛一次且有外框；ban 後 1 秒內舞台清空
 - [ ] 彈幕層後續（2026-11-24，Judge 觀察）：視窗 resize 時飛行中的彈幕沿用舊寬度，同軌道可能短暫重疊（要修就在軌道記錄起飛時的 W）；自己的訊息硬塞後該軌道的「只比最後一則」不再保證；每則 `offsetWidth` 會強制 layout，高頻時沒量過成本；`canPlace` / `pickLane` 是純函式，加 vitest 時先測它們（見下方 client 測試框架）

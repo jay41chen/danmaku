@@ -255,7 +255,8 @@ Started 2026-10-08.
   server, a signed APK on GitHub Releases, and the flying danmaku layer (2026-12-14) with a second renderer on a
   single `Canvas` behind a constant (2026-12-15). The Room screen moved to one state and a pure reducer (MVI,
   2026-12-15). Known-issues cleanup: a login-expired notice and a wake-gate re-check after the app returns from
-  the background (2026-12-16). Next: a POST idempotency key (server and client).
+  the background (2026-12-16). Message sends carry an idempotency key: the server dedupes retries, and Android keeps
+  unsent messages in an outbox where failed ones can be resent or deleted (2026-12-16). Next: a refactor pass.
 
 Details are in [ROADMAP.md](ROADMAP.md#現況) (in Chinese).
 
@@ -334,7 +335,7 @@ Usage is in the [Chinese README](README.zh-TW.md).
 | `GET` | `/rooms/{public_id}/roles` | ✓ | moderators and bans, for the owner and moderators (same pagination) |
 | `PUT`, `DELETE` | `/rooms/{public_id}/roles/{user_id}` | ✓ | make a moderator or ban (`{"role": ...}`); remove |
 | `GET` | `/rooms/{public_id}/messages` | | latest messages |
-| `POST` | `/rooms/{public_id}/messages` | ✓ | post a message (rate limited) |
+| `POST` | `/rooms/{public_id}/messages` | ✓ | post a message (rate limited; optional `Idempotency-Key` makes retries safe) |
 | `GET` | `/ws` | | WebSocket: `join` / `leave` / `auth` / `ping` frames; receives `message` |
 | `GET` | `/healthcheck`, `/metrics` | | health, Prometheus |
 
