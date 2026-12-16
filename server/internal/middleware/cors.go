@@ -16,7 +16,7 @@ const (
 	headerAllowMethods  = "Access-Control-Allow-Methods"
 	corsAllowMethods    = "GET, POST, PUT, DELETE, OPTIONS"
 	headerAllowHeaders  = "Access-Control-Allow-Headers"
-	corsAllowHeaders    = "Content-Type, Authorization"
+	corsAllowHeaders    = "Content-Type, Authorization, Idempotency-Key"
 	headerExposeHeaders = "Access-Control-Expose-Headers"
 	corsExposeHeaders   = "Retry-After"
 	headerMaxAge        = "Access-Control-Max-Age"

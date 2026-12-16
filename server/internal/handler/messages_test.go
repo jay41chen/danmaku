@@ -597,3 +597,94 @@ func TestCreateMessageRateLimitRules(t *testing.T) {
 		t.Errorf("limits passed to limiter = %v, want %v", limiter.allowLimits, want)
 	}
 }
+
+func TestHandleCreateRoomMessageIdempotencyKey(t *testing.T) {
+	const userID = int64(7)
+	const validKey = "11111111-2222-3333-4444-555555555555"
+	serve := func(h *MessageHandler, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/rooms/"+model.LegacyRoomPublicID+"/messages", strings.NewReader(contentBody("hi")))
+		req.SetPathValue("public_id", model.LegacyRoomPublicID)
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		return serveAuthed(t, http.HandlerFunc(h.HandleCreateRoomMessage), userID, req)
+	}
+
+	t.Run("no header: use case gets empty key, plain create path", func(t *testing.T) {
+		db := &fakeDBStore{createdMsg: model.Message{ID: 1, Content: "hi"}}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serve(h, "")
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201 (body %q)", rec.Code, rec.Body.String())
+		}
+		if !db.createMsgCalled || db.keyedCalled || db.findCalled {
+			t.Errorf("create %v / keyed %v / find %v, want plain create only", db.createMsgCalled, db.keyedCalled, db.findCalled)
+		}
+	})
+
+	t.Run("invalid header: 400 invalid_idempotency_key and nothing called", func(t *testing.T) {
+		for _, bad := range []string{"not-a-uuid", "11111111222233334444555555555555", "11111111-2222-3333-4444-55555555555g", validKey + "0"} {
+			db := &fakeDBStore{}
+			h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+			rec := serve(h, bad)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("key %q: status = %d, want 400", bad, rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), "invalid_idempotency_key") {
+				t.Errorf("key %q: body = %q, want code invalid_idempotency_key", bad, rec.Body.String())
+			}
+			if db.createMsgCalled || db.keyedCalled || db.findCalled {
+				t.Errorf("key %q: store called, want use case not reached", bad)
+			}
+		}
+	})
+
+	t.Run("valid header is passed through to the keyed path", func(t *testing.T) {
+		db := &fakeDBStore{createdMsg: model.Message{ID: 1, Content: "hi"}}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serve(h, validKey)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201 (body %q)", rec.Code, rec.Body.String())
+		}
+		if db.gotFindKey != validKey || db.gotKeyedKey != validKey || db.createMsgCalled {
+			t.Errorf("find key %q / keyed key %q / plain create %v, want key passed through", db.gotFindKey, db.gotKeyedKey, db.createMsgCalled)
+		}
+	})
+
+	t.Run("replay returns 201 with the original message and does not publish", func(t *testing.T) {
+		db := &fakeDBStore{findFound: true, findMsg: model.Message{ID: 501, Content: "hi"}}
+		redis := &fakeRedis{}
+		h := newTestMessageHandler(db, redis, &fakeRateLimiter{})
+
+		rec := serve(h, validKey)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201", rec.Code)
+		}
+		var got model.Message
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.ID != 501 {
+			t.Errorf("body = %q (err %v), want original message 501", rec.Body.String(), err)
+		}
+		if len(redis.published) != 0 {
+			t.Errorf("published %d, want 0 on replay", len(redis.published))
+		}
+	})
+}
+
+// WS 廣播的 JSON：有 key 時帶 idempotency_key，沒有時整個欄位省略
+func TestMessageJSONIdempotencyKey(t *testing.T) {
+	withKey, _ := json.Marshal(wsEnvelope{Type: wsTypeMessage, Payload: model.Message{ID: 1, IdempotencyKey: "k-1"}})
+	if !strings.Contains(string(withKey), `"idempotency_key":"k-1"`) {
+		t.Errorf("envelope = %s, want idempotency_key", withKey)
+	}
+	without, _ := json.Marshal(wsEnvelope{Type: wsTypeMessage, Payload: model.Message{ID: 1}})
+	if strings.Contains(string(without), "idempotency_key") {
+		t.Errorf("envelope = %s, want no idempotency_key", without)
+	}
+}

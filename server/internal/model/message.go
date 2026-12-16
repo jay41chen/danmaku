@@ -14,4 +14,7 @@ type Message struct {
 	Username  *string   `json:"username"`
 	Content   string    `json:"content"`
 	CreatedAt time.Time `json:"created_at"`
+	// 只在 POST 回應和 WS 廣播帶（發送時有帶 Idempotency-Key 才有）：client 用它對上自己本機的 pending 那一列
+	// 不是 DB 欄位，歷史訊息不會有
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }

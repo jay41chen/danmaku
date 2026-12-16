@@ -121,7 +121,7 @@ func TestCORSPreflight(t *testing.T) {
 			// const 打錯（如 "Allow-methods"）時，test 才抓得到
 			wantPreflight := map[string]string{
 				"Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-				"Access-Control-Allow-Headers": "Content-Type, Authorization",
+				"Access-Control-Allow-Headers": "Content-Type, Authorization, Idempotency-Key",
 				"Access-Control-Max-Age":       "600",
 			}
 			for name, want := range wantPreflight {

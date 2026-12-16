@@ -74,6 +74,10 @@ func main() {
 	//   要等它們的 entry 過期（約 30 秒）才會消失
 	go supervise.Escalate(context.Background(), slog.Default(), "broadcast", func(context.Context) { wsHandler.StartBroadcast() })
 	go supervise.Restart(context.Background(), slog.Default(), "presence", func(context.Context) { wsHandler.StartPresence(redis) })
+	// Idempotency-Key 清理：狀態全在 DB，可以安全重啟（Restart）；每台 server 都跑，同時 DELETE 是安全的
+	go supervise.Restart(context.Background(), slog.Default(), "idempotency_cleanup", func(ctx context.Context) {
+		usecase.RunIdempotencyKeyCleanup(ctx, db, time.Hour, 24*time.Hour, slog.Default().With("component", "idempotency_cleanup"))
+	})
 
 	startServer(mux, cfg.Port, cfg.CORSOrigins, wsHandler.CloseAll)
 }
@@ -82,6 +86,8 @@ func main() {
 // 所以可以直接傳給 NewMessageUseCase / NewMessageNotifier
 type messageStoreAPI interface {
 	CreateMessage(ctx context.Context, roomPublicID string, userID int64, content string) (model.Message, bool, error)
+	CreateMessageWithKey(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, bool, bool, error)
+	FindMessageByKey(ctx context.Context, userID int64, key string) (model.Message, bool, error)
 	QueryMessage(ctx context.Context, roomID int64, limit int) ([]model.Message, error)
 	GetRoomByPublicID(ctx context.Context, publicID string) (model.Room, error)
 }

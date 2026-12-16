@@ -6,12 +6,17 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/jay41chen/danmaku/server/internal/httpx"
 	"github.com/jay41chen/danmaku/server/internal/model"
 	prom "github.com/jay41chen/danmaku/server/internal/prometheus"
 )
+
+// Idempotency-Key header 的格式：標準 UUID 字串（8-4-4-4-12，大小寫皆可）
+// 在 handler 先擋，不合格式的不會走到 DB 的 ::uuid 轉型
+var idempotencyKeyPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // 廣播（Redis PUBLISH）的上限時間：Redis 正常 < 1ms，500ms 只是卡住時的保險
 const publishTimeout = 500 * time.Millisecond
@@ -23,7 +28,7 @@ type messagePublisher interface {
 
 // 這個 handler 需要的 use case 方法（為什麼定義在這裡見 ADR 0009）
 type messageUseCase interface {
-	Post(ctx context.Context, roomPublicID string, userID int64, content string) (model.Message, error)
+	Post(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, error)
 	History(ctx context.Context, roomPublicID string) ([]model.Message, error)
 }
 
@@ -82,6 +87,7 @@ func (h *MessageHandler) HandleCreateRoomMessage(w http.ResponseWriter, r *http.
 
 // flow:
 // 取 user id（RequireAuth 放的）
+// 讀 Idempotency-Key header（沒帶 = ""；帶了但不是 UUID → 400 invalid_idempotency_key）
 // 解析 body
 // 交給 use case（檢查內容、限流、存 DB、廣播）
 // 回 201
@@ -91,13 +97,19 @@ func (h *MessageHandler) createMessage(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
+	key := r.Header.Get("Idempotency-Key")
+	if key != "" && !idempotencyKeyPattern.MatchString(key) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key must be a UUID")
+		return
+	}
+
 	var req createMessageRequest
 	if err := httpx.DecodeJSONBody(w, r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_json", "invalid JSON body")
 		return
 	}
 
-	msg, err := h.messages.Post(r.Context(), roomPublicID, userID, req.Content)
+	msg, err := h.messages.Post(r.Context(), roomPublicID, userID, req.Content, key)
 	if writeIfRateLimited(w, err) {
 		return
 	}

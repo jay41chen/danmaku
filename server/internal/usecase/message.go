@@ -31,6 +31,10 @@ var (
 // 這個 use case 需要的 DB 方法（consumer-side interface，同 ADR 0009）
 type messageStore interface {
 	CreateMessage(ctx context.Context, roomPublicID string, userID int64, content string) (msg model.Message, banned bool, err error)
+	// 帶 Idempotency-Key 存：replayed = true 表示這個 key 之前存過，msg 是原本那則、沒有新增
+	CreateMessageWithKey(ctx context.Context, roomPublicID string, userID int64, content, key string) (msg model.Message, banned bool, replayed bool, err error)
+	// 用 (userID, key) 找之前存過的訊息；found = false 表示沒有
+	FindMessageByKey(ctx context.Context, userID int64, key string) (msg model.Message, found bool, err error)
 	QueryMessage(ctx context.Context, roomID int64, limit int) ([]model.Message, error)
 	GetRoomByPublicID(ctx context.Context, publicID string) (model.Room, error)
 }
@@ -63,14 +67,31 @@ func NewMessageUseCase(store messageStore, notifier messageNotifier, limiter mes
 	}
 }
 
-// 發一則訊息：檢查內容 → 限流 → 存 DB → 廣播
-// 內容不合法回 *model.CodedError；被限流回 *model.RateLimitedError；限流查不到結果且規則是 fail closed 回 model.ErrRateLimiterUnavailable；其他 store 的 error 原樣回傳
+// 發一則訊息：檢查內容 → （有 key 先查是不是重送）→ 限流 → 存 DB → 廣播
+// key 是 Idempotency-Key（已由 handler 驗成 UUID 格式），"" = client 沒帶：
+//   - 有 key 且之前存過 → 直接回原本那則：不限流、不存、不廣播（重送不該吃掉額度，也不該讓大家看到兩次）
+//   - 有 key 但這次是第一次 → 用 CreateMessageWithKey 存；存的瞬間才發現重複（兩個重送同時到）→ replayed，一樣不廣播
+//
+// 內容不合法回 *model.CodedError；被限流回 *model.RateLimitedError；限流查不到結果且規則是 fail closed 回 model.ErrRateLimiterUnavailable；
+// 查 key 失敗回帶 "find message by key" 步驟名稱的 error；其他 store 的 error 原樣回傳
 // 用途：POST /rooms/{public_id}/messages
-func (u *MessageUseCase) Post(ctx context.Context, roomPublicID string, userID int64, content string) (model.Message, error) {
+func (u *MessageUseCase) Post(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, error) {
 	// client 也會檢查，但那只是 UX；server 才是防線（curl 可以繞過 client）
 	// 只檢查、不改寫：存的是原始 content（不 trim、不正規化）
 	if err := textrule.MessageContent(content); err != nil {
 		return model.Message{}, err
+	}
+
+	// 重送的快速路徑：在限流之前查，已存過的直接回
+	if key != "" {
+		original, found, err := u.store.FindMessageByKey(ctx, userID, key)
+		if err != nil {
+			return model.Message{}, fmt.Errorf("find message by key: %w", err)
+		}
+		if found {
+			original.IdempotencyKey = key
+			return original, nil
+		}
 	}
 
 	// 在 DB 之前擋，不讓洗版的人讓 server 做白工
@@ -91,10 +112,27 @@ func (u *MessageUseCase) Post(ctx context.Context, roomPublicID string, userID i
 		return model.Message{}, &model.RateLimitedError{RetryAfter: max(burstRetry, sustainRetry)}
 	}
 
-	msg, banned, err := u.store.CreateMessage(ctx, roomPublicID, userID, content)
+	var (
+		msg      model.Message
+		banned   bool
+		replayed bool
+		err      error
+	)
+	if key == "" {
+		msg, banned, err = u.store.CreateMessage(ctx, roomPublicID, userID, content)
+	} else {
+		msg, banned, replayed, err = u.store.CreateMessageWithKey(ctx, roomPublicID, userID, content, key)
+	}
 	if err != nil {
 		return model.Message{}, err
 	}
+	// 存的瞬間才發現是重送：訊息早就廣播過了，這次不廣播
+	if replayed {
+		msg.IdempotencyKey = key
+		return msg, nil
+	}
+	// 帶進廣播：發送的 client 靠它對上自己本機的 pending 那一列（沒帶 key 時是 ""，JSON 省略）
+	msg.IdempotencyKey = key
 
 	// DB 已經存好了：廣播失敗只記 log、仍回成功（回 5xx 的話 client 重送會變成重複的訊息）
 	// 沒收到即時廣播的人下次載入歷史訊息時還是看得到

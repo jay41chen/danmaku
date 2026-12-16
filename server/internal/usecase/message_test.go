@@ -27,6 +27,30 @@ type fakeMessageStore struct {
 	queryCalls   int
 	gotQueryRoom int64
 	gotLimit     int
+
+	// 帶 key 的路徑
+	findMsg       model.Message
+	findFound     bool
+	findErr       error
+	findCalls     int
+	gotFindUserID int64
+	gotFindKey    string
+	keyedReplayed bool // CreateMessageWithKey 回傳的 replayed
+	keyedCalls    int
+	gotKeyedKey   string
+	gotKeyedRoom  string
+}
+
+func (f *fakeMessageStore) CreateMessageWithKey(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, bool, bool, error) {
+	f.keyedCalls++
+	f.gotKeyedRoom, f.gotKeyedKey = roomPublicID, key
+	return f.created, f.banned, f.keyedReplayed, f.createErr
+}
+
+func (f *fakeMessageStore) FindMessageByKey(ctx context.Context, userID int64, key string) (model.Message, bool, error) {
+	f.findCalls++
+	f.gotFindUserID, f.gotFindKey = userID, key
+	return f.findMsg, f.findFound, f.findErr
 }
 
 func (f *fakeMessageStore) CreateMessage(ctx context.Context, roomPublicID string, userID int64, content string) (model.Message, bool, error) {
@@ -83,7 +107,7 @@ func TestPostInvalidContentTouchesNothing(t *testing.T) {
 	store, lim, n := &fakeMessageStore{}, &fakeMessageLimiter{}, &fakeMessageNotifier{}
 	uc := NewMessageUseCase(store, n, lim)
 
-	_, err := uc.Post(context.Background(), "room", 7, "")
+	_, err := uc.Post(context.Background(), "room", 7, "", "")
 
 	var coded *model.CodedError
 	if !errors.As(err, &coded) {
@@ -110,7 +134,7 @@ func TestPostRateLimited(t *testing.T) {
 			store, lim, n := &fakeMessageStore{}, &fakeMessageLimiter{blocks: tc.blocks}, &fakeMessageNotifier{}
 			uc := NewMessageUseCase(store, n, lim)
 
-			_, err := uc.Post(context.Background(), "room", 7, "hi")
+			_, err := uc.Post(context.Background(), "room", 7, "hi", "")
 
 			var limited *model.RateLimitedError
 			if !errors.As(err, &limited) {
@@ -134,7 +158,7 @@ func TestPostLimiterErrorFailsOpen(t *testing.T) {
 	n := &fakeMessageNotifier{}
 	uc := NewMessageUseCase(store, n, &fakeMessageLimiter{err: errors.New("redis down")})
 
-	msg, err := uc.Post(context.Background(), "room", 7, "hi")
+	msg, err := uc.Post(context.Background(), "room", 7, "hi", "")
 
 	if err != nil || msg.ID != 1 {
 		t.Fatalf("msg %+v err %v, want success", msg, err)
@@ -151,7 +175,7 @@ func TestPostNotify(t *testing.T) {
 		n := &fakeMessageNotifier{}
 		uc := NewMessageUseCase(store, n, &fakeMessageLimiter{})
 
-		msg, err := uc.Post(context.Background(), "room-x", 7, "hi")
+		msg, err := uc.Post(context.Background(), "room-x", 7, "hi", "")
 
 		if err != nil || msg.ID != 42 {
 			t.Fatalf("banned=%v msg %+v err %v, want created msg", banned, msg, err)
@@ -176,7 +200,7 @@ func TestPostStoreErrorPassesThroughWithoutNotify(t *testing.T) {
 		n := &fakeMessageNotifier{}
 		uc := NewMessageUseCase(&fakeMessageStore{createErr: want}, n, &fakeMessageLimiter{})
 
-		_, err := uc.Post(context.Background(), "room", 7, "hi")
+		_, err := uc.Post(context.Background(), "room", 7, "hi", "")
 
 		if err != want {
 			t.Errorf("err = %v, want %v as-is", err, want)
@@ -236,6 +260,118 @@ func TestHistoryErrorsAreWrappedWithStep(t *testing.T) {
 		}
 		if err == nil || !strings.HasPrefix(err.Error(), "query messages: ") {
 			t.Errorf("err = %v, want prefix %q", err, "query messages: ")
+		}
+	})
+}
+
+const testKey = "11111111-2222-3333-4444-555555555555"
+
+func TestPostWithKey(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("pre-check hit returns original without limiter, notify or create", func(t *testing.T) {
+		store := &fakeMessageStore{findFound: true, findMsg: model.Message{ID: 501, Content: "hi"}}
+		lim, n := &fakeMessageLimiter{}, &fakeMessageNotifier{}
+		uc := NewMessageUseCase(store, n, lim)
+
+		msg, err := uc.Post(ctx, "room", 7, "hi", testKey)
+
+		if err != nil || msg.ID != 501 {
+			t.Fatalf("msg %+v err %v, want original 501", msg, err)
+		}
+		if store.gotFindUserID != 7 || store.gotFindKey != testKey {
+			t.Errorf("find got %d/%q, want 7/%q", store.gotFindUserID, store.gotFindKey, testKey)
+		}
+		if len(lim.keys) != 0 || n.calls != 0 || store.createCalls != 0 || store.keyedCalls != 0 {
+			t.Errorf("limiter %v / notify %d / create %d / keyed %d, want none", lim.keys, n.calls, store.createCalls, store.keyedCalls)
+		}
+	})
+
+	t.Run("pre-check error is wrapped and stops", func(t *testing.T) {
+		boom := errors.New("db down")
+		store := &fakeMessageStore{findErr: boom}
+		lim, n := &fakeMessageLimiter{}, &fakeMessageNotifier{}
+		uc := NewMessageUseCase(store, n, lim)
+
+		_, err := uc.Post(ctx, "room", 7, "hi", testKey)
+
+		if !errors.Is(err, boom) || !strings.Contains(err.Error(), "find message by key") {
+			t.Errorf("err = %v, want wrapped db down with step name", err)
+		}
+		if len(lim.keys) != 0 || store.keyedCalls != 0 || n.calls != 0 {
+			t.Errorf("limiter %v / keyed %d / notify %d, want none", lim.keys, store.keyedCalls, n.calls)
+		}
+	})
+
+	t.Run("replayed from store does not notify", func(t *testing.T) {
+		store := &fakeMessageStore{created: model.Message{ID: 501}, keyedReplayed: true}
+		n := &fakeMessageNotifier{}
+		uc := NewMessageUseCase(store, n, &fakeMessageLimiter{})
+
+		msg, err := uc.Post(ctx, "room", 7, "hi", testKey)
+
+		if err != nil || msg.ID != 501 {
+			t.Fatalf("msg %+v err %v, want 501", msg, err)
+		}
+		if n.calls != 0 {
+			t.Errorf("notified %d times on replay, want 0", n.calls)
+		}
+	})
+
+	t.Run("key set uses CreateMessageWithKey with the key and notifies", func(t *testing.T) {
+		store := &fakeMessageStore{created: model.Message{ID: 42}}
+		n := &fakeMessageNotifier{}
+		uc := NewMessageUseCase(store, n, &fakeMessageLimiter{})
+
+		msg, err := uc.Post(ctx, "room-x", 7, "hi", testKey)
+
+		if err != nil || msg.ID != 42 {
+			t.Fatalf("msg %+v err %v, want 42", msg, err)
+		}
+		if store.keyedCalls != 1 || store.createCalls != 0 || store.gotKeyedKey != testKey || store.gotKeyedRoom != "room-x" {
+			t.Errorf("keyed %d (key %q, room %q) / create %d, want keyed once with key", store.keyedCalls, store.gotKeyedKey, store.gotKeyedRoom, store.createCalls)
+		}
+		if n.calls != 1 {
+			t.Errorf("notify calls = %d, want 1", n.calls)
+		}
+		if n.gotMsg.IdempotencyKey != testKey || msg.IdempotencyKey != testKey {
+			t.Errorf("notified key %q / returned key %q, want %q", n.gotMsg.IdempotencyKey, msg.IdempotencyKey, testKey)
+		}
+	})
+
+	t.Run("banned author with key still returns the message but does not notify", func(t *testing.T) {
+		store := &fakeMessageStore{created: model.Message{ID: 42}, banned: true}
+		n := &fakeMessageNotifier{}
+		uc := NewMessageUseCase(store, n, &fakeMessageLimiter{})
+
+		msg, err := uc.Post(ctx, "room", 7, "hi", testKey)
+
+		if err != nil || msg.ID != 42 {
+			t.Fatalf("msg %+v err %v, want 42", msg, err)
+		}
+		if n.calls != 0 {
+			t.Errorf("notify calls = %d, want 0 for banned author", n.calls)
+		}
+		if store.keyedCalls != 1 || store.createCalls != 0 {
+			t.Errorf("keyed %d / create %d, want keyed once and no create", store.keyedCalls, store.createCalls)
+		}
+	})
+
+	t.Run("empty key uses CreateMessage and skips find", func(t *testing.T) {
+		store := &fakeMessageStore{created: model.Message{ID: 42}}
+		n := &fakeMessageNotifier{}
+		uc := NewMessageUseCase(store, n, &fakeMessageLimiter{})
+
+		_, err := uc.Post(ctx, "room", 7, "hi", "")
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n.calls != 1 || n.gotMsg.IdempotencyKey != "" {
+			t.Errorf("notify %d / key %q, want 1 / empty", n.calls, n.gotMsg.IdempotencyKey)
+		}
+		if store.createCalls != 1 || store.keyedCalls != 0 || store.findCalls != 0 {
+			t.Errorf("create %d / keyed %d / find %d, want 1/0/0", store.createCalls, store.keyedCalls, store.findCalls)
 		}
 	})
 }

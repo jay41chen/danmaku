@@ -15,10 +15,19 @@ import (
 // 第二個回傳值 = 作者此刻在這間房是否被 ban（同一句 statement 查，不多一次來回）：
 // 被 ban 的訊息照常存，只是 handler 不廣播（shadow ban）
 func (s *DBStore) CreateMessage(ctx context.Context, roomPublicID string, userID int64, content string) (model.Message, bool, error) {
+	return insertMessage(ctx, s.dbPool, roomPublicID, userID, content)
+}
+
+// CreateMessage 的本體，抽出來讓「不在 transaction 裡」（傳 pool）和「在 transaction 裡」（傳 tx）共用
+// 同 createRefreshToken 的手法：db 只要求有 QueryRow（*pgxpool.Pool 和 pgx.Tx 都有）
+// 參數與回傳值的意義同 CreateMessage
+func insertMessage(ctx context.Context, db interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, roomPublicID string, userID int64, content string) (model.Message, bool, error) {
 	var msg model.Message
 	var banned bool
 	// 一個 statement 同時 INSERT 和 JOIN users 取 username，不用兩次來回
-	err := s.dbPool.QueryRow(ctx,
+	err := db.QueryRow(ctx,
 		`
 			WITH m AS (
 				INSERT INTO messages(room_id, user_id, content)

@@ -35,7 +35,17 @@ type fakeDBStore struct {
 	gotQueryLimit    int    // spy：QueryMessage 收到的 limit
 	queryMsgCalled   bool   // spy：QueryMessage 有沒有被呼叫（不能用 gotQueryRoomID == 0 判斷：零值 room 也會傳 0）
 	createMsgCalled  bool
-	onCreateMessage  func() // 不是 nil 時，CreateMessage 在回傳成功前先呼叫（test 用來模擬「INSERT 成功後 client 斷線」）
+	// 不是 nil 時，CreateMessage 在回傳成功前先呼叫（test 用來模擬「INSERT 成功後 client 斷線」）
+	onCreateMessage func()
+
+	// 帶 key 的路徑
+	keyedCalled   bool
+	gotKeyedKey   string
+	keyedReplayed bool
+	findFound     bool
+	findMsg       model.Message
+	findCalled    bool
+	gotFindKey    string
 
 	// CreateUser 用
 	createID    int64
@@ -99,6 +109,19 @@ func (f *fakeDBStore) CreateMessage(ctx context.Context, roomPublicID string, us
 		f.onCreateMessage()
 	}
 	return f.createdMsg, f.createBanned, f.createMsgErr
+}
+
+func (f *fakeDBStore) CreateMessageWithKey(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, bool, bool, error) {
+	f.keyedCalled = true
+	f.gotKeyedKey = key
+	f.gotMsgRoomPublic, f.gotMsgUserID, f.gotMsgContent = roomPublicID, userID, content
+	return f.createdMsg, f.createBanned, f.keyedReplayed, f.createMsgErr
+}
+
+func (f *fakeDBStore) FindMessageByKey(ctx context.Context, userID int64, key string) (model.Message, bool, error) {
+	f.findCalled = true
+	f.gotFindKey = key
+	return f.findMsg, f.findFound, nil
 }
 
 func (f *fakeDBStore) CreateUser(ctx context.Context, username, passwordHash string) (int64, error) {
