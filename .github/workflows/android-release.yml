@@ -88,13 +88,21 @@ jobs:
       - name: Verify signature and version
         run: |
           set -euo pipefail
-          build_tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [ ! -d "$build_tools" ] || [ ! -e "$build_tools/apksigner" ]; then
+            echo "::error::build-tools 36.0.0 not found"
+            ls "$ANDROID_HOME/build-tools"
+            exit 1
+          fi
           apk="android/app/build/outputs/apk/release/app-release.apk"
 
-          actual_sha="$("$build_tools/apksigner" verify --print-certs "$apk" \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          certs="$("$build_tools/apksigner" verify --print-certs "$apk")"
+          actual_sha="$(printf '%s\n' "$certs" \
+            | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1)"
           echo "signing cert SHA-256: $actual_sha"
           if [ "$actual_sha" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "apksigner --print-certs output:"
+            echo "$certs"
             echo "::error::signing cert mismatch (expected $EXPECTED_CERT_SHA256)"
             exit 1
           fi
