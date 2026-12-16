@@ -254,7 +254,8 @@ Started 2026-10-08.
 - **Android**: MVP in progress, done up to multi-account switching, a release build that talks to the deployed
   server, a signed APK on GitHub Releases, and the flying danmaku layer (2026-12-14) with a second renderer on a
   single `Canvas` behind a constant (2026-12-15). The Room screen moved to one state and a pure reducer (MVI,
-  2026-12-15). Next: the known-issues cleanup.
+  2026-12-15). Known-issues cleanup: a login-expired notice and a wake-gate re-check after the app returns from
+  the background (2026-12-16). Next: a POST idempotency key (server and client).
 
 Details are in [ROADMAP.md](ROADMAP.md#現況) (in Chinese).
 
