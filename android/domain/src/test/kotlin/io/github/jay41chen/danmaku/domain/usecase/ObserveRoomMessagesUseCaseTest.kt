@@ -1,8 +1,8 @@
 package io.github.jay41chen.danmaku.domain.usecase
 
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.PendingSend
-import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import io.github.jay41chen.danmaku.domain.repository.UserRepository
@@ -17,17 +17,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 // ObserveRoomMessagesUseCase 的規格：
-//   | currentUser            | roomMessages 的 selfId        |
-//   | Loaded(user)           | user.id                       |
+//   | accountState           | roomMessages 的 selfId        |
+//   | LoggedIn(user)         | user.id                       |
 //   | Guest                  | null                          |
 //   身分（selfId）改變 → 取消舊的訂閱、用新的 selfId 重新訂閱；selfId 沒變（例如只有 username 變）→ 不重新訂閱
 @OptIn(ExperimentalCoroutinesApi::class)
 class ObserveRoomMessagesUseCaseTest {
 
-    // 用 MutableStateFlow 模擬 currentUser；測試直接改 current
-    private class FakeUserRepository(initial: CurrentUser) : UserRepository {
+    // 用 MutableStateFlow 模擬 accountState；測試直接改 current
+    private class FakeUserRepository(initial: AccountState) : UserRepository {
         val current = MutableStateFlow(initial)
-        override val currentUser: Flow<CurrentUser> = current
+        override val accountState: Flow<AccountState> = current
 
         override val accounts: Flow<List<User>> = MutableStateFlow(emptyList())
     }
@@ -35,18 +35,18 @@ class ObserveRoomMessagesUseCaseTest {
     // 記錄每次 roomMessages 的 (publicId, selfId)，每次 call 回一條新的 flow（flows[i] 是第 i 次 call 的）
     private class FakeMessageRepository : MessageRepository {
         val calls = mutableListOf<Pair<String, Long?>>()
-        val flows = mutableListOf<MutableSharedFlow<RoomMessagesResult>>()
+        val flows = mutableListOf<MutableSharedFlow<RoomMessagesState>>()
 
-        override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesResult> {
+        override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesState> {
             calls += publicId to selfId
-            val flow = MutableSharedFlow<RoomMessagesResult>()
+            val flow = MutableSharedFlow<RoomMessagesState>()
             flows += flow
             return flow
         }
 
         override suspend fun send(publicId: String, content: String, ownerUserId: Long): Unit = error("not used")
 
-        override suspend fun retry(key: String): Unit = error("not used")
+        override suspend fun resend(key: String): Unit = error("not used")
 
         override suspend fun discard(key: String): Unit = error("not used")
 
@@ -55,30 +55,30 @@ class ObserveRoomMessagesUseCaseTest {
 
     private val messageRepo = FakeMessageRepository()
 
-    private fun useCase(initial: CurrentUser) =
+    private fun useCase(initial: AccountState) =
         ObserveRoomMessagesUseCase(messageRepo, FakeUserRepository(initial).also { userRepo = it })
 
     private lateinit var userRepo: FakeUserRepository
 
-    private fun user(id: Long, name: String = "u$id") = CurrentUser.Loaded(User(id, name))
+    private fun user(id: Long, name: String = "u$id") = AccountState.LoggedIn(User(id, name))
 
-    private val result = RoomMessagesResult.Success(emptyList())
+    private val result = RoomMessagesState.Loaded(emptyList())
 
     @Test
     fun loaded_callsWithUserIdAndForwardsEmissions() = runTest {
-        val received = mutableListOf<RoomMessagesResult>()
+        val received = mutableListOf<RoomMessagesState>()
         backgroundScope.launch { useCase(user(7)).run("p1").collect { received += it } }
         runCurrent()
 
         assertEquals(listOf<Pair<String, Long?>>("p1" to 7L), messageRepo.calls)
         messageRepo.flows[0].emit(result)
         runCurrent()
-        assertEquals(listOf<RoomMessagesResult>(result), received)
+        assertEquals(listOf<RoomMessagesState>(result), received)
     }
 
     @Test
     fun guest_callsWithNull() = runTest {
-        backgroundScope.launch { useCase(CurrentUser.Guest).run("p1").collect { } }
+        backgroundScope.launch { useCase(AccountState.Guest).run("p1").collect { } }
         runCurrent()
 
         assertEquals(listOf<Pair<String, Long?>>("p1" to null), messageRepo.calls)
@@ -86,21 +86,21 @@ class ObserveRoomMessagesUseCaseTest {
 
     @Test
     fun identityChange_resubscribesAndOldFlowNoLongerForwarded() = runTest {
-        val received = mutableListOf<RoomMessagesResult>()
+        val received = mutableListOf<RoomMessagesState>()
         backgroundScope.launch { useCase(user(7)).run("p1").collect { received += it } }
         runCurrent()
 
-        userRepo.current.value = CurrentUser.Guest
+        userRepo.current.value = AccountState.Guest
         runCurrent()
         assertEquals(listOf<Pair<String, Long?>>("p1" to 7L, "p1" to null), messageRepo.calls)
 
         // 舊的（第一次 call 的）flow 已被取消：沒有訂閱者，emit 不會被轉出；新的 flow 才會
         messageRepo.flows[0].emit(result)
-        val second = RoomMessagesResult.NotFound
+        val second = RoomMessagesState.NotFound
         messageRepo.flows[1].emit(second)
         runCurrent()
 
-        assertEquals(listOf<RoomMessagesResult>(second), received)
+        assertEquals(listOf<RoomMessagesState>(second), received)
     }
 
     @Test

@@ -91,13 +91,13 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideAuthApi(@ApiClient retrofit: Retrofit): AuthApi {
+    internal fun provideAuthApi(@ApiClient retrofit: Retrofit): AuthApi {
         return retrofit.create(AuthApi::class.java)
     }
 
     @Provides
     @Singleton
-    fun provideRoomApi(@ApiClient retrofit: Retrofit): RoomApi {
+    internal fun provideRoomApi(@ApiClient retrofit: Retrofit): RoomApi {
         return retrofit.create(RoomApi::class.java)
     }
 

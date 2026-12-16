@@ -6,13 +6,13 @@ import io.github.jay41chen.danmaku.FakeUserRepository
 import io.github.jay41chen.danmaku.MainDispatcherRule
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.PopularRoom
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.usecase.LogoutUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountStateUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountsUseCase
-import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObservePopularRoomsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SwitchAccountUseCase
@@ -44,7 +44,7 @@ class HomeViewModelTest {
     private fun newViewModel(
         popular: Flow<ApiResult<List<PopularRoom>>> = emptyFlow(),
     ) = HomeViewModel(
-        ObserveCurrentUserUseCase(userRepo),
+        ObserveAccountStateUseCase(userRepo),
         LogoutUseCase(repo),
         ObserveRoomsUseCase(FakeRoomRepository()),
         ObservePopularRoomsUseCase(FakeRoomRepository(popular)),
@@ -61,20 +61,20 @@ class HomeViewModelTest {
         runCurrent()
     }
 
-    // currentUser 是 Guest → Guest
+    // accountState 是 Guest → Guest
     @Test
     fun guest_showsGuest() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Guest
+        userRepo.current.value = AccountState.Guest
         val viewModel = newViewModel()
         collectUiState(viewModel)
 
         assertEquals(HomeUiState.Guest, viewModel.uiState.value)
     }
 
-    // currentUser 是 Loaded(user) → Loaded(user, accounts)
+    // accountState 是 LoggedIn(user) → Loaded(user, accounts)
     @Test
     fun loaded_showsLoaded() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.current.value = AccountState.LoggedIn(user)
         userRepo.accountList.value = listOf(user)
         val viewModel = newViewModel()
         collectUiState(viewModel)
@@ -86,7 +86,7 @@ class HomeViewModelTest {
     @Test
     fun loaded_carriesAccounts_andFollowsChanges() = runTest(mainDispatcherRule.testDispatcher) {
         val other = User(2, "Amy")
-        userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.current.value = AccountState.LoggedIn(user)
         userRepo.accountList.value = listOf(user, other)
         val viewModel = newViewModel()
         collectUiState(viewModel)
@@ -109,16 +109,16 @@ class HomeViewModelTest {
         assertEquals(listOf(2L), repo.switchCalls)
     }
 
-    // currentUser 之後改變，uiState 也跟著變（Loaded → Guest）
+    // accountState 之後改變，uiState 也跟著變（Loaded → Guest）
     @Test
-    fun followsCurrentUserChanges() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Loaded(user)
+    fun followsAccountStateChanges() = runTest(mainDispatcherRule.testDispatcher) {
+        userRepo.current.value = AccountState.LoggedIn(user)
         userRepo.accountList.value = listOf(user)
         val viewModel = newViewModel()
         collectUiState(viewModel)
         assertEquals(HomeUiState.Loaded(user, listOf(user)), viewModel.uiState.value)
 
-        userRepo.current.value = CurrentUser.Guest
+        userRepo.current.value = AccountState.Guest
         runCurrent()
 
         assertEquals(HomeUiState.Guest, viewModel.uiState.value)

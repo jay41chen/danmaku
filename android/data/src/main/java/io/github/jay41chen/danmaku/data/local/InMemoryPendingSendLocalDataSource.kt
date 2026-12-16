@@ -32,7 +32,7 @@ internal class InMemoryPendingSendLocalDataSource @Inject constructor() : Pendin
         var changed = false
         // 檢查和修改都在同一個 update 的 lambda 裡，所以是原子的
         state.update { list ->
-            // update 在跟別人搶的時候會重跑 lambda，每次重跑先歸零，只算最後成功的那一次（同 RoomViewModel.dispatch 的 pendingCommands 用 = 不用 +=）
+            // update 在跟別人搶的時候會重跑 lambda，每次重跑先歸零，只算最後成功的那一次（同 RoomViewModel.dispatch 的 commandsToRun 用 = 不用 +=）
             changed = false
             list.map {
                 if (it.key == key && it.status is PendingSendStatus.Failed) {

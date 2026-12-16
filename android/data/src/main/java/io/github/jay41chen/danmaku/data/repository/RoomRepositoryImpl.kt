@@ -121,10 +121,10 @@ internal class RoomRepositoryImpl @Inject constructor(
             } else if (code?.startsWith("room_name_") == true) {
                 CreateRoomResult.InvalidName(code)
             } else {
-                CreateRoomResult.Failure(this)
+                CreateRoomResult.Other(this)
             }
         }
 
-        else -> CreateRoomResult.Failure(this)
+        else -> CreateRoomResult.Other(this)
     }
 }

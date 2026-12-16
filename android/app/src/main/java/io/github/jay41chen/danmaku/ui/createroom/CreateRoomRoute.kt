@@ -127,7 +127,7 @@ fun CreateRoomScreen(
 }
 
 // 把建立失敗的結果對應到錯誤字串；CreateRoomScreen 顯示在輸入框下方
-private fun errorMessageRes(error: CreateRoomResult.Error): Int = when (error) {
+private fun errorMessageRes(error: CreateRoomResult.Failure): Int = when (error) {
     is CreateRoomResult.InvalidName -> when (error.code) {
         "room_name_length" -> R.string.create_room_error_length
         "room_name_invalid" -> R.string.create_room_error_invalid
@@ -138,7 +138,7 @@ private fun errorMessageRes(error: CreateRoomResult.Error): Int = when (error) {
     }
 
     CreateRoomResult.LimitReached -> R.string.create_room_error_limit_reached
-    is CreateRoomResult.Failure -> R.string.create_room_error_failure
+    is CreateRoomResult.Other -> R.string.create_room_error_failure
 }
 
 @Preview(showBackground = true)
@@ -172,7 +172,7 @@ private fun CreateRoomScreenFailurePreview() {
         CreateRoomScreen(
             state = CreateRoomUiState(
                 name = "聊天室",
-                status = SubmitStatus.Failed(CreateRoomResult.Failure(ApiError.NetworkError)),
+                status = SubmitStatus.Failed(CreateRoomResult.Other(ApiError.NetworkError)),
             ),
             onNameChange = {},
             onSubmit = {},

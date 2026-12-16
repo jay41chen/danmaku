@@ -30,7 +30,7 @@ class LoginViewModel @Inject constructor(private val loginUseCase: LoginUseCase)
         if (!uiState.value.buttonEnabled) {
             return
         }
-        _uiState.update { it.copy(isLoading = true, error = null) }
+        _uiState.update { it.copy(isSubmitting = true, error = null) }
 
         val snapshot = uiState.value
 
@@ -44,7 +44,7 @@ class LoginViewModel @Inject constructor(private val loginUseCase: LoginUseCase)
                         _uiState.update { it.copy(error = result) }
                 }
             } finally {
-                _uiState.update { it.copy(isLoading = false) }
+                _uiState.update { it.copy(isSubmitting = false) }
             }
         }
     }

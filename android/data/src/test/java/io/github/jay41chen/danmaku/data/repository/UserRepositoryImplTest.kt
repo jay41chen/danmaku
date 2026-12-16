@@ -2,7 +2,7 @@ package io.github.jay41chen.danmaku.data.repository
 
 import io.github.jay41chen.danmaku.data.local.InMemoryAccountLocalDataSource
 import io.github.jay41chen.danmaku.data.local.account
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.User
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -23,10 +23,10 @@ class UserRepositoryImplTest {
 
     private fun newRepo() = UserRepositoryImpl(source)
 
-    // 在 backgroundScope 收集 currentUser 的所有發出值
-    private fun TestScope.collectAll(repo: UserRepositoryImpl): MutableList<CurrentUser> {
-        val values = mutableListOf<CurrentUser>()
-        backgroundScope.launch { repo.currentUser.collect { values += it } }
+    // 在 backgroundScope 收集 accountState 的所有發出值
+    private fun TestScope.collectAll(repo: UserRepositoryImpl): MutableList<AccountState> {
+        val values = mutableListOf<AccountState>()
+        backgroundScope.launch { repo.accountState.collect { values += it } }
         runCurrent()
         return values
     }
@@ -36,7 +36,7 @@ class UserRepositoryImplTest {
     fun noAccounts_emitsGuest() = runTest {
         val values = collectAll(newRepo())
 
-        assertEquals(listOf<CurrentUser>(CurrentUser.Guest), values)
+        assertEquals(listOf<AccountState>(AccountState.Guest), values)
     }
 
     // 有帳號 → Loaded(第一個帳號的 user)
@@ -45,7 +45,7 @@ class UserRepositoryImplTest {
         source.set(account(1), account(2))
         val values = collectAll(newRepo())
 
-        assertEquals(listOf<CurrentUser>(CurrentUser.Loaded(jay)), values)
+        assertEquals(listOf<AccountState>(AccountState.LoggedIn(jay)), values)
     }
 
     // 先是訪客再登入 → Guest、Loaded
@@ -56,7 +56,7 @@ class UserRepositoryImplTest {
         source.set(account(1))
         runCurrent()
 
-        assertEquals(listOf(CurrentUser.Guest, CurrentUser.Loaded(jay)), values)
+        assertEquals(listOf(AccountState.Guest, AccountState.LoggedIn(jay)), values)
     }
 
     // 切換帳號（清單第一個換人）→ 發出新的 Loaded
@@ -68,7 +68,7 @@ class UserRepositoryImplTest {
         source.set(account(2), account(1))
         runCurrent()
 
-        assertEquals(listOf(CurrentUser.Loaded(jay), CurrentUser.Loaded(amy)), values)
+        assertEquals(listOf(AccountState.LoggedIn(jay), AccountState.LoggedIn(amy)), values)
     }
 
     // 全部移除 → Guest
@@ -80,7 +80,7 @@ class UserRepositoryImplTest {
         source.set()
         runCurrent()
 
-        assertEquals(CurrentUser.Guest, values.last())
+        assertEquals(AccountState.Guest, values.last())
     }
 
     // refresh 只換 token（同一個人）→ 不重複發出同樣的 Loaded
@@ -92,7 +92,7 @@ class UserRepositoryImplTest {
         source.set(account(1, access = "new"))
         runCurrent()
 
-        assertEquals(listOf<CurrentUser>(CurrentUser.Loaded(jay)), values)
+        assertEquals(listOf<AccountState>(AccountState.LoggedIn(jay)), values)
     }
 
     // 兩個訂閱者共用同一份結果
@@ -103,8 +103,8 @@ class UserRepositoryImplTest {
         val first = collectAll(repo)
         val second = collectAll(repo)
 
-        assertEquals(CurrentUser.Loaded(jay), first.lastOrNull())
-        assertEquals(CurrentUser.Loaded(jay), second.lastOrNull())
+        assertEquals(AccountState.LoggedIn(jay), first.lastOrNull())
+        assertEquals(AccountState.LoggedIn(jay), second.lastOrNull())
     }
 
     // 已經有值之後才訂閱 → 第一個值就是目前的 Loaded
@@ -116,7 +116,7 @@ class UserRepositoryImplTest {
 
         val late = collectAll(repo)
 
-        assertEquals(CurrentUser.Loaded(jay), late.firstOrNull())
+        assertEquals(AccountState.LoggedIn(jay), late.firstOrNull())
     }
 
     // 所有訂閱者離開再回來，直接拿到目前值（UserRepositoryImpl 是無狀態推導，每次訂閱都從資料源重新取）
@@ -124,14 +124,14 @@ class UserRepositoryImplTest {
     fun allCollectorsLeaveAndReturn_getsCurrentValue() = runTest {
         source.set(account(1))
         val repo = newRepo()
-        val firstJob = backgroundScope.launch { repo.currentUser.collect { } }
+        val firstJob = backgroundScope.launch { repo.accountState.collect { } }
         runCurrent()
         firstJob.cancel()
         runCurrent()
 
         val values = collectAll(repo)
 
-        assertEquals(listOf<CurrentUser>(CurrentUser.Loaded(jay)), values)
+        assertEquals(listOf<AccountState>(AccountState.LoggedIn(jay)), values)
     }
 
     // accounts：依清單順序給所有帳號的 user

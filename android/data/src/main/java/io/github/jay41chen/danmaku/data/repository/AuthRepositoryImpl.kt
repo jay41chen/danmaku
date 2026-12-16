@@ -8,7 +8,7 @@ import io.github.jay41chen.danmaku.data.local.moveToFront
 import io.github.jay41chen.danmaku.data.remote.AuthApi
 import io.github.jay41chen.danmaku.data.remote.dto.LoginRequest
 import io.github.jay41chen.danmaku.data.remote.dto.expiresAtMillis
-import io.github.jay41chen.danmaku.data.remote.dto.toModel
+import io.github.jay41chen.danmaku.data.remote.dto.toUser
 import io.github.jay41chen.danmaku.data.remote.interceptor.TokenSessionManager
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
@@ -48,14 +48,14 @@ internal class AuthRepositoryImpl @Inject constructor(
                 )
                 // 登入成功的帳號放到清單最前面 = 成為目前使用中的帳號；同一個人再登入會取代舊的項目
                 // update 只要記憶體更新就算成功，磁碟寫檔失敗由資料源自己吞掉（登入與持久化是兩件事），所以這裡不會丟 IOException
-                localSource.update { addOrMoveToFront(it, StoredAccount(response.user.toModel(), token)) }
+                localSource.update { addOrMoveToFront(it, StoredAccount(response.user.toUser(), token)) }
                 // 重新登入成功 = 這個帳號的過期提示作廢；dismiss 只在 id 相同時才清
                 sessionManager.dismissExpiredLogin(response.user.id)
                 loginResult
             }
         }
         return when (result) {
-            is ApiResult.Success -> LoginResult.Success(result.value.user.toModel())
+            is ApiResult.Success -> LoginResult.Success(result.value.user.toUser())
             is ApiResult.Failure -> result.error.toLoginResult()
         }
     }

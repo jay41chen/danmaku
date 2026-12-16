@@ -51,7 +51,7 @@ fun RoomRoute(
     RoomScreen(
         state = state,
         onBack = onBack,
-        onRetry = { viewModel.retry() },
+        onReload = { viewModel.reload() },
         onInputChange = viewModel::onInputChange,
         onSend = { viewModel.send() },
         onResend = viewModel::resend,
@@ -63,13 +63,13 @@ fun RoomRoute(
     )
 }
 
-// 無狀態的畫面：依 state 顯示載入中、房間（房主、訊息列表、輸入區）、不存在、錯誤（可重試）
+// 無狀態的畫面：依 state 顯示載入中、房間（房主、訊息列表、輸入區）、不存在、錯誤（可重新載入）
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RoomScreen(
     state: RoomUiState,
     onBack: () -> Unit,
-    onRetry: () -> Unit,
+    onReload: () -> Unit,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
     onResend: (String) -> Unit,
@@ -172,7 +172,7 @@ fun RoomScreen(
                             text = stringResource(R.string.room_error),
                             color = MaterialTheme.colorScheme.error,
                         )
-                        Button(onClick = onRetry) { Text(stringResource(R.string.home_retry)) }
+                        Button(onClick = onReload) { Text(stringResource(R.string.home_retry)) }
                     }
 
                     is RoomContent.Loaded -> Unit
@@ -200,7 +200,7 @@ private fun RoomScreenLoadingPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.Loading),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -215,7 +215,7 @@ private fun RoomScreenLoadedPreview() {
                 input = "hi",
                 availability = SendAvailability.Allowed,
             ),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -229,7 +229,7 @@ private fun RoomScreenGuestPreview() {
                 content = RoomContent.Loaded(previewDetail, previewMessages),
                 availability = SendAvailability.LoginRequired,
             ),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -240,7 +240,7 @@ private fun RoomScreenNotFoundPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.NotFound),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -251,7 +251,7 @@ private fun RoomScreenErrorPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.Error),
-            onBack = {}, onRetry = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }

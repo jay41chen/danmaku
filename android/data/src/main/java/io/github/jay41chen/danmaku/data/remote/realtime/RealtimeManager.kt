@@ -77,7 +77,7 @@ internal class RealtimeManager @Inject constructor(
 
     // 最後一個 roomEvents collector 離開後，連線再留 roomSwitchGraceMillis（正式 5 秒）才關（WhileSubscribed 的 stopTimeout）。
     // 為什麼：離開房間後很快進另一間，可以在同一條 socket 上 leave / join，不用重開 socket（TLS + upgrade + auth，見 ADR 0028）；代價是離開房間後 socket 最多多開這段時間、不在任何房間。
-    // 寬限內重新訂閱同一間房（例如 retry()）：被合併的只有 WhileSubscribed 的訂閱數，所以 socket 不重開；
+    // 寬限內重新訂閱同一間房（例如 reload()）：被合併的只有 WhileSubscribed 的訂閱數，所以 socket 不重開；
     // roomSubscribers 的 [A]→[]→[A] 不一定會被合併：keepInSync 看到 [] 就送 Leave 再 Join A，server 回新的 JoinOk（JoinOk 重抓補洞）；
     // 被合併就沒有新的 JoinOk，由新 collector 訂閱 frame 後自己的 Initial 歷史 GET 補洞。兩種情況都不會漏訊息。
     // 跟 backgroundGraceMillis 不同：進背景時房間頁仍在 collect（Lazily），訂閱數不會掉到 0，關連線的是 foregroundGatedFrames() 的背景寬限。

@@ -15,7 +15,7 @@ data class CreateRoomUiState(
 sealed interface SubmitStatus {
     data object Idle : SubmitStatus
     data object Submitting : SubmitStatus
-    data class Failed(val error: CreateRoomResult.Error) : SubmitStatus
+    data class Failed(val error: CreateRoomResult.Failure) : SubmitStatus
 
     data class Created(val publicId: String) : SubmitStatus
 }

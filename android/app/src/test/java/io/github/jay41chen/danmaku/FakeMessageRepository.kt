@@ -1,7 +1,7 @@
 package io.github.jay41chen.danmaku
 
 import io.github.jay41chen.danmaku.domain.model.PendingSend
-import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -11,24 +11,24 @@ import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 
 // ViewModel 測試共用：roomMessages(publicId) 回傳測試手動 emit 的 flow（emitMessages），
-// send / retry / discard 只記錄參數；pendingSends 是測試用 setPending 控制的 flow
+// send / resend / discard 只記錄參數；pendingSends 是測試用 setPending 控制的 flow
 class FakeMessageRepository : MessageRepository {
     // 每次 roomMessages 收到的 publicId
     val roomMessagesCalls = mutableListOf<String>()
 
-    // 最近一次 roomMessages 回傳的 flow；每次 call 都建新的（replay = 1），重試時才不會重播上一次的 Failure；
+    // 最近一次 roomMessages 回傳的 flow；每次 call 都建新的（replay = 1），重試時才不會重播上一次的 Failed；
     // extraBufferCapacity：collector 還沒讀之前連續 emit 多次也不會丟（tryEmit 不會回 false）
-    private var latestFlow = MutableSharedFlow<RoomMessagesResult>(replay = 1, extraBufferCapacity = 16)
+    private var latestFlow = MutableSharedFlow<RoomMessagesState>(replay = 1, extraBufferCapacity = 16)
 
     // 記錄 publicId，回傳這次 call 專屬的 flow（和真的一樣不會結束）
-    override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesResult> {
+    override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesState> {
         roomMessagesCalls += publicId
         latestFlow = MutableSharedFlow(replay = 1, extraBufferCapacity = 16)
         return latestFlow
     }
 
     // 對最近一次 roomMessages 的 flow emit 一個結果；emit 的 list 要自己先排好（排序是 repository 的工作）
-    fun emitMessages(result: RoomMessagesResult) {
+    fun emitMessages(result: RoomMessagesState) {
         latestFlow.tryEmit(result)
     }
 
@@ -44,10 +44,10 @@ class FakeMessageRepository : MessageRepository {
     // 每次 send 收到的 ownerUserId（依呼叫順序）
     val sendOwners = mutableListOf<Long>()
 
-    val retryCalls = mutableListOf<String>()
+    val resendCalls = mutableListOf<String>()
 
-    override suspend fun retry(key: String) {
-        retryCalls += key
+    override suspend fun resend(key: String) {
+        resendCalls += key
     }
 
     val discardCalls = mutableListOf<String>()

@@ -6,7 +6,7 @@ import io.github.jay41chen.danmaku.domain.model.ApiResult
 import retrofit2.http.Body
 import retrofit2.http.POST
 
-interface AuthApi {
+internal interface AuthApi {
     @POST("login")
     suspend fun login(@Body request: LoginRequest): ApiResult<LoginResponse>
 }

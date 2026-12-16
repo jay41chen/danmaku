@@ -5,23 +5,23 @@ import io.github.jay41chen.danmaku.FakeRoomRepository
 import io.github.jay41chen.danmaku.FakeUserRepository
 import io.github.jay41chen.danmaku.MainDispatcherRule
 import io.github.jay41chen.danmaku.domain.model.ApiError
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.RoomDetail
-import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.model.RoomResult
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
+import io.github.jay41chen.danmaku.domain.model.SendError
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.usecase.DiscardPendingSendUseCase
 import io.github.jay41chen.danmaku.domain.usecase.GetRoomUseCase
-import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountStateUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObservePendingSendsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomMessagesUseCase
-import io.github.jay41chen.danmaku.domain.usecase.RetrySendMessageUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ResendMessageUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SendMessageUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -70,10 +70,10 @@ class RoomViewModelTest {
         GetRoomUseCase(roomRepo),
         ObserveRoomMessagesUseCase(messageRepo, userRepo),
         SendMessageUseCase(messageRepo),
-        RetrySendMessageUseCase(messageRepo),
+        ResendMessageUseCase(messageRepo),
         DiscardPendingSendUseCase(messageRepo),
         ObservePendingSendsUseCase(messageRepo),
-        ObserveCurrentUserUseCase(userRepo),
+        ObserveAccountStateUseCase(userRepo),
         clock,
     )
 
@@ -81,7 +81,7 @@ class RoomViewModelTest {
     private fun TestScope.completeLoad(messages: List<Message> = ascending) {
         runCurrent()
         roomRepo.completeRoom(RoomResult.Success(detail))
-        messageRepo.emitMessages(RoomMessagesResult.Success(messages))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(messages))
         advanceUntilIdle()
     }
 
@@ -138,7 +138,7 @@ class RoomViewModelTest {
     // Failed 的待送紀錄不擋送出
     @Test
     fun sendEnabled_pendingFailed_isTrue() {
-        val failed = pending("k1", PendingSendStatus.Failed(SendMessageResult.RoomNotFound))
+        val failed = pending("k1", PendingSendStatus.Failed(SendError.RoomNotFound))
         assertTrue(loadedState("hi", pendingSends = listOf(failed)).sendEnabled)
     }
 
@@ -184,7 +184,7 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.NotFound)
-        messageRepo.emitMessages(RoomMessagesResult.Success(emptyList()))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(emptyList()))
         advanceUntilIdle()
 
         assertEquals(RoomContent.NotFound, viewModel.uiState.value.content)
@@ -196,7 +196,7 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Success(detail))
-        messageRepo.emitMessages(RoomMessagesResult.NotFound)
+        messageRepo.emitMessages(RoomMessagesState.NotFound)
         advanceUntilIdle()
 
         assertEquals(RoomContent.NotFound, viewModel.uiState.value.content)
@@ -208,7 +208,7 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Failure(ApiError.NetworkError))
-        messageRepo.emitMessages(RoomMessagesResult.Success(emptyList()))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(emptyList()))
         advanceUntilIdle()
 
         assertEquals(RoomContent.Error, viewModel.uiState.value.content)
@@ -220,40 +220,40 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Success(detail))
-        messageRepo.emitMessages(RoomMessagesResult.Failure(ApiError.NetworkError))
+        messageRepo.emitMessages(RoomMessagesState.Failed(ApiError.NetworkError))
         advanceUntilIdle()
 
         assertEquals(RoomContent.Error, viewModel.uiState.value.content)
     }
 
     @Test
-    fun retry_fromError_showsLoaded() = runTest(mainDispatcherRule.testDispatcher) {
+    fun reload_fromError_showsLoaded() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Failure(ApiError.NetworkError))
-        messageRepo.emitMessages(RoomMessagesResult.Success(emptyList()))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(emptyList()))
         advanceUntilIdle()
         assertEquals(RoomContent.Error, viewModel.uiState.value.content)
 
-        viewModel.retry()
+        viewModel.reload()
         runCurrent()
         assertEquals(RoomContent.Loading, viewModel.uiState.value.content)
 
         roomRepo.completeRoom(RoomResult.Success(detail))
-        messageRepo.emitMessages(RoomMessagesResult.Success(ascending))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(ascending))
         advanceUntilIdle()
 
         assertEquals(listOf(1L, 2L, 3L), viewModel.loaded().messages.map { it.id })
     }
 
     @Test
-    fun retry_whileLoading_doesNotCallAgain() = runTest(mainDispatcherRule.testDispatcher) {
+    fun reload_whileLoading_doesNotCallAgain() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         runCurrent()
 
-        viewModel.retry()
+        viewModel.reload()
         runCurrent()
 
         assertEquals(1, roomRepo.roomCalls.size)
@@ -262,18 +262,18 @@ class RoomViewModelTest {
 
     // B2a 的目標：回到 Loading 不會丟掉草稿
     @Test
-    fun input_survivesRetry() = runTest(mainDispatcherRule.testDispatcher) {
+    fun input_survivesReload() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         runCurrent()
         roomRepo.completeRoom(RoomResult.Failure(ApiError.NetworkError))
-        messageRepo.emitMessages(RoomMessagesResult.Success(emptyList()))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(emptyList()))
         advanceUntilIdle()
         assertEquals(RoomContent.Error, viewModel.uiState.value.content)
         viewModel.onInputChange("draft")
         runCurrent()
 
-        viewModel.retry()
+        viewModel.reload()
         runCurrent()
 
         assertEquals(RoomContent.Loading, viewModel.uiState.value.content)
@@ -301,7 +301,7 @@ class RoomViewModelTest {
 
     @Test
     fun availability_loadedUser_isAllowed() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.current.value = AccountState.LoggedIn(user)
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
@@ -311,7 +311,7 @@ class RoomViewModelTest {
 
     @Test
     fun availability_guest_isLoginRequired() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Guest
+        userRepo.current.value = AccountState.Guest
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
@@ -322,13 +322,13 @@ class RoomViewModelTest {
     // 登入後 Guest → Loaded：availability 跟著變，訊息和輸入不能掉
     @Test
     fun availability_guestToLoaded_keepsMessagesAndInput() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Guest
+        userRepo.current.value = AccountState.Guest
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
         viewModel.onInputChange("draft")
 
-        userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.current.value = AccountState.LoggedIn(user)
         advanceUntilIdle()
 
         assertEquals(SendAvailability.Allowed, viewModel.uiState.value.availability)
@@ -339,7 +339,7 @@ class RoomViewModelTest {
     // ---- send ----
 
     private fun TestScope.loadedAsUser(): RoomViewModel {
-        userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.current.value = AccountState.LoggedIn(user)
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
@@ -365,13 +365,13 @@ class RoomViewModelTest {
     @Test
     fun pendingSends_switchUser_hidesPreviousUsersRows() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser() // user 7
-        val rowOfA = pending("kA", PendingSendStatus.Failed(SendMessageResult.RoomNotFound), owner = 7)
-        val rowOfB = pending("kB", PendingSendStatus.Failed(SendMessageResult.RoomNotFound), owner = 8)
+        val rowOfA = pending("kA", PendingSendStatus.Failed(SendError.RoomNotFound), owner = 7)
+        val rowOfB = pending("kB", PendingSendStatus.Failed(SendError.RoomNotFound), owner = 8)
         messageRepo.setPending(listOf(rowOfA, rowOfB))
         advanceUntilIdle()
         assertEquals(listOf("kA"), viewModel.uiState.value.pendingSends.map { it.key })
 
-        userRepo.current.value = CurrentUser.Loaded(User(8, "bob"))
+        userRepo.current.value = AccountState.LoggedIn(User(8, "bob"))
         advanceUntilIdle()
 
         assertEquals(listOf("kB"), viewModel.uiState.value.pendingSends.map { it.key })
@@ -385,13 +385,13 @@ class RoomViewModelTest {
         assertEquals(listOf("kB"), viewModel.uiState.value.pendingSends.map { it.key })
     }
 
-    // 同一個人的 CurrentUser 再 emit（id 相同、暱稱不同）：不重新訂閱
+    // 同一個人的 AccountState 再 emit（id 相同、暱稱不同）：不重新訂閱
     @Test
     fun pendingSends_sameUserEmittedAgain_doesNotResubscribe() = runTest(mainDispatcherRule.testDispatcher) {
         loadedAsUser() // user 7
         advanceUntilIdle()
 
-        userRepo.current.value = CurrentUser.Loaded(User(7, "renamed"))
+        userRepo.current.value = AccountState.LoggedIn(User(7, "renamed"))
         advanceUntilIdle()
 
         assertEquals(listOf<Long?>(7L), messageRepo.pendingSendsUserIds)
@@ -401,11 +401,11 @@ class RoomViewModelTest {
     @Test
     fun pendingSends_switchToGuest_isEmpty() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
-        messageRepo.setPending(listOf(pending("kA", PendingSendStatus.Failed(SendMessageResult.RoomNotFound))))
+        messageRepo.setPending(listOf(pending("kA", PendingSendStatus.Failed(SendError.RoomNotFound))))
         advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.pendingSends.size)
 
-        userRepo.current.value = CurrentUser.Guest
+        userRepo.current.value = AccountState.Guest
         advanceUntilIdle()
 
         assertEquals(emptyList<PendingSend>(), viewModel.uiState.value.pendingSends)
@@ -439,19 +439,19 @@ class RoomViewModelTest {
         runCurrent()
         assertEquals(1, messageRepo.sendCalls.size)
 
-        messageRepo.setPending(listOf(pending("k1", PendingSendStatus.Failed(SendMessageResult.RoomNotFound))))
+        messageRepo.setPending(listOf(pending("k1", PendingSendStatus.Failed(SendError.RoomNotFound))))
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.sendEnabled)
     }
 
     @Test
-    fun resend_callsRetryUseCaseWithKey() = runTest(mainDispatcherRule.testDispatcher) {
+    fun resend_callsResendUseCaseWithKey() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
 
         viewModel.resend("k1")
         runCurrent()
 
-        assertEquals(listOf("k1"), messageRepo.retryCalls)
+        assertEquals(listOf("k1"), messageRepo.resendCalls)
     }
 
     @Test
@@ -472,7 +472,7 @@ class RoomViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("k1"), viewModel.uiState.value.visiblePendingSends.map { it.key })
 
-        messageRepo.emitMessages(RoomMessagesResult.Success(ascending + msg(4).copy(idempotencyKey = "k1")))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(ascending + msg(4).copy(idempotencyKey = "k1")))
         advanceUntilIdle()
 
         assertEquals(emptyList<PendingSend>(), viewModel.uiState.value.visiblePendingSends)
@@ -495,7 +495,7 @@ class RoomViewModelTest {
 
     @Test
     fun send_loginRequired_doesNotCallUseCase() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Guest
+        userRepo.current.value = AccountState.Guest
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
@@ -510,7 +510,7 @@ class RoomViewModelTest {
     // 內容還在載入：send() 不能打 use case（和送出按鈕同一套 sendEnabled）
     @Test
     fun send_whileLoading_doesNotCallUseCase() = runTest(mainDispatcherRule.testDispatcher) {
-        userRepo.current.value = CurrentUser.Loaded(user)
+        userRepo.current.value = AccountState.LoggedIn(user)
         val viewModel = newViewModel()
         collectUiState(viewModel)
         runCurrent()
@@ -557,12 +557,12 @@ class RoomViewModelTest {
 
     private fun emitLive(vararg live: Message) {
         messageRepo.emitMessages(
-            RoomMessagesResult.Success(ascending + live, effects = live.map { DanmakuEffect.Launch(it) }),
+            RoomMessagesState.Loaded(ascending + live, effects = live.map { DanmakuEffect.Launch(it) }),
         )
     }
 
     private fun emitEffects(vararg effects: DanmakuEffect) {
-        messageRepo.emitMessages(RoomMessagesResult.Success(ascending, effects = effects.toList()))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(ascending, effects = effects.toList()))
     }
 
     @Test
@@ -593,7 +593,7 @@ class RoomViewModelTest {
         emitLive(msg(4))
         advanceUntilIdle()
 
-        messageRepo.emitMessages(RoomMessagesResult.Success(ascending + msg(4)))
+        messageRepo.emitMessages(RoomMessagesState.Loaded(ascending + msg(4)))
         advanceUntilIdle()
 
         assertEquals(listOf(4L), viewModel.uiState.value.launchQueue.map { it.message.id })

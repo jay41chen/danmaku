@@ -134,7 +134,7 @@ fun LoginScreen(
             onClick = onLogin,
             enabled = state.buttonEnabled,
         ) {
-            if (state.isLoading) CircularProgressIndicator(
+            if (state.isSubmitting) CircularProgressIndicator(
                 modifier = Modifier.size(18.dp),
                 strokeWidth = 2.dp
             )
@@ -163,7 +163,7 @@ private fun LoginScreenPreview() {
 private fun LoginScreenLoadingPreview() {
     DanmakuTheme {
         LoginScreen(
-            state = LoginUiState(username = "jay", password = "x", isLoading = true),
+            state = LoginUiState(username = "jay", password = "x", isSubmitting = true),
             onUsernameChange = {},
             onPasswordChange = {},
             onLogin = {},

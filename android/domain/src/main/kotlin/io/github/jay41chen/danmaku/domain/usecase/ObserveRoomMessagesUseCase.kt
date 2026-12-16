@@ -1,7 +1,7 @@
 package io.github.jay41chen.danmaku.domain.usecase
 
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
-import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
+import io.github.jay41chen.danmaku.domain.model.AccountState
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import io.github.jay41chen.danmaku.domain.repository.UserRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,17 +21,17 @@ class ObserveRoomMessagesUseCase @Inject constructor(
      * 依目前使用者的身分訂閱這間房的訊息 list；使用者身分改變時換成新身分的 list。
      *
      * @param publicId 房間的 public id。
-     * @return [MessageRepository.roomMessages] 的結果；第一次拿到 currentUser 之前不會有任何 emission。
+     * @return [MessageRepository.roomMessages] 的結果；第一次拿到 accountState 之前不會有任何 emission。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun run(publicId: String): Flow<RoomMessagesResult> {
-        return userRepo.currentUser
-            .transform { currentUser ->
-                when (currentUser) {
+    fun run(publicId: String): Flow<RoomMessagesState> {
+        return userRepo.accountState
+            .transform { accountState ->
+                when (accountState) {
                     // Guest：沒有身分，selfId = null（不會把任何 user_hidden 當成關於自己）
-                    CurrentUser.Guest -> emit(null)
+                    AccountState.Guest -> emit(null)
 
-                    is CurrentUser.Loaded -> emit(currentUser.user.id)
+                    is AccountState.LoggedIn -> emit(accountState.user.id)
                 }
             }
             // 只有 id 改變才重新訂閱：同一個人的 Loaded 再發一次不該重抓歷史

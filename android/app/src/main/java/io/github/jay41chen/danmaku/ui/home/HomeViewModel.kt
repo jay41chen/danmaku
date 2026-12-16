@@ -6,11 +6,11 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.jay41chen.danmaku.domain.model.ApiResult
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.Room
 import io.github.jay41chen.danmaku.domain.usecase.LogoutUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountStateUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountsUseCase
-import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObservePopularRoomsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SwitchAccountUseCase
@@ -25,7 +25,7 @@ import javax.inject.Inject
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    private val observeCurrentUser: ObserveCurrentUserUseCase,
+    private val observeAccountState: ObserveAccountStateUseCase,
     private val logoutUseCase: LogoutUseCase,
     private val observeRooms: ObserveRoomsUseCase,
     private val observePopularRooms: ObservePopularRoomsUseCase,
@@ -51,10 +51,10 @@ class HomeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), PopularRoomsUiState.Hidden)
 
     // Home 畫面的使用者區塊狀態；HomeRoute 訂閱
-    val uiState: StateFlow<HomeUiState> = combine(observeCurrentUser.run(), observeAccounts.run()) { user, accounts ->
-        when (user) {
-            CurrentUser.Guest -> HomeUiState.Guest
-            is CurrentUser.Loaded -> HomeUiState.Loaded(user = user.user, accounts = accounts)
+    val uiState: StateFlow<HomeUiState> = combine(observeAccountState.run(), observeAccounts.run()) { accountState, accounts ->
+        when (accountState) {
+            AccountState.Guest -> HomeUiState.Guest
+            is AccountState.LoggedIn -> HomeUiState.Loaded(user = accountState.user, accounts = accounts)
         }
     }.stateIn(
         scope = viewModelScope,

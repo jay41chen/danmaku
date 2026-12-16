@@ -1,7 +1,7 @@
 package io.github.jay41chen.danmaku.data.repository
 
 import io.github.jay41chen.danmaku.data.local.AccountLocalDataSource
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.User
 import io.github.jay41chen.danmaku.domain.repository.UserRepository
 import kotlinx.coroutines.flow.Flow
@@ -15,10 +15,10 @@ import javax.inject.Inject
 internal class UserRepositoryImpl @Inject constructor(
     private val localSource: AccountLocalDataSource,
 ) : UserRepository {
-    override val currentUser: Flow<CurrentUser> =
+    override val accountState: Flow<AccountState> =
         localSource.current
             .map { account ->
-                if (account == null) CurrentUser.Guest else CurrentUser.Loaded(account.user)
+                if (account == null) AccountState.Guest else AccountState.LoggedIn(account.user)
             }
             .distinctUntilChanged()
 

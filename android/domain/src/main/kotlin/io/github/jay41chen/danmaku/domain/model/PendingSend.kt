@@ -16,5 +16,5 @@ sealed interface PendingSendStatus {
     data object Sending : PendingSendStatus
 
     // 送失敗：留著等使用者重送或刪除；error 給 UI 選文字
-    data class Failed(val error: SendMessageResult.Error) : PendingSendStatus
+    data class Failed(val error: SendError) : PendingSendStatus
 }

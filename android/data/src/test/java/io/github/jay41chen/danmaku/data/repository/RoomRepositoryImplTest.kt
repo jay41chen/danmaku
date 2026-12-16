@@ -341,18 +341,18 @@ class RoomRepositoryImplTest {
     // Other(null) → Failure 原樣帶上去
     @Test
     fun createRoom_otherNull_returnsFailure() = runTest {
-        assertFailureMapping(ApiError.Other(null), CreateRoomResult.Failure(ApiError.Other(null)))
+        assertFailureMapping(ApiError.Other(null), CreateRoomResult.Other(ApiError.Other(null)))
     }
 
     // invalid_json 不是 room_name_*，走 Failure
     @Test
     fun createRoom_invalidJson_returnsFailure() = runTest {
-        assertFailureMapping(ApiError.Other("invalid_json"), CreateRoomResult.Failure(ApiError.Other("invalid_json")))
+        assertFailureMapping(ApiError.Other("invalid_json"), CreateRoomResult.Other(ApiError.Other("invalid_json")))
     }
 
     // 網路錯誤 → Failure(NetworkError)
     @Test
     fun createRoom_networkError_returnsFailure() = runTest {
-        assertFailureMapping(ApiError.NetworkError, CreateRoomResult.Failure(ApiError.NetworkError))
+        assertFailureMapping(ApiError.NetworkError, CreateRoomResult.Other(ApiError.NetworkError))
     }
 }

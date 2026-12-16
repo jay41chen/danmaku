@@ -13,4 +13,4 @@ class UserResponse(
 )
 
 // DTO → domain 的轉換放在 data 層，domain 不知道 DTO
-fun UserResponse.toModel(): User = User(id = id, username = username)
+fun UserResponse.toUser(): User = User(id = id, username = username)

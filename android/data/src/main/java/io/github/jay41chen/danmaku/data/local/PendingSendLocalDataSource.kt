@@ -23,7 +23,7 @@ internal interface PendingSendLocalDataSource {
      * 為什麼要合成一個操作：「先查狀態再改」分兩步的話，兩個呼叫（例如連點兩下重送）可能都在對方改之前查到 Failed，
      * 兩邊都以為該送 → 同一個 key 發兩個 POST。檢查和修改在同一個原子步驟裡，就只有一個會拿到 true
      * （compare-and-set，同 AtomicBoolean.compareAndSet）。
-     * 目前 app 的 retry 跑在 main thread、記憶體版的 store 也不會真的 suspend，所以這個競爭今天不會發生；
+     * 目前 app 的 resend 跑在 main thread、記憶體版的 store 也不會真的 suspend，所以這個競爭今天不會發生；
      * 換成會 suspend 的 store（Room 會切 thread）之後才會是真的。
      *
      * 給之後換 Room 的人：用一行 `UPDATE ... SET status = 'sending' WHERE key = :key AND status = 'failed'`，

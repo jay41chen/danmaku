@@ -169,18 +169,18 @@ class CreateRoomViewModelTest {
         assertEquals(SubmitStatus.Failed(CreateRoomResult.LimitReached), state.status)
     }
 
-    // 其他失敗 → status = Failed(Failure)
+    // 其他失敗 → status = Failed(Other)
     @Test
     fun submit_failure_setsError() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
         viewModel.onNameChange("聊天室")
         viewModel.onSubmit()
         runCurrent()
-        repo.completeCreateRoom(CreateRoomResult.Failure(ApiError.NetworkError))
+        repo.completeCreateRoom(CreateRoomResult.Other(ApiError.NetworkError))
         advanceUntilIdle()
 
         val state = viewModel.uiState.value
-        assertEquals(SubmitStatus.Failed(CreateRoomResult.Failure(ApiError.NetworkError)), state.status)
+        assertEquals(SubmitStatus.Failed(CreateRoomResult.Other(ApiError.NetworkError)), state.status)
     }
 
     // 送出中 → status = Submitting、按鈕不能按
@@ -217,9 +217,9 @@ class CreateRoomViewModelTest {
         viewModel.onNameChange("a")
         viewModel.onSubmit()
         runCurrent()
-        repo.completeCreateRoom(CreateRoomResult.Failure(ApiError.NetworkError))
+        repo.completeCreateRoom(CreateRoomResult.Other(ApiError.NetworkError))
         advanceUntilIdle()
-        assertEquals(SubmitStatus.Failed(CreateRoomResult.Failure(ApiError.NetworkError)), viewModel.uiState.value.status)
+        assertEquals(SubmitStatus.Failed(CreateRoomResult.Other(ApiError.NetworkError)), viewModel.uiState.value.status)
 
         viewModel.onSubmit()
         runCurrent()

@@ -6,7 +6,7 @@ import javax.inject.Inject
 
 // 以指定名稱建立房間
 class CreateRoomUseCase @Inject constructor(private val repo: RoomRepository) {
-    suspend fun execute(name: String): CreateRoomResult {
+    suspend fun run(name: String): CreateRoomResult {
         return repo.createRoom(name)
     }
 }

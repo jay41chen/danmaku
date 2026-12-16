@@ -6,17 +6,18 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.PendingSend
-import io.github.jay41chen.danmaku.domain.model.RoomMessagesResult
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.model.RoomResult
 import io.github.jay41chen.danmaku.domain.usecase.DiscardPendingSendUseCase
 import io.github.jay41chen.danmaku.domain.usecase.GetRoomUseCase
-import io.github.jay41chen.danmaku.domain.usecase.ObserveCurrentUserUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ObserveAccountStateUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObservePendingSendsUseCase
 import io.github.jay41chen.danmaku.domain.usecase.ObserveRoomMessagesUseCase
-import io.github.jay41chen.danmaku.domain.usecase.RetrySendMessageUseCase
+import io.github.jay41chen.danmaku.domain.usecase.ResendMessageUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SendMessageUseCase
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,10 +43,10 @@ class RoomViewModel @AssistedInject constructor(
     private val getRoom: GetRoomUseCase,
     private val observeRoomMessages: ObserveRoomMessagesUseCase,
     private val sendMessage: SendMessageUseCase,
-    private val retrySendMessage: RetrySendMessageUseCase,
+    private val resendMessage: ResendMessageUseCase,
     private val discardPendingSend: DiscardPendingSendUseCase,
     private val observePendingSends: ObservePendingSendsUseCase,
-    private val observeCurrentUser: ObserveCurrentUserUseCase,
+    private val observeAccountState: ObserveAccountStateUseCase,
     // 進佇列時蓋時間戳用（TimeModule 提供；test 換成固定的 Clock）
     private val clock: Clock,
 ) : ViewModel() {
@@ -54,8 +55,8 @@ class RoomViewModel @AssistedInject constructor(
         fun create(publicId: String): RoomViewModel
     }
 
-    // 每按一次有效的重試就 +1，內容用 flatMapLatest 跟著它重新載入
-    private val retryTrigger = MutableStateFlow(0)
+    // 每按一次有效的重新載入就 +1，內容用 flatMapLatest 跟著它重新載入
+    private val reloadTrigger = MutableStateFlow(0)
 
     // 整個畫面的唯一狀態來源：只經 dispatch → reduceRoom 改，不直接寫
     private val _state = MutableStateFlow(RoomUiState())
@@ -64,27 +65,35 @@ class RoomViewModel @AssistedInject constructor(
     /**
      * 畫面狀態：RoomRoute 收集它。內容、目前使用者的更新都轉成 RoomMsg 進 dispatch。
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
     val uiState: StateFlow<RoomUiState> = channelFlow {
-        launch {
-            retryTrigger.flatMapLatest { loadContent() }
-                .collect { dispatch(RoomMsg.ContentChanged(it)) }
-        }
-        launch {
-            observeCurrentUser.run().collect { dispatch(RoomMsg.UserChanged(it)) }
-        }
-        launch {
-            pendingSendsOfCurrentUser().collect { dispatch(RoomMsg.PendingChanged(it)) }
-        }
+        launchSourcesIntoReducer()
+        // 唯一的輸出：這裡的 send 是 channelFlow 的，不是發彈幕
         _state.collect { send(it) }
     }
         .stateIn(viewModelScope, SharingStarted.Lazily, RoomUiState())
 
     /**
-     * 使用者在錯誤畫面按重試時呼叫。
+     * 把外部來源（房間內容、帳號狀態、待送紀錄）接進 reducer；它們只 dispatch，不輸出。
      */
-    fun retry() {
-        dispatch(RoomMsg.RetryRequested)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun CoroutineScope.launchSourcesIntoReducer() {
+        launch {
+            reloadTrigger.flatMapLatest { loadContent() }
+                .collect { dispatch(RoomMsg.ContentChanged(it)) }
+        }
+        launch {
+            observeAccountState.run().collect { dispatch(RoomMsg.AccountChanged(it)) }
+        }
+        launch {
+            pendingSendsOfCurrentAccount().collect { dispatch(RoomMsg.PendingChanged(it)) }
+        }
+    }
+
+    /**
+     * 使用者在錯誤畫面按重新載入時呼叫。
+     */
+    fun reload() {
+        dispatch(RoomMsg.ReloadRequested)
     }
 
     /**
@@ -127,16 +136,16 @@ class RoomViewModel @AssistedInject constructor(
      * @param msg 收到的事件。
      */
     private fun dispatch(msg: RoomMsg) {
-        var pendingCommands = emptyList<RoomCommand>()
+        var commandsToRun = emptyList<RoomCommand>()
         // 在 update 裡用 it 算：讀、算、寫是同一個原子步驟，中間插進來的 dispatch 不會被蓋掉
         _state.update {
             val result = reduceRoom(it, msg)
             // 用 = 不用 +=：compareAndSet 失敗會重跑 lambda，只留最後（成功）那次的 commands
-            pendingCommands = result.commands
+            commandsToRun = result.commands
             result.state
         }
         // 命令在 update 之外執行，副作用只會跑一次
-        for (command in pendingCommands) {
+        for (command in commandsToRun) {
             when (command) {
                 // 只是建立待送紀錄，馬上返回；送出的結果由 pendingSends 的更新經 PendingChanged 回到 reducer
                 is RoomCommand.SendMessage -> viewModelScope.launch {
@@ -147,7 +156,7 @@ class RoomViewModel @AssistedInject constructor(
                     )
                 }
 
-                is RoomCommand.ResendPending -> viewModelScope.launch { retrySendMessage.run(command.key) }
+                is RoomCommand.ResendPending -> viewModelScope.launch { resendMessage.run(command.key) }
 
                 is RoomCommand.DiscardPending -> viewModelScope.launch {
                     discardPendingSend.run(
@@ -155,7 +164,7 @@ class RoomViewModel @AssistedInject constructor(
                     )
                 }
 
-                RoomCommand.Reload -> retryTrigger.update { it + 1 }
+                RoomCommand.Reload -> reloadTrigger.update { it + 1 }
             }
         }
     }
@@ -184,16 +193,16 @@ class RoomViewModel @AssistedInject constructor(
      * @return 目前使用者在這間房的待送 list（每次變動 emit 完整 list）；訪客或還不知道是誰時是空 list。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun pendingSendsOfCurrentUser(): Flow<List<PendingSend>> {
-        return observeCurrentUser.run()
+    private fun pendingSendsOfCurrentAccount(): Flow<List<PendingSend>> {
+        return observeAccountState.run()
             // Guest 要轉成 null 往下傳、不能過濾掉：登出時下游要收到 null 才會切到空的 list，過濾掉會留著上一個帳號的待送列
-            .map { currentUser ->
-                when (currentUser) {
-                    is CurrentUser.Loaded -> currentUser.user.id
-                    CurrentUser.Guest -> null
+            .map { accountState ->
+                when (accountState) {
+                    is AccountState.LoggedIn -> accountState.user.id
+                    AccountState.Guest -> null
                 }
             }
-            // 比對的是 id：同一個人的 CurrentUser 再 emit（例如改暱稱）不重新訂閱
+            // 比對的是 id：同一個人的 AccountState 再 emit（例如改暱稱）不重新訂閱
             .distinctUntilChanged()
             // 換人時取消舊帳號的訂閱再訂新的（RxJava 的 switchMap）；flatMapMerge 會讓兩個帳號的 list 同時活著、互相蓋掉
             .flatMapLatest { id ->
@@ -208,7 +217,7 @@ class RoomViewModel @AssistedInject constructor(
             flow2 = observeRoomMessages.run(publicId)
                 .onEach { result ->
                     // effects 是 List，整包一次交給 reducer（它會逐個處理）
-                    if (result is RoomMessagesResult.Success && result.effects.isNotEmpty()) {
+                    if (result is RoomMessagesState.Loaded && result.effects.isNotEmpty()) {
                         dispatch(RoomMsg.DanmakuEffects(result.effects, clock.millis()))
                     }
                 },
@@ -218,16 +227,16 @@ class RoomViewModel @AssistedInject constructor(
 
     private fun toRoomContent(
         roomResult: RoomResult,
-        messageResult: RoomMessagesResult
+        messagesState: RoomMessagesState
     ): RoomContent = when {
-        roomResult is RoomResult.Success && messageResult is RoomMessagesResult.Success ->
+        roomResult is RoomResult.Success && messagesState is RoomMessagesState.Loaded ->
             RoomContent.Loaded(
                 detail = roomResult.detail,
-                messages = messageResult.messages
+                messages = messagesState.messages
             )
 
-        // NotFound 先於 Error：只要有一邊確定房間不存在，重試也沒用，直接顯示找不到
-        roomResult is RoomResult.NotFound || messageResult is RoomMessagesResult.NotFound ->
+        // NotFound 先於 Error：只要有一邊確定房間不存在，重新載入也沒用，直接顯示找不到
+        roomResult is RoomResult.NotFound || messagesState is RoomMessagesState.NotFound ->
             RoomContent.NotFound
 
         else -> RoomContent.Error

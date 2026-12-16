@@ -61,7 +61,7 @@ sealed interface RoomContent {
     data object Error : RoomContent
 }
 
-// 目前的使用者能不能發言，由 CurrentUser 推導
+// 目前的使用者能不能發言，由 AccountState 推導
 enum class SendAvailability {
     // 已登入
     Allowed,

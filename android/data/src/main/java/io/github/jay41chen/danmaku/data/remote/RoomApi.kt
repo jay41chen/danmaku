@@ -11,7 +11,7 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 
-interface RoomApi {
+internal interface RoomApi {
     // pageToken 為 null（第一頁）時 Retrofit 會省略這個 query 參數
     @GET("rooms")
     suspend fun listRooms(

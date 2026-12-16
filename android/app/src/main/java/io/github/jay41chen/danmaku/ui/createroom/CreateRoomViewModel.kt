@@ -40,8 +40,8 @@ class CreateRoomViewModel @Inject constructor(
         _uiState.update { it.copy(status = SubmitStatus.Submitting) }
         viewModelScope.launch {
             val name = uiState.value.name
-            when (val result = createRoom.execute(name)) {
-                is CreateRoomResult.Error -> _uiState.update {
+            when (val result = createRoom.run(name)) {
+                is CreateRoomResult.Failure -> _uiState.update {
                     it.copy(status = SubmitStatus.Failed(error = result))
                 }
 

@@ -1,6 +1,6 @@
 package io.github.jay41chen.danmaku.ui.room
 
-import io.github.jay41chen.danmaku.domain.model.CurrentUser
+import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
@@ -22,14 +22,14 @@ internal sealed interface RoomMsg {
     // 在待送列按刪除
     data class DiscardRequested(val key: String) : RoomMsg
 
-    // 在錯誤畫面按重試
-    data object RetryRequested : RoomMsg
+    // 在錯誤畫面按重新載入
+    data object ReloadRequested : RoomMsg
 
     // 房間內容（載入狀態）更新
     data class ContentChanged(val content: RoomContent) : RoomMsg
 
-    // 目前使用者更新
-    data class UserChanged(val user: CurrentUser) : RoomMsg
+    // 目前帳號狀態更新（已登入或訪客）
+    data class AccountChanged(val accountState: AccountState) : RoomMsg
 
     // 這一次 emission 的彈幕 effects；atMillis 是收到當下的時間，Launch 進佇列時蓋上去
     data class DanmakuEffects(val effects: List<DanmakuEffect>, val atMillis: Long) : RoomMsg
@@ -73,9 +73,9 @@ internal fun reduceRoom(state: RoomUiState, msg: RoomMsg): RoomUpdate {
         is RoomMsg.PendingChanged -> RoomUpdate(state.copy(pendingSends = msg.pendingSends))
         is RoomMsg.ResendRequested -> state.onResendRequested(msg.key)
         is RoomMsg.DiscardRequested -> RoomUpdate(state, listOf(RoomCommand.DiscardPending(msg.key)))
-        RoomMsg.RetryRequested -> state.onRetryRequested()
+        RoomMsg.ReloadRequested -> state.onReloadRequested()
         is RoomMsg.ContentChanged -> state.onContentChanged(msg.content)
-        is RoomMsg.UserChanged -> state.onUserChanged(msg.user)
+        is RoomMsg.AccountChanged -> state.onAccountChanged(msg.accountState)
         is RoomMsg.DanmakuEffects -> state.onDanmakuEffects(msg.effects, msg.atMillis)
         is RoomMsg.Launched -> state.onLaunched(msg.id)
     }
@@ -125,8 +125,8 @@ private fun RoomUiState.onSendRequested(): RoomUpdate {
     }
 }
 
-/** 在錯誤畫面按重試。 */
-private fun RoomUiState.onRetryRequested(): RoomUpdate {
+/** 在錯誤畫面按重新載入。 */
+private fun RoomUiState.onReloadRequested(): RoomUpdate {
     // 這裡自己把 content 設成 Loading，所以載入中再按一次會被忽略
     return if (content is RoomContent.Error) {
         RoomUpdate(copy(content = RoomContent.Loading), listOf(RoomCommand.Reload))
@@ -148,14 +148,14 @@ private fun RoomUiState.onContentChanged(content: RoomContent): RoomUpdate {
 }
 
 /**
- * 目前使用者更新。
+ * 目前帳號狀態更新。
  *
- * @param user 目前的使用者，已登入或訪客。
+ * @param accountState 目前的帳號狀態，已登入或訪客。
  */
-private fun RoomUiState.onUserChanged(user: CurrentUser): RoomUpdate {
-    val (availability, id) = when (user) {
-        CurrentUser.Guest -> SendAvailability.LoginRequired to null
-        is CurrentUser.Loaded -> SendAvailability.Allowed to user.user.id
+private fun RoomUiState.onAccountChanged(accountState: AccountState): RoomUpdate {
+    val (availability, id) = when (accountState) {
+        AccountState.Guest -> SendAvailability.LoginRequired to null
+        is AccountState.LoggedIn -> SendAvailability.Allowed to accountState.user.id
     }
     return RoomUpdate(
         state = this.copy(

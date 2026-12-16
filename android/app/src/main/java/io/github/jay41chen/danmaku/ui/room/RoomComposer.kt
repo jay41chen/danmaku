@@ -18,7 +18,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.jay41chen.danmaku.R
 import io.github.jay41chen.danmaku.domain.model.ApiError
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
+import io.github.jay41chen.danmaku.domain.model.SendError
 
 // 輸入區：依 availability 顯示輸入框 + 送出鈕、「登入後發言」或停用的輸入框；錯誤顯示在下方
 @Composable
@@ -72,21 +72,21 @@ internal fun Composer(
 
 // 把 domain 的發送失敗翻成給使用者看的文字；when 窮舉，新增 Error 時 compiler 會提醒
 @Composable
-internal fun SendMessageResult.Error.toMessage(): String = when (this) {
-    is SendMessageResult.InvalidContent -> when (code) {
+internal fun SendError.toMessage(): String = when (this) {
+    is SendError.InvalidContent -> when (code) {
         "content_empty" -> stringResource(R.string.room_send_error_empty)
         "content_too_long" -> stringResource(R.string.room_send_error_too_long)
         "content_invalid" -> stringResource(R.string.room_send_error_invalid)
         else -> stringResource(R.string.room_send_error_content_other)
     }
 
-    is SendMessageResult.RateLimited -> stringResource(
+    is SendError.RateLimited -> stringResource(
         R.string.room_send_error_rate_limited,
         retryAfterSeconds
     )
 
-    SendMessageResult.RoomNotFound -> stringResource(R.string.room_not_found)
-    is SendMessageResult.Failure -> when (error) {
+    SendError.RoomNotFound -> stringResource(R.string.room_not_found)
+    is SendError.Other -> when (error) {
         ApiError.Unauthorized -> stringResource(R.string.room_send_error_unauthorized)
         ApiError.NetworkError -> stringResource(R.string.room_send_error_network)
         else -> stringResource(R.string.room_send_error_failure)

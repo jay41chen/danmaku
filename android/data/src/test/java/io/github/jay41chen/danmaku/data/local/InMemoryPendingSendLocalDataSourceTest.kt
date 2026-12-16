@@ -2,7 +2,7 @@ package io.github.jay41chen.danmaku.data.local
 
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
-import io.github.jay41chen.danmaku.domain.model.SendMessageResult
+import io.github.jay41chen.danmaku.domain.model.SendError
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -50,7 +50,7 @@ class InMemoryPendingSendLocalDataSourceTest {
     fun updateStatus_changesOnlyThatKey() = runTest {
         source.add(p("k1"))
         source.add(p("k2"))
-        val failed = PendingSendStatus.Failed(SendMessageResult.RoomNotFound)
+        val failed = PendingSendStatus.Failed(SendError.RoomNotFound)
 
         source.updateStatus("k1", failed)
 
@@ -62,7 +62,7 @@ class InMemoryPendingSendLocalDataSourceTest {
     fun updateStatus_unknownKey_doesNothing() = runTest {
         source.add(p("k1"))
 
-        source.updateStatus("nope", PendingSendStatus.Failed(SendMessageResult.RoomNotFound))
+        source.updateStatus("nope", PendingSendStatus.Failed(SendError.RoomNotFound))
 
         assertEquals(listOf(p("k1")), source.observe("p1").first())
     }
@@ -90,7 +90,7 @@ class InMemoryPendingSendLocalDataSourceTest {
 
     @Test
     fun markSendingIfFailed_failed_returnsTrueAndGoesSending() = runTest {
-        source.add(p("k1", status = PendingSendStatus.Failed(SendMessageResult.RoomNotFound)))
+        source.add(p("k1", status = PendingSendStatus.Failed(SendError.RoomNotFound)))
 
         assertTrue(source.markSendingIfFailed("k1"))
         assertEquals(PendingSendStatus.Sending, source.get("k1")?.status)
@@ -118,7 +118,7 @@ class InMemoryPendingSendLocalDataSourceTest {
         withContext(Dispatchers.Default) {
             repeat(300) { round ->
                 val key = "k$round"
-                source.add(p(key, status = PendingSendStatus.Failed(SendMessageResult.RoomNotFound)))
+                source.add(p(key, status = PendingSendStatus.Failed(SendError.RoomNotFound)))
                 val results = (1..8).map { async { source.markSendingIfFailed(key) } }.awaitAll()
                 assertEquals("round $round", 1, results.count { it })
             }

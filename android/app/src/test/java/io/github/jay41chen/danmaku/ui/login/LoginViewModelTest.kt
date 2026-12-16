@@ -39,21 +39,21 @@ class LoginViewModelTest {
         assertEquals(LoginUiState(username = "jay", password = "secret"), viewModel.uiState.value)
     }
 
-    // 請求進行中 isLoading 要是 true，完成後才 false；
-    // 防 Q779 bug：finally 寫在 launch 外面，導致 isLoading 立刻變 false
+    // 請求進行中 isSubmitting 要是 true，完成後才 false；
+    // 防 Q779 bug：finally 寫在 launch 外面，導致 isSubmitting 立刻變 false
     @Test
-    fun login_whileRequestInFlight_isLoadingTrue() = runTest(mainDispatcherRule.testDispatcher) {
+    fun login_whileRequestInFlight_isSubmittingTrue() = runTest(mainDispatcherRule.testDispatcher) {
         typeCredentials()
         viewModel.onLogin()
         runCurrent()
 
-        assertEquals(true, viewModel.uiState.value.isLoading)
+        assertEquals(true, viewModel.uiState.value.isSubmitting)
         assertEquals(listOf("jay" to "secret"), repo.calls)
 
         repo.complete(LoginResult.InvalidCredentials)
         advanceUntilIdle()
 
-        assertEquals(false, viewModel.uiState.value.isLoading)
+        assertEquals(false, viewModel.uiState.value.isSubmitting)
     }
 
     // 成功：isLoggedIn 變 true；失敗時不會變（見 login_failure_setsError）
@@ -69,7 +69,7 @@ class LoginViewModelTest {
             LoginUiState(
                 username = "jay",
                 password = "secret",
-                isLoading = false,
+                isSubmitting = false,
                 error = null,
                 isLoggedIn = true,
             ),
@@ -77,7 +77,7 @@ class LoginViewModelTest {
         )
     }
 
-    // 失敗：設定 error，isLoading 為 false
+    // 失敗：設定 error，isSubmitting 為 false
     @Test
     fun login_failure_setsError() = runTest(mainDispatcherRule.testDispatcher) {
         typeCredentials()
@@ -90,7 +90,7 @@ class LoginViewModelTest {
             LoginUiState(
                 username = "jay",
                 password = "secret",
-                isLoading = false,
+                isSubmitting = false,
                 error = LoginResult.InvalidCredentials,
             ),
             viewModel.uiState.value,
@@ -120,7 +120,7 @@ class LoginViewModelTest {
         runCurrent()
 
         assertEquals(0, repo.calls.size)
-        assertEquals(false, viewModel.uiState.value.isLoading)
+        assertEquals(false, viewModel.uiState.value.isSubmitting)
     }
 
     // 密碼空白時 onLogin 不送
@@ -131,7 +131,7 @@ class LoginViewModelTest {
         runCurrent()
 
         assertEquals(0, repo.calls.size)
-        assertEquals(false, viewModel.uiState.value.isLoading)
+        assertEquals(false, viewModel.uiState.value.isSubmitting)
     }
 
     // 再次登入時，上一次的 error 要在請求進行中就被清掉
@@ -147,7 +147,7 @@ class LoginViewModelTest {
         viewModel.onLogin()
         runCurrent()
 
-        assertEquals(true, viewModel.uiState.value.isLoading)
+        assertEquals(true, viewModel.uiState.value.isSubmitting)
         assertEquals(null, viewModel.uiState.value.error)
 
         repo.complete(LoginResult.InvalidCredentials)
