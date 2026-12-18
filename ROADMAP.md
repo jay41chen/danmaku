@@ -107,7 +107,7 @@
   - [ ] Refresh token 改 HttpOnly cookie：前端 `github.io`、後端 `railway.app` 是 cross-site → third-party cookie，Safari 預設擋。等有自訂網域（同 site）再改，同時處理 CSRF（`SameSite`）、CORS `Allow-Credentials`、WS `CheckOrigin`
   - WS `CheckOrigin` 目前全部放行：若改用 cookie 驗證，要依 `CORS_ORIGINS` 檢查 Origin，防 CSWSH（跨站 WebSocket 劫持）；token 放在 header / query 則不受影響
   - Refresh token 延後的項目：
-    - 清理 job：作廢 / 過期的列保留到 `expires_at` 之後再定期 `DELETE`（量大時改成依日期 partition、整個 drop）
+    - [x] 清理 job（✅ 2026-12-18）：每 24 小時刪 `expires_at` 超過 7 天的列（只看 `expires_at`；作廢但沒過期的要留給 duplicate use 判斷；保留 7 天讓「撤銷全部之前發的 token」的 Warn 多留一週）；和 idempotency key 清理共用 `RunPeriodicCleanup`（量大時改成依日期 partition、整個 drop）
     - 「登出所有裝置」endpoint：store 已有 `WHERE user_id` 撤銷全部的 SQL（duplicate use 用），要再決定要不要驗證密碼
       - 到時候 `revoked_reason` 會變成 Go 的參數（例如 `revokeAll(userID, reason)`）→ 改成 typed string const。目前值只出現在 SQL 字串裡：寫入打錯有 CHECK 擋，讀取端（r2 的 `in_grace`）打錯 DB 不會報錯，只靠 store 測試擋
     - client（Step 10）：refresh 要 single-flight；登出前要等進行中的 refresh 結束，否則登出後那個 refresh 會被當成 duplicate use、把所有裝置一起登出
@@ -336,7 +336,7 @@
 - [ ] web 送訊息帶 `Idempotency-Key`（2026-12-16，POST idempotency key 任務只做 server＋Android）：web 逾時時提示「可能已送出，請確認後再重送」，手動重送仍可能重複
 - [ ] Android 多則同時傳送（2026-12-16，D8 B）：目前一次只能有一則「傳送中」，UX 較好但要處理送出順序與多則同時逾時
 - [ ] Android 持久 outbox（2026-12-16，D5 B）：`PendingSendLocalDataSource` 換成 Room、用 WorkManager 自動重試，被系統殺掉後還在（官方 offline-first 指南的 queued writes 做法）
-- [ ] 過期的 refresh token 沒有清理 job（2026-12-16，做 idempotency key 清理 worker 時發現）：`refresh_tokens` 只增不減
+- [x] 過期的 refresh token 沒有清理 job（2026-12-16，做 idempotency key 清理 worker 時發現；✅ 2026-12-18，見上方 Refresh token 延後的項目）
 
 - [x] 彈幕層（✅ 2026-11-24，Q598–Q610；2026-11-17，Q494 / Q500 A）：列表上方加 320px 舞台、10 條軌道。只有即時訊息會飛（WS `message` frame、自己 POST 的回應，依 id 去重）；開房、`join_ok`、`resync` 撈的歷史只進列表。固定時間模型（每則 8 秒，越長越快），照 bilibili DanmakuFlameMaster 檢查進場（前一則尾巴已進場 + 16px）和離場（追不上前一則）兩個條件，每條軌道只需比最後一則。軌道全滿就丟掉（只進列表，盡力而為，同 [ADR 0018](docs/design/0018-redis-restart-best-effort-resync.md)）；自己的訊息一定飛（硬塞進最早開始的那條，可能重疊）；分頁隱藏時不飛；ban 時舞台上的也移除。DOM + Web Animations API，不進 React state，`textContent` 放 `<bdi>`。瀏覽器實測：12 則同時送出 → 10 則飛、2 則丟、列表 12 則，50 ms 取樣 1138 次重疊 0；重新整理撈回 21 則歷史不飛；自己的飛一次且有外框；ban 後 1 秒內舞台清空
 - [ ] 彈幕層後續（2026-11-24，Judge 觀察）：視窗 resize 時飛行中的彈幕沿用舊寬度，同軌道可能短暫重疊（要修就在軌道記錄起飛時的 W）；自己的訊息硬塞後該軌道的「只比最後一則」不再保證；每則 `offsetWidth` 會強制 layout，高頻時沒量過成本；`canPlace` / `pickLane` 是純函式，加 vitest 時先測它們（見下方 client 測試框架）
