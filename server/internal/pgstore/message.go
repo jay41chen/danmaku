@@ -68,13 +68,16 @@ func insertMessage(ctx context.Context, db interface {
 }
 
 // roomID 是房間的內部 id：handler 先用 GetRoomByPublicID 換到 id（同時負責回 404），這裡不再檢查房間狀態
-// 被 ban 的作者的訊息不回傳（NOT EXISTS 在讀取時過濾，訊息本身不標記；解除 ban 後全部回來）
+// viewerID 是看的人：0 = 訪客；viewerID 自己的訊息就算他在這間房被 ban 也不過濾
+// 被 ban 的作者的訊息不回傳（viewerID 本人除外）（NOT EXISTS 在讀取時過濾，訊息本身不標記；解除 ban 後全部回來）
 // 一定要 NOT EXISTS：NOT IN / <> ALL 遇到 NULL（user_id 為 NULL 的舊訊息、已刪除的發送者）會變成 unknown，整批訊息消失
 // 過濾在 LIMIT 之前，所以仍會回傳最多 limit 則「看得到的」訊息
 // 索引 (room_id, id) 讓 WHERE room_id ... ORDER BY id DESC LIMIT 直接走索引
-func (s *DBStore) QueryMessage(ctx context.Context, roomID int64, limit int) ([]model.Message, error) {
+func (s *DBStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error) {
 	// LEFT JOIN：舊資料和發送者已被刪除的訊息 user_id 是 NULL，INNER JOIN 會把這些列整個丟掉
 	// 所以 Message.Username / UserID 是指標：NULL 掃不進 string / int64，只能掃進 *string / *int64
+	// 本人不過濾：條件放在 NOT EXISTS 的子查詢裡（m.user_id != $2），作者就是看的人時子查詢一定找不到列，訊息就留下；
+	// 不用在外層寫 OR，也就不會因為 AND 比 OR 先結合而撈到看的人在別間房的訊息。訪客傳 0，不會跟任何作者相等
 	rows, err := s.dbPool.Query(ctx,
 		`
 			SELECT m.id, m.user_id, u.username, m.content, m.created_at
@@ -83,11 +86,14 @@ func (s *DBStore) QueryMessage(ctx context.Context, roomID int64, limit int) ([]
 			WHERE m.room_id = $1
 				AND NOT EXISTS (
 					SELECT 1 FROM room_roles r
-					WHERE r.room_id = m.room_id AND r.user_id = m.user_id AND r.role = 'banned'
+					WHERE r.room_id = m.room_id
+						AND r.user_id = m.user_id
+						AND m.user_id != $2
+						AND r.role = 'banned'
 				)
 			ORDER BY m.id DESC
-			LIMIT $2
-		`, roomID, limit)
+			LIMIT $3
+		`, roomID, viewerID, limit)
 	if err != nil {
 		return nil, err
 	}

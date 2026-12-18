@@ -27,6 +27,7 @@ type fakeMessageStore struct {
 	queryCalls   int
 	gotQueryRoom int64
 	gotLimit     int
+	gotViewerID  int64
 
 	// 帶 key 的路徑
 	findMsg       model.Message
@@ -59,9 +60,9 @@ func (f *fakeMessageStore) CreateMessage(ctx context.Context, roomPublicID strin
 	return f.created, f.banned, f.createErr
 }
 
-func (f *fakeMessageStore) QueryMessage(ctx context.Context, roomID int64, limit int) ([]model.Message, error) {
+func (f *fakeMessageStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error) {
 	f.queryCalls++
-	f.gotQueryRoom, f.gotLimit = roomID, limit
+	f.gotQueryRoom, f.gotLimit, f.gotViewerID = roomID, limit, viewerID
 	return f.msgs, f.queryErr
 }
 
@@ -218,7 +219,7 @@ func TestHistoryReversesAndPassesLimit(t *testing.T) {
 	}
 	uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
 
-	got, err := uc.History(context.Background(), "room")
+	got, err := uc.History(context.Background(), "room", 0)
 
 	if err != nil {
 		t.Fatal(err)
@@ -231,12 +232,26 @@ func TestHistoryReversesAndPassesLimit(t *testing.T) {
 	}
 }
 
+func TestHistoryPassesViewerID(t *testing.T) {
+	for _, viewerID := range []int64{0, 7} {
+		store := &fakeMessageStore{room: model.Room{ID: 9}}
+		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
+
+		if _, err := uc.History(context.Background(), "room", viewerID); err != nil {
+			t.Fatal(err)
+		}
+		if store.gotViewerID != viewerID {
+			t.Errorf("store got viewer %d, want %d", store.gotViewerID, viewerID)
+		}
+	}
+}
+
 func TestHistoryErrorsAreWrappedWithStep(t *testing.T) {
 	t.Run("get room", func(t *testing.T) {
 		store := &fakeMessageStore{getRoomErr: model.ErrRoomNotFound}
 		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
 
-		_, err := uc.History(context.Background(), "room")
+		_, err := uc.History(context.Background(), "room", 0)
 
 		if !errors.Is(err, model.ErrRoomNotFound) {
 			t.Errorf("err = %v, want errors.Is ErrRoomNotFound", err)
@@ -253,7 +268,7 @@ func TestHistoryErrorsAreWrappedWithStep(t *testing.T) {
 		store := &fakeMessageStore{queryErr: cause}
 		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
 
-		_, err := uc.History(context.Background(), "room")
+		_, err := uc.History(context.Background(), "room", 0)
 
 		if !errors.Is(err, cause) {
 			t.Errorf("err = %v, want errors.Is cause", err)

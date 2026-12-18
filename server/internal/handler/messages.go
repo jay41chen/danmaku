@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jay41chen/danmaku/server/internal/httpx"
+	"github.com/jay41chen/danmaku/server/internal/middleware"
 	"github.com/jay41chen/danmaku/server/internal/model"
 	prom "github.com/jay41chen/danmaku/server/internal/prometheus"
 )
@@ -29,7 +30,7 @@ type messagePublisher interface {
 // 這個 handler 需要的 use case 方法（為什麼定義在這裡見 ADR 0009）
 type messageUseCase interface {
 	Post(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, error)
-	History(ctx context.Context, roomPublicID string) ([]model.Message, error)
+	History(ctx context.Context, roomPublicID string, viewerID int64) ([]model.Message, error)
 }
 
 // 訊息 handler：只處理 HTTP，業務規則在 use case
@@ -52,13 +53,16 @@ type createMessageRequest struct {
 }
 
 // 公開：讀歷史訊息不用登入，知道 public_id 的人都能讀
+// 有帶 token（OptionalAuth 放進 context）時會認出是誰：被 ban 的作者看得到自己的訊息
 func (h *MessageHandler) HandleGetRoomMessages(w http.ResponseWriter, r *http.Request) {
 	h.getMessages(w, r, r.PathValue("public_id"))
 }
 
 // 讀歷史訊息；use case 回的 error 翻成 404 / 500
 func (h *MessageHandler) getMessages(w http.ResponseWriter, r *http.Request, roomPublicID string) {
-	msgs, err := h.messages.History(r.Context(), roomPublicID)
+	// 沒經過 OptionalAuth 或沒帶 token → ok = false、viewerID 是 0（訪客）
+	viewerID, _ := middleware.UserIDFromContext(r.Context())
+	msgs, err := h.messages.History(r.Context(), roomPublicID, viewerID)
 	if errors.Is(err, model.ErrRoomNotFound) {
 		// 已刪除的房間也回 404（跟 HandleGetRoom 一樣）
 		httpx.WriteError(w, http.StatusNotFound, "room_not_found", "room not found")
@@ -76,7 +80,18 @@ func (h *MessageHandler) getMessages(w http.ResponseWriter, r *http.Request, roo
 	// 現在 prod 前面沒有 CDN，這行沒有作用也沒有風險
 	// 之後前面放 CDN 或 nginx 時：要避免快取到期瞬間全部回源，要開 stale-while-updating 類設定
 	// （實測 nginx 只開 proxy_cache_lock 時，EXPIRED 的 1000 個併發全部回源；加上 proxy_cache_use_stale updating 後最多 1 個）
-	w.Header().Set("Cache-Control", "public, s-maxage=1")
+	//
+	// 登入者和訪客看到的內容不同（被 ban 的人看得到自己的訊息），所以：
+	// - 一律 Vary: Authorization，快取不能把有 / 沒有 token 的回應混著用
+	// - 帶 Authorization 的 request 的回應若標 public / s-maxage，共用快取可以存起來（RFC 9111 §3.5），
+	//   之後沒帶 token 的人也會拿到這份，被 ban 者「看得到自己訊息」的版本就洩漏給所有人；所以登入者的回應用 private, no-store
+	// - 訪客的回應跟以前一樣 public, s-maxage=1
+	w.Header().Set("Vary", "Authorization")
+	if viewerID != 0 {
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Set("Cache-Control", "public, s-maxage=1")
+	}
 	httpx.WriteJSON(w, r, h.logger, http.StatusOK, msgs)
 }
 

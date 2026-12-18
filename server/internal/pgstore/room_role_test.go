@@ -75,7 +75,7 @@ func TestQueryMessageKeepsNullUserWhenSomeoneIsBanned(t *testing.T) {
 
 	mustChange(t, s, room, owner, troll, model.RoomRoleBanned)
 
-	msgs, err := s.QueryMessage(t.Context(), roomID, 50)
+	msgs, err := s.QueryMessage(t.Context(), roomID, 0, 50)
 	if err != nil {
 		t.Fatalf("QueryMessage error = %v", err)
 	}
@@ -104,7 +104,7 @@ func TestQueryMessageHidesBannedAndFillsLimit(t *testing.T) {
 	mustChange(t, s, room, owner, troll, model.RoomRoleBanned)
 
 	// limit 2：最新的 2 則「看得到的」，不是最新 2 列再過濾
-	msgs, err := s.QueryMessage(t.Context(), roomID, 2)
+	msgs, err := s.QueryMessage(t.Context(), roomID, 0, 2)
 	if err != nil {
 		t.Fatalf("QueryMessage error = %v", err)
 	}
@@ -112,7 +112,7 @@ func TestQueryMessageHidesBannedAndFillsLimit(t *testing.T) {
 		t.Errorf("limit 2 = %q, want %q", got, want)
 	}
 	// limit 10：全部看得到的
-	msgs, _ = s.QueryMessage(t.Context(), roomID, 10)
+	msgs, _ = s.QueryMessage(t.Context(), roomID, 0, 10)
 	if got, want := contents(msgs), []string{"fan-3", "fan-2", "fan-1", "mod-1"}; !slices.Equal(got, want) {
 		t.Errorf("limit 10 = %q, want %q", got, want)
 	}
@@ -122,7 +122,7 @@ func TestQueryMessageHidesBannedAndFillsLimit(t *testing.T) {
 		t.Fatalf("CreateMessage during ban = banned %v, err %v, want banned true", banned, err)
 	}
 	mustChange(t, s, room, owner, troll, model.RoomRoleViewer)
-	msgs, _ = s.QueryMessage(t.Context(), roomID, 50)
+	msgs, _ = s.QueryMessage(t.Context(), roomID, 0, 50)
 	want := []string{"troll-during-ban", "fan-3", "troll-3", "troll-2", "fan-2", "troll-1", "fan-1", "mod-1"}
 	if got := contents(msgs); !slices.Equal(got, want) {
 		t.Errorf("after unban = %q, want %q", got, want)
@@ -141,8 +141,8 @@ func TestBanInOneRoomDoesNotHideInAnother(t *testing.T) {
 
 	mustChange(t, s, roomA, ownerA, troll, model.RoomRoleBanned)
 
-	a, _ := s.QueryMessage(t.Context(), roomAID, 50)
-	b, _ := s.QueryMessage(t.Context(), roomBID, 50)
+	a, _ := s.QueryMessage(t.Context(), roomAID, 0, 50)
+	b, _ := s.QueryMessage(t.Context(), roomBID, 0, 50)
 	if len(a) != 0 {
 		t.Errorf("room A visible = %q, want none", contents(a))
 	}
@@ -503,5 +503,41 @@ func TestChangeRoomRoleConcurrentMixedChanges(t *testing.T) {
 		if found && role != "banned" && role != "moderator" {
 			t.Errorf("target %d role = %q", tg, role)
 		}
+	}
+}
+
+// 被 ban 的作者自己看得到自己的訊息；別人和訪客看不到。A 在別間房的訊息不能漏進來（本人條件少括號的 bug）
+func TestQueryMessageViewerSeesOwnBannedMessages(t *testing.T) {
+	s := newTestDBStore(t)
+	owner := createTestUser(t, s, "owner")
+	a := createTestUser(t, s, "bannedauthor")
+	b := createTestUser(t, s, "normalauthor")
+	roomX, roomXID := createRoleTestRoom(t, s, owner, "x")
+	_, roomYID := createRoleTestRoom(t, s, owner, "y")
+	insertRawMessage(t, s, roomXID, &a, "a-in-x")
+	insertRawMessage(t, s, roomXID, &b, "b-in-x")
+	insertRawMessage(t, s, roomXID, nil, "legacy-null")
+	insertRawMessage(t, s, roomYID, &a, "a-in-y")
+	mustChange(t, s, roomX, owner, a, model.RoomRoleBanned)
+
+	cases := []struct {
+		name   string
+		viewer int64
+		want   []string // 新 → 舊
+	}{
+		{"banned author sees own and others", a, []string{"legacy-null", "b-in-x", "a-in-x"}},
+		{"other user does not see banned", b, []string{"legacy-null", "b-in-x"}},
+		{"guest does not see banned", 0, []string{"legacy-null", "b-in-x"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msgs, err := s.QueryMessage(t.Context(), roomXID, tc.viewer, 50)
+			if err != nil {
+				t.Fatalf("QueryMessage error = %v", err)
+			}
+			if got := contents(msgs); !slices.Equal(got, tc.want) {
+				t.Errorf("visible = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -85,7 +85,7 @@ type messageStoreAPI interface {
 	CreateMessage(ctx context.Context, roomPublicID string, userID int64, content string) (model.Message, bool, error)
 	CreateMessageWithKey(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, bool, bool, error)
 	FindMessageByKey(ctx context.Context, userID int64, key string) (model.Message, bool, error)
-	QueryMessage(ctx context.Context, roomID int64, limit int) ([]model.Message, error)
+	QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error)
 	GetRoomByPublicID(ctx context.Context, publicID string) (model.Room, error)
 }
 
@@ -253,8 +253,9 @@ type appHandlers struct {
 // 預設 = 要登入（fail closed）：忘了想這件事時，結果是「多擋了人」而不是「多開了洞」
 // 公開要明寫 public，code review 看得到；如果預設是公開，少寫一個 middleware 在 diff 裡是看不出來的
 type routes struct {
-	mux  *http.ServeMux
-	auth func(http.Handler) http.Handler
+	mux          *http.ServeMux
+	auth         func(http.Handler) http.Handler
+	optionalAuth func(http.Handler) http.Handler // 沒帶 token 照樣放行；帶了就驗，驗不過回 401
 }
 
 func (rt *routes) get(path string, h http.Handler) { rt.handle(http.MethodGet, path, rt.auth(h)) }
@@ -267,6 +268,12 @@ func (rt *routes) delete(path string, h http.Handler) {
 }
 func (rt *routes) publicGet(path string, h http.Handler) {
 	rt.handle(http.MethodGet, path, h)
+}
+
+// 公開的 GET，但有帶 token 時會認出登入者（user id 放進 context）
+// 只給「登入者看到的內容和訪客不同」的 route 用；其他公開 GET 維持 publicGet
+func (rt *routes) optionalAuthGet(path string, h http.Handler) {
+	rt.handle(http.MethodGet, path, rt.optionalAuth(h))
 }
 func (rt *routes) publicPost(path string, h http.Handler) {
 	rt.handle(http.MethodPost, path, h)
@@ -291,10 +298,11 @@ func (rt *routes) handle(method, path string, h http.Handler) {
 }
 
 func registerRoutes(mux *http.ServeMux, tokens middleware.AccessTokenParser, h appHandlers) {
-	r := &routes{mux: mux, auth: middleware.RequireAuth(tokens)}
+	r := &routes{mux: mux, auth: middleware.RequireAuth(tokens), optionalAuth: middleware.OptionalAuth(tokens)}
 
 	// 同一個 path 的 GET 是公開的、POST 要登入：讀歷史訊息不用登入，發訊息要
-	r.publicGet("/rooms/{public_id}/messages", http.HandlerFunc(h.messages.HandleGetRoomMessages))
+	// GET 有帶 token 時會認出是誰：被 shadow ban 的人要看得到自己的訊息（別人的過濾不變）
+	r.optionalAuthGet("/rooms/{public_id}/messages", http.HandlerFunc(h.messages.HandleGetRoomMessages))
 	r.post("/rooms/{public_id}/messages", http.HandlerFunc(h.messages.HandleCreateRoomMessage))
 	// 舊的 legacy 房間 API，前端已改用上面的 /rooms/{public_id}/messages
 	r.removed("/messages", "/rooms/{public_id}/messages")

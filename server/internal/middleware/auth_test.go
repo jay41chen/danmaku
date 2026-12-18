@@ -157,3 +157,50 @@ func TestUserIDFromContextEmpty(t *testing.T) {
 		t.Errorf("UserIDFromContext(Background) = (%d, %v), want (0, false)", id, ok)
 	}
 }
+
+func TestOptionalAuth(t *testing.T) {
+	cases := []struct {
+		name       string
+		header     string // 空字串 = 不帶 Authorization header
+		wantCalled bool
+		wantUserID int64 // 只在 wantCalled 且 wantOK 時檢查
+		wantOK     bool  // next 收到的 ctx 有沒有 user id
+	}{
+		{name: "no header passes through as guest", wantCalled: true},
+		{name: "valid bearer passes with user id", header: "Bearer good", wantCalled: true, wantUserID: 7, wantOK: true},
+		{name: "invalid token is 401", header: "Bearer expired-or-tampered"},
+		{name: "wrong scheme is 401", header: "Basic xxx"},
+		{name: "empty bearer token is 401", header: "Bearer "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			var gotID int64
+			var gotOK bool
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				gotID, gotOK = UserIDFromContext(r.Context())
+			})
+			h := OptionalAuth(fakeParser{"good": 7})(next)
+			req := httptest.NewRequest(http.MethodGet, "/messages", nil)
+			if tc.header != "" {
+				req.Header.Set("Authorization", tc.header)
+			}
+
+			rec := serve(t, h, req)
+
+			if called != tc.wantCalled {
+				t.Fatalf("next called = %v, want %v", called, tc.wantCalled)
+			}
+			if !tc.wantCalled {
+				if rec.Code != http.StatusUnauthorized {
+					t.Errorf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+				}
+				return
+			}
+			if gotOK != tc.wantOK || gotID != tc.wantUserID {
+				t.Errorf("user id in ctx = (%d, %v), want (%d, %v)", gotID, gotOK, tc.wantUserID, tc.wantOK)
+			}
+		})
+	}
+}

@@ -33,6 +33,7 @@ type fakeDBStore struct {
 	gotMsgRoomPublic string // spy：CreateMessage 收到的 room public id
 	gotQueryRoomID   int64  // spy：QueryMessage 收到的 room id
 	gotQueryLimit    int    // spy：QueryMessage 收到的 limit
+	gotQueryViewer   int64  // spy：QueryMessage 收到的 viewer id（0 = 訪客）
 	queryMsgCalled   bool   // spy：QueryMessage 有沒有被呼叫（不能用 gotQueryRoomID == 0 判斷：零值 room 也會傳 0）
 	createMsgCalled  bool
 	// 不是 nil 時，CreateMessage 在回傳成功前先呼叫（test 用來模擬「INSERT 成功後 client 斷線」）
@@ -95,10 +96,11 @@ type fakeDBStore struct {
 	gotListLimit   int
 }
 
-func (f *fakeDBStore) QueryMessage(ctx context.Context, roomID int64, limit int) ([]model.Message, error) {
+func (f *fakeDBStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error) {
 	f.queryMsgCalled = true
 	f.gotQueryRoomID = roomID
 	f.gotQueryLimit = limit
+	f.gotQueryViewer = viewerID
 	return f.msgs, f.err
 }
 

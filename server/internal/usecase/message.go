@@ -35,7 +35,7 @@ type messageStore interface {
 	CreateMessageWithKey(ctx context.Context, roomPublicID string, userID int64, content, key string) (msg model.Message, banned bool, replayed bool, err error)
 	// 用 (userID, key) 找之前存過的訊息；found = false 表示沒有
 	FindMessageByKey(ctx context.Context, userID int64, key string) (msg model.Message, found bool, err error)
-	QueryMessage(ctx context.Context, roomID int64, limit int) ([]model.Message, error)
+	QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error)
 	GetRoomByPublicID(ctx context.Context, publicID string) (model.Room, error)
 }
 
@@ -144,9 +144,10 @@ func (u *MessageUseCase) Post(ctx context.Context, roomPublicID string, userID i
 }
 
 // 讀房間的歷史訊息（舊到新，最多 HistoryLimit 則）；公開，不用登入
+// viewerID 是看的人：0 = 訪客（user id 從 1 開始）；被 ban 的作者自己看得到自己的訊息，其他人看不到
 // error 帶步驟名稱（get room / query messages），房間不存在時 errors.Is(err, model.ErrRoomNotFound) 仍成立
 // 用途：GET /rooms/{public_id}/messages
-func (u *MessageUseCase) History(ctx context.Context, roomPublicID string) ([]model.Message, error) {
+func (u *MessageUseCase) History(ctx context.Context, roomPublicID string, viewerID int64) ([]model.Message, error) {
 	// GET 分兩步：先用 public id 查房間拿內部 id，再查訊息（POST 則是 CreateMessage 內一次做完）
 	// 因為這個 API 每次進房才打一次；兩步之間房間剛好被刪的 race，
 	// 只會多回一次剛刪房間的歷史訊息，無害
@@ -154,7 +155,7 @@ func (u *MessageUseCase) History(ctx context.Context, roomPublicID string) ([]mo
 	if err != nil {
 		return nil, fmt.Errorf("get room: %w", err)
 	}
-	msgs, err := u.store.QueryMessage(ctx, room.ID, HistoryLimit)
+	msgs, err := u.store.QueryMessage(ctx, room.ID, viewerID, HistoryLimit)
 	if err != nil {
 		return nil, fmt.Errorf("query messages: %w", err)
 	}

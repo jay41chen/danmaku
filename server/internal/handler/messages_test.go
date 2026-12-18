@@ -358,6 +358,44 @@ func TestHandleGetRoomMessages(t *testing.T) {
 			t.Errorf("Cache-Control = %q, want %q", got, "public, s-maxage=1")
 		}
 	})
+	t.Run("guest: public cache, viewer 0, Vary Authorization", func(t *testing.T) {
+		db := &fakeDBStore{room: model.Room{ID: 9}, msgs: []model.Message{}}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serve(h, "abcDEF12345")
+
+		if db.gotQueryViewer != 0 {
+			t.Errorf("viewer = %d, want 0", db.gotQueryViewer)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "public, s-maxage=1" {
+			t.Errorf("Cache-Control = %q, want %q", got, "public, s-maxage=1")
+		}
+		if got := rec.Header().Get("Vary"); got != "Authorization" {
+			t.Errorf("Vary = %q, want Authorization", got)
+		}
+	})
+	t.Run("viewer: private no-store, viewer id passed, Vary Authorization", func(t *testing.T) {
+		db := &fakeDBStore{room: model.Room{ID: 9}, msgs: []model.Message{}}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+		req := httptest.NewRequest(http.MethodGet, "/rooms/abcDEF12345/messages", nil)
+		req.SetPathValue("public_id", "abcDEF12345")
+
+		// serveAuthed 用 RequireAuth 把 user id 放進 ctx（效果等同 OptionalAuth 驗過 token）
+		rec := serveAuthed(t, http.HandlerFunc(h.HandleGetRoomMessages), 7, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+		}
+		if db.gotQueryViewer != 7 {
+			t.Errorf("viewer = %d, want 7", db.gotQueryViewer)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Errorf("Cache-Control = %q, want %q", got, "private, no-store")
+		}
+		if got := rec.Header().Get("Vary"); got != "Authorization" {
+			t.Errorf("Vary = %q, want Authorization", got)
+		}
+	})
 	t.Run("queries historyLimit messages", func(t *testing.T) {
 		db := &fakeDBStore{room: model.Room{ID: 9}, msgs: []model.Message{}}
 		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})

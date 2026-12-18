@@ -32,7 +32,7 @@ func TestQueryMessage(t *testing.T) {
 				}
 			}
 
-			msgs, err := s.QueryMessage(t.Context(), legacyRoomID, tc.limit)
+			msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 0, tc.limit)
 
 			if err != nil {
 				t.Fatalf("QueryMessage(%d) error = %v, want nil", tc.limit, err)
@@ -211,7 +211,7 @@ func TestQueryMessageRooms(t *testing.T) {
 			}
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), roomA.ID, 50)
+		msgs, err := s.QueryMessage(t.Context(), roomA.ID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -233,7 +233,7 @@ func TestQueryMessageRooms(t *testing.T) {
 			t.Fatalf("setup CreateRoom: %v", err)
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), room.ID, 50)
+		msgs, err := s.QueryMessage(t.Context(), room.ID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -252,7 +252,7 @@ func TestQueryMessageUserColumns(t *testing.T) {
 			t.Fatalf("setup insert: %v", err)
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 50)
+		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -277,7 +277,7 @@ func TestQueryMessageUserColumns(t *testing.T) {
 			t.Fatalf("delete user: %v", err)
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 50)
+		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -298,7 +298,7 @@ func TestQueryMessageUserColumns(t *testing.T) {
 			t.Fatalf("setup insert: %v", err)
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 50)
+		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)

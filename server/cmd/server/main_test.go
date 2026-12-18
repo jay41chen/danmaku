@@ -180,6 +180,19 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("POST /rooms status = %d, want %d", rec.Code, http.StatusUnauthorized)
 		}
 	})
+	// 帶了 token 就要驗：messages GET 包了 OptionalAuth，壞 token 回 401；
+	// 若被改成 publicGet 會直接進 handler（不是 401）
+	t.Run("GET /rooms/{id}/messages with invalid token returns 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/rooms/abc/messages", nil)
+		req.Header.Set("Authorization", "Bearer x")
+		rec := httptest.NewRecorder()
+
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("GET /rooms/abc/messages with bad token status = %d, want %d", rec.Code, http.StatusUnauthorized)
+		}
+	})
 	t.Run("GET /me/rooms without token returns 401", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/me/rooms", nil)
 		rec := httptest.NewRecorder()
