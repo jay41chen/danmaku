@@ -187,7 +187,7 @@ flowchart LR
 
 2026-10-08 開始。
 
-- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。目前沒有排定的 milestone，已知的缺口在 backlog，例如被 shadow ban 的人重新進房後看不到自己以前的訊息
+- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。先做不擋寫入的加 index 方式、歷史 API 的 cursor，以及帶起始時間的 `resync`
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
 - **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）。接下來整理專案（refactor）
 

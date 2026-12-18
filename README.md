@@ -254,8 +254,9 @@ Started 2026-10-08.
   refresh-token rotation, rooms with a paginated list, cross-server viewer counts and a popular-rooms ranking,
   recovery from missed messages, room roles and shadow bans, rate limiting, observability, a load-test
   baseline, CI, and scripted fault scenarios with a fix for each. Runs on Render's free tier since
-  2026-12-01. Nothing is scheduled; known gaps are in the backlog, e.g. a shadow-banned user re-entering a
-  room no longer sees their own earlier messages.
+  2026-12-01. A shadow-banned user now sees their own messages in the history too (2026-12-18). Next: a second
+  round of milestones (2026-12-18) along three tracks: data and API, security, and reliability. It starts with
+  index migrations that don't block writes, a history cursor, and `resync` frames that carry the gap's start time.
 - **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
   when the `user_hidden` frame was missed (the Android rule), and a test runner.
 - **Android**: MVP in progress, done up to multi-account switching, a release build that talks to the deployed

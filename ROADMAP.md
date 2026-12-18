@@ -2,13 +2,13 @@
 
 ## 現況
 
-> 2026-12-14 更新。三個部分各自的細項在下面：server 看 [Server milestones](#server-milestones) 和 W1–W6，Android 看 [Android client](#android-client)，web 沒有獨立的計畫、跟著 server 的 milestone 一起做；還沒排進計畫的都在 [Backlog](#backlog)
+> 2026-12-18 更新。三個部分各自的細項在下面：server 看 [Server milestones](#server-milestones)、[第二輪 M11–M19](#server-milestones-第二輪) 和 W1–W6，Android 看 [Android client](#android-client)，web 沒有獨立的計畫、跟著 server 的 milestone 一起做；還沒排進計畫的都在 [Backlog](#backlog)
 
 | | 已完成 | 下一步 |
 |---|---|---|
-| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 沒有排定的 milestone。待修的在 Backlog，例如被 shadow ban 的人重新進房看不到自己以前的訊息（歷史 `GET` 要改）、client 自己取消的 request 記成 500 |
+| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；下一個是 M11 大表加 index 用 `CONCURRENTLY` |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
-| Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | POST idempotency key（server＋client，/teach） |
+| Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | 整理專案（refactor）；Backlog：持久 outbox、多則同時傳送 |
 
 ## Server milestones
 
@@ -30,7 +30,74 @@
 | M9 最小 CI ✅ | `server-ci.yml`：push 到 `dev` 且改到 `server/**` 時，用 service container 的 Postgres / Redis 跑 `go test -race -p 1 -count=1 ./...`（文件 Judge 抓到 setup-go 會快取測試結果 → Q452 A 加 `-count=1`），另一個 job 只 `docker build`；不擋部署、不走 PR，client 照舊由 deploy workflow build。`testenv.Require`：有 `CI` 時缺測試變數 fail、本機照舊 skip。第一次 CI 故意不修就推（Q448 C）：`cmd/loadtest` 在全新 DB 上 `relation "users" does not exist`（本機靠 pgstore 先 migrate 才會過）→ 測試自己 migrate 後轉綠。multi-stage + distroless nonroot + 白名單 `.dockerignore`：image 1.87 GB → 39.8 MB、context 23.85 MB → 約 521 kB（2026-11-16 完成，[ADR 0016](docs/design/0016-minimal-ci.md)） | 0.1 ～ 0.25 | 11/16 |
 | M10 驗收 ✅ | 本機 docker-compose 腳本化故障情境（kill Redis、`kill -9` server、網路丟包 / 黑洞）+ 重跑 M6 的壓測，檢查不漏訊息、人數恢復、重連成功。先修壓測工具（M6 留下的）：校準「其他程式」CPU 門檻（疑似算到 Docker Desktop VM）後重跑 `fanout` / `rooms`；清理要等進行中的 `POST` 結束；server 中途死掉時工具算出負的 CPU。本機 25 萬 frame／秒正常、50 萬會垮（上限在中間某處），更高的級別要用多房間或低速率。加一項（Q415）：Linux 容器裡的 server 遇到不讀資料的 client，`writeWait` / outbox 踢人有沒有生效、thread 數會不會暴增（驗 W6 的 crash known issue；用 M9 的 multi-stage image，沒有 shell：thread 數看 `/metrics` 的 `go_threads` 或 host 端 `docker top`）。進度：M10a 不讀資料的 client ✅（2026-11-17，[ADR 0017](docs/design/0017-stuck-clients-fault-env.md)：獨立 compose project `deploy/fault/`；1 條卡住 → 76 秒被 pong 踢；3,000 條 → 核心 TCP 記憶體過 high 線後才開始 outbox 踢人（時間吻合、非因果）、44 秒內全踢，`go_threads` 最多 22、沒 crash（Docker Desktop VM 單次、比 M6 輕；`writeWait` 沒單獨驗））→ M10b 故障情境：Redis 停掉 / 凍住 ✅（2026-11-17，[ADR 0018](docs/design/0018-redis-restart-best-effort-resync.md)：stop 時 go-redis 自己重連、停機期間訊息靜默遺失（10 秒 52 則、60 秒 303 則）→ 產品定位是彈幕、送達盡力而為；已訂閱的房間又收到確認 = 重連 → 送 `resync`，client 隨機等 0～2 秒再補撈；60 秒補回最新 99 則，10 秒全補或缺最後 1～3 則（發送比接收晚恢復，3 次分別約 0.06～0.63 秒）；pause 時 timeout 的 POST 被 ctx 取消、推論沒寫 DB（沒直接查），沒丟拿到 201 的訊息；都是單次），→ `kill -9` server ✅（2026-11-18，[ADR 0019](docs/design/0019-server-kill-fast-connect-failover.md)：連到死掉容器的 IP 會卡住、nginx `proxy_connect_timeout` 預設 60 秒比 client 10 秒長 → nginx 從沒記到失敗、一直轉給死掉那台；斷線 0.85～25.7 秒、撈歷史 timeout 不重試 → 永久缺 105 則、35 個 POST 499。改 `proxy_connect_timeout 2s` + client 撈歷史重試（最多 3 次）→ 斷線 0.6～0.9 秒、缺 18 全補、600 個 POST 全 201；登入者去重首次驗到；都是單次，client 重試沒被觸發、只靠型別檢查），→ server-1↔Redis 黑洞 ✅（2026-11-18，[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md)：netshoot iptables DROP 60 秒；HTTP 健康所以流量照進，限流卡住 → 128 個 POST client 10 秒放棄、沒存（log 500 `context canceled`）；約 55 秒後 go-redis 連線池 fail-fast，改成 201 但 publish 失敗（13 則）；server-1 觀眾約 93 秒什麼都收不到（含 server-2 的），resync 補 100、永久缺 1140；server-2 觀眾永久缺 65（13 × 5）；人數兩邊不一致；watchdog 在 publish 失敗時不算 miss → 恢復後 32 秒才重建；2026-11-20 修：ctx 期限套到 socket + 限流 200 ms + presence 每次 1 s → POST 全 201、presence 2.6 秒內記錯；代價是 server-2 觀眾默默缺 770 → 2026-11-23 延後補發 resync：server-2 觀眾 5 人都在恢復後約 1 秒收到、每人補回 46、永久缺 530（超出最新 100 則，彈幕盡力而為接受），恢復當下只補發 1 次；都是單次；丟包沒做）→ ~~M10c 修壓測工具~~（Q542 A 不做）→ M10d resync 的 GET 尖峰 ✅（2026-11-24，[ADR 0021](docs/design/0021-resync-get-spike-and-pool-size.md)：新的 `resync-spike` 情境；連線池 8 時 1,000 人沒事、5,000 人變慢、10,000 人 GET timeout；每人收到 3 個 resync、撈約 2 次 → client 改成固定等 2.5 秒再隨機 0～2 秒，每人剛好撈 1 次，5,000 人 p99 351 → 21 ms、10,000 人零失敗；連線池 16 比 8 和 32 都好（U 型），順手修 `RunMigration` 吃不下 `pool_max_conns`；故障前偶發過載排除 GC、開新連線、過熱，最可能是測試筆電只有 4 顆快核心；發現過載時限流會 fail open） | 0.75 ～ 1 | 11/22 ～ 11/24（2026-11-16 重排：M8、M9 都在 11/16 完成，從 11/17 起算） |
 
-選做（infra 向）：Railway multi-replica metrics / service discovery、alerts、trusted proxy + IPv6 /64、全域限流、測試 DB 隔離、Hub + SSE。其餘見最下方 Backlog
+選做（infra 向）：2026-12-18 大多排進 [第二輪 M11–M19](#server-milestones-第二輪)；其餘見最下方 Backlog
+
+## Server milestones 第二輪
+
+> 2026-12-18 訂。三個方向：資料與 API、安全、可靠性與即時性；照依賴排成一條線、方向交錯（不是一個方向做完才換下一個）。每個 milestone 開工時再 Think，順序可再調。原本在 Backlog 的項目搬到各 milestone 底下；W4b / W6 的項目留在原處、標 **→ M1x**
+
+| Milestone | 方向 | 內容 | 為什麼排這裡 |
+|---|---|---|---|
+| M11 | 資料與 API | 大表加 index 改用 `CREATE INDEX CONCURRENTLY`（W6） | 小；M12 要加 index，先把做法定下來 |
+| M12 | 資料與 API | 歷史 API cursor：`?since=<time>`（推論要新 index `(room_id, created_at)`，開工先用 `EXPLAIN` 驗）＋ `?before=<id>` 往上捲 | M13 要用 |
+| M13 | 可靠性與即時性 | `resync` 帶 since、client 撈那段期間（server＋web＋Android） | 依賴 M12 |
+| M14 | 安全 | Trusted proxy 收尾、IPv6 限流 key 改 /64、access log 補 `client_ip` | 限流認得出 client IP 的前提 |
+| M15 | 安全＋可靠性 | Rate limiting 其餘（全域每 IP、每 IP WS 連線數）＋ `maxClients` 要不要在 upgrade 前拒絕 | 都是「被灌爆」，依賴 M14 |
+| M16 | 可靠性 | Observability：Redis 指令延遲／錯誤 metric、Alerts、多 replica 的 `/metrics` | |
+| M17 | 資料與 API | client 取消的 request 不記 500（499／分類）、歷史 API 帶 idempotency key | 錯誤語意與 API 契約收尾 |
+| M18 | 可靠性 | WS 關機強制 Close 的連線離開 Redis 房間、啟動時等 Redis、goroutine 洩漏檢查（`goleak` 是新套件，先問） | 生命週期邊界情況 |
+| M19 | 安全 | 跨分頁登出同步（web）、HIBP 密碼外洩檢查、Login CAPTCHA（外部服務先討論選型） | 帳號安全 |
+| 之後 | 混合 | 跨 server 不同會員數、熱門排行分頁、Chaos testing／流量爬升／k6、Hub＋SSE、API versioning、CORS 剩餘缺口 | 價值較低或規模較大，留在 W6 / Backlog |
+
+先不排：Refresh token 改 HttpOnly cookie、接 CDN（要自訂網域）；prod 重跑 `resync-spike`（prod 不打）；刪帳號時區分匿名（還沒有刪帳號功能）；web / Android 的 client 項目留在 Backlog
+
+### M11 大表加 index 用 CONCURRENTLY
+
+- 細項見 W6
+
+### M12 歷史 API cursor
+
+- [ ] 彈幕往上捲載入更舊的（`GET /rooms/{public_id}/messages?before=<id>`，`WHERE id < $1 ORDER BY id DESC`）：直播彈幕很少往回翻；前端要處理往上插入時固定捲動位置。若之後做回放（彈幕綁影片時間軸），翻頁依據會變成時間點而不是 id，到時再設計
+
+### M13 resync 帶起始時間
+
+- [ ] `resync` 帶起始時間、client 撈那段期間的歷史（2026-11-23，Q555 A，ADR 0020 Fix 2）：現在只補最新 100 則（`HistoryLimit`），黑洞 60 秒時每人還缺約 106 則，而且已收到的訊息會佔掉這 100 則的額度。**目前只補最新 100 則是刻意的**：彈幕送達本來就是盡力而為（ADR 0018），幾秒前飛過去的彈幕價值很低，觀眾不需要每一則。旗標裡本來就記著第一次失敗的時間，所以做得到；代價是改 API 和 client、GET 尖峰變大。產品定位變了（例如要當聊天記錄）再做
+
+### M14 Client IP 可信
+
+- Trusted proxy 收尾、IPv6 /64：細項見 W6
+- [ ] access log 沒有 `client_ip`（2026-12-01，Render 部署驗證 `CLIENT_IP_HEADER` 時發現）：只有被擋下的 `rate limited` warn 記了 IP，沒被擋的請求看不出 server 把它算在哪個 IP 上。偽造測試因此只能直接看到被擋的那幾次，前面的請求要從計數推論。要補的話先想清楚：IP 算個資，是否完整記錄或遮罩、log 保留多久
+
+### M15 限流與連線上限
+
+- Rate limiting（middleware）、`maxClients`：細項見 W6
+
+### M16 Observability
+
+- Alerts、多 replica `/metrics`：細項見 W6
+- [ ] Redis 指令延遲與錯誤的 metric + alert（2026-11-24，Q640 A，ADR 0020 Fix 4）：現在看不到 1 秒 timeout 還剩多少餘裕。用 go-redis hook（不用加套件）記 `redis_command_duration_seconds{cmd}` 和 `redis_command_errors_total{cmd,kind}`；alert 例如錯誤率 5 分鐘 > 1%、p99 10 分鐘 > 250 ms（timeout 的 1/4）、`redis_pubsub_deaf_total` 有增加、`worker_panics_total{worker}` 有增加（ADR 0023：也是 watchdog `old.Close()` 例外的唯一防線）。alert 規則要等部署平台（Q612）決定有沒有 Prometheus / Alertmanager
+
+### M17 錯誤語意與 API 契約
+
+- [ ] client 自己取消的 request 被記成 ERROR + 500（2026-12-10，Android B3c E2E 發現）：handler 對所有錯誤一律 `ErrorContext` + 500（例如 `handler/messages.go:62-64`，handler 共約 21 處同樣寫法），`context canceled` 也一樣；access log（`middleware/logging.go`）與 Prometheus `status_code` 都記 500。Android 在同一條 socket 上換房（5 秒寬限內）時 JoinOk 約 50 ms 就到，`collectLatest` 取消進行中的進房 GET → E2E 2 次中 1 次出現。使用者看不到（client 已放棄），但 ERROR log 與 5xx 計數被灌高，之後用 5xx 比例告警會誤報。同類：ADR 0020（client 放棄的 POST 記 500）、ADR 0022（限流器的取消也算錯誤）。修法方向：共用 helper / middleware 判斷 `errors.Is(err, context.Canceled)` 或 `r.Context().Err()`，改記 499（nginx 慣例）、log 降成 INFO，限流器計數一起處理；client 不用改（Initial 快照可能早於 join 完成，JoinOk 那次仍要抓）
+- [ ] 歷史 API 帶 idempotency key（2026-12-16，Q916，POST idempotency key 任務決定先不做）：這次只有 WS `new_message` 帶 key，Android 用它收掉對應的 pending 列。server 已寫入但 response 沒回來、WS 又剛好漏掉、重連後從 `GET /messages` 拿到這則時，畫面會同時有正常的訊息和「失敗」的 pending 列，點重送才收斂成一則。要做就讓歷史查詢 `LEFT JOIN idempotency_keys`，並在 `message_id` 加 index（新 migration）；每次進房、resync 都多一次 join。不選把 key 搬進 `messages`（key 只在送出後幾分鐘有用，永久存是浪費，同 Q898）
+
+### M18 生命週期邊界
+
+- Goroutine 洩漏的自動化檢查：細項見 W6
+- [ ] WS 關機強制 Close 的連線可能來不及離開 Redis 房間（2026-11-25，[ADR 0024](docs/design/0024-websocket-graceful-shutdown.md) Judge #3）：client 不回 close frame、`shutdownCtx` 到期時，`CloseAll` 強制 Close 後馬上 return、process 結束，那幾條連線的 `leaveRoom`（presence、UNSUB）可能還沒跑 → presence 殘留到 30 秒 TTL 過期，人數短暫多算。可能的修法：強制 Close 之後再用很短的上限等一次 wg（要從 10 秒預算裡留時間）。正常路徑（client 有回）沒有這個問題
+- [ ] 啟動時 Redis 還沒好就直接退出（2026-11-24，ADR 0020 Fix 4 Judge J5）：`DialerRetries` 改成 1 之後，啟動的 `Ping` 在幾百 ms 內就放棄、`os.Exit(1)`（以前約 2 秒緩衝）。有 healthcheck / `depends_on` 的環境不受影響；部署平台決定後（Q612）再看要不要讓啟動流程等 Redis，或靠平台重啟
+
+### M19 帳號安全
+
+- 跨分頁登出同步：細項見 W4b
+- [ ] 密碼外洩檢查：register 時查 HIBP Pwned Passwords API（取代 / 補強 W4-3 embed 的常見密碼清單）
+  - k-anonymity：只送 SHA-1 前 5 碼，比對在本機做，原密碼與完整 hash 都不離開 server
+  - 要決定外部服務慢 / 掛掉時 fail open（放行）還是 fail closed（擋下），並加 timeout
+  - 順帶評估 NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去
+- [ ] Login CAPTCHA（reCAPTCHA / Turnstile 等，接外部服務前先討論選型）
+  - 補限流擋不到的兩個洞：攻擊者分散到大量 IP（每個 IP 都低於上限、credential stuffing 每個帳號只試一次）；per-username 限流可被拿來故意鎖別人的帳號（DoS）
+  - 失敗超過門檻時改成要求驗證，而不是直接 429：真人解完照樣登入，bot 每次嘗試都要付成本
 
 ## W1 — 基礎彈幕系統 ✅
 
@@ -101,7 +168,7 @@
     - Token 存放（Step 10 定案）：access token 只放 memory；refresh token 放 `localStorage`（F5 / 重開頁面時打 `/refresh` 換新的）。防 XSS 靠源頭：彈幕一律純文字渲染（禁用 `dangerouslySetInnerHTML`）+ `index.html` 的 CSP meta；損害由 rotation + duplicate use 限制
     - 新增 `GET /me`（要登入）：F5 後取得目前 user
     - 上線檢查（2026-10-29 已驗證：replicas = 2，不同台的 A 發、B 收）：前端部署後在 Railway 開 replicas = 2，實測跨 instance（不需要 sticky session：WS 建立後固定在一台、廣播走 Redis、限流 / refresh 狀態在 Redis / Postgres）
-  - [ ] 跨分頁登出同步：refresh token 在 `localStorage`，同一個瀏覽器的分頁共用。A 分頁登出後，B 分頁的 access token 還在 memory（JWT stateless，server 撤不掉）→ B 還能發彈幕，最多到 B 下一次 refresh（約 55 分鐘）才發現 refresh token 不見而登出
+  - [ ] **→ M19** 跨分頁登出同步：refresh token 在 `localStorage`，同一個瀏覽器的分頁共用。A 分頁登出後，B 分頁的 access token 還在 memory（JWT stateless，server 撤不掉）→ B 還能發彈幕，最多到 B 下一次 refresh（約 55 分鐘）才發現 refresh token 不見而登出
     - 方向：監聽 `window` 的 `storage` 事件（只有**其他**分頁改 `localStorage` 才會觸發），refresh token 被刪 → 本分頁 `clearAll()`（WS 跟著降回訪客）
     - 也可用 `BroadcastChannel`；兩者都只在同一個瀏覽器內有效，跨裝置登出要靠 server（W4b「登出所有裝置」）
   - [ ] Refresh token 改 HttpOnly cookie：前端 `github.io`、後端 `railway.app` 是 cross-site → third-party cookie，Safari 預設擋。等有自訂網域（同 site）再改，同時處理 CSRF（`SameSite`）、CORS `Allow-Credentials`、WS `CheckOrigin`
@@ -236,7 +303,7 @@
 - [x] kernel 擋住 socket 寫入時 server 會 crash（✅ 2026-11-17 M10a 在 Linux 容器（Docker Desktop VM、單次）驗證：3,000 條不讀資料的連線，3,000 行 outbox full log、41 秒內全踢（推論 outbox 滿、寫入被擋），`go_threads` 最多 22、沒 crash → macOS 的 crash 這次沒重現；沒驗：goroutine 實際卡在哪（沒拿 dump）、3,000 條以上、Linux 跑 M6 的 5,000 × 100，見 [ADR 0017](docs/design/0017-stuck-clients-fault-env.md)）（2026-11-16 M6 發現，[ADR 0014](docs/design/0014-load-baseline-keep-sync-writes.md)）：卡在 `write()` 裡的 goroutine 各佔一個 OS thread，唯一的上限 `WS_MAX_CLIENTS`（這次 6,000）高於 thread 上限，macOS 到 2048 條時 `pthread_create` 失敗、SIGABRT；`writeWait` 擋不住（`write()` 本身沒回來）。目前只在壓測機自己塞爆時看到，先記錄不修。正式環境預設 `WS_MAX_CLIENTS=100` 且跑 Linux（Go 在 macOS / Linux 都用 non-blocking + netpoller，理論上應回 `EAGAIN`、park goroutine；M6 在 macOS 上 `write()` 沒返回的原因未查）→ M10 在 Linux 容器驗證（Q415 A）
 - [x] Redis 不回應時 `POST` 可能卡約 5 秒（2026-11-05 M4 驗收時發現，既有行為；2026-11-24 已解決：[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md) Fix 1 開了 `ContextTimeoutEnabled`，500ms 會套到 socket）：`publishTimeout` 的 500ms 擋不住 socket I/O，因為沒開 go-redis 的 `ContextTimeoutEnabled`；要開的話影響所有 Redis 呼叫，先確認 pool 和 PubSub 的行為再做
 - [ ] 接 CDN（要先有自訂網域；有流量再做）：`GET .../messages` 已帶 `s-maxage=1`，application 不用改。**要另外確認 CDN 有類似 `proxy_cache_use_stale updating` 的設定**，實測只開 `proxy_cache_lock` 時，快取到期的 1,000 個併發全部回源。錯誤回應已是 `no-store`，但也要確認 CDN 對 404 這類錯誤的預設行為
-- [ ] `maxClients` 每台 100、被拒的連線還是會先 upgrade：M6 用 `WS_MAX_CLIENTS=6000` 跑，上限還沒決定（本機 2 台共 2,500 人，每台約 1,250 人，100 則／秒仍有效）；要決定上限，以及要不要在 upgrade 前就拒絕（在 upgrade 前拒絕的話，`onopen` 不會觸發，滿房的人就看不到歷史，要一起想）
+- [ ] **→ M15** `maxClients` 每台 100、被拒的連線還是會先 upgrade：M6 用 `WS_MAX_CLIENTS=6000` 跑，上限還沒決定（本機 2 台共 2,500 人，每台約 1,250 人，100 則／秒仍有效）；要決定上限，以及要不要在 upgrade 前就拒絕（在 upgrade 前拒絕的話，`onopen` 不會觸發，滿房的人就看不到歷史，要一起想）
 - [ ] Store integration test 不能同時跑兩份：共用 `danmaku_test` / Redis db 15，3 個 Judge 同時跑時每次 fail 的 test 都不一樣（單獨跑都過）。CI 平行化時要每個 runner 各自的 DB / Redis db
 - [ ] ~~彈幕非同步保存（量大時）~~（2026-11-16 M6 量過不做，見 [ADR 0014](docs/design/0014-load-baseline-keep-sync-writes.md)，以下留作紀錄）：目前 `POST /rooms/{public_id}/messages` 同步 INSERT 成功才廣播，每則彈幕最貴的是寫入（WAL + fsync），不是查 username。改成送達路徑（pub/sub）不等 DB、保存路徑走 queue 批次寫入；要處理 queue 掛掉、已廣播但沒存到的情況
 - [ ] Hub 抽象（分離分發邏輯與 transport），新增 SSE endpoint 與 WS 並存（SSE `Last-Event-ID` 可搭配 replay）
@@ -250,19 +317,19 @@
   - 2026-10-29：TTL / 續期間隔 / 資料結構 / 誰來加總已在 W4b presence 定案（見上方 W4b「Room 概念」）。剩下的 known issue：去重要讀出整個房間的 member，成本 ∝ 房間人數，超大房間（5 萬人）時改用 per-user Sorted Set / HyperLogLog / 分片等（比較見 go-notes 3.27）
   - lock 內不做 I/O：每個 client 一個 struct（帶 per-client logger + send channel），由自己的 goroutine 寫入；目前的 write deadline 只是減輕，不是根治
   - SSE 要 flush：用 `http.NewResponseController(w).Flush()`（StatusCodeRecorder 沒實作 `http.Flusher`，靠 `Unwrap` 轉到內層）
-- [ ] Alerts
+- [ ] **→ M16** Alerts
   - goroutine 洩漏：`go_goroutines` 和 `websocket_connections_active` 一起看，每條 WS 帶 2 個 goroutine（net/http 的 + `pingLoop`），手動驗過 17 → 開 10 條 37 → 關掉回 17。連線數回落但 goroutine 呈階梯狀上升 = 洩漏
-- [ ] 多 replica 時 `/metrics` 只收得到其中一台：從外部打 `/metrics` 會經過 Railway 的 load balancer，每次只落在某一台 replica，看到的是半套數字。Prometheus 要能個別找到每台 replica（內網位址 / service discovery）再加總；連線數這類可相加的數字在監控層 `sum` 即可，不需要另寫 aggregate service（不重複會員數不能相加，見上方「不同會員數」）
-- [ ] Goroutine 洩漏的自動化檢查（WS keepalive 的 `pingLoop` 有沒有在 `done` 後結束）：目前只有手動驗證，test 沒涵蓋
+- [ ] **→ M16** 多 replica 時 `/metrics` 只收得到其中一台：從外部打 `/metrics` 會經過 Railway 的 load balancer，每次只落在某一台 replica，看到的是半套數字。Prometheus 要能個別找到每台 replica（內網位址 / service discovery）再加總；連線數這類可相加的數字在監控層 `sum` 即可，不需要另寫 aggregate service（不重複會員數不能相加，見上方「不同會員數」）
+- [ ] **→ M18** Goroutine 洩漏的自動化檢查（WS keepalive 的 `pingLoop` 有沒有在 `done` 後結束）：目前只有手動驗證，test 沒涵蓋
   - test：`go.uber.org/goleak`（新套件，引入前先討論）在 test 結束時檢查多出來的 goroutine；`runtime.NumGoroutine` 前後比對太不準
   - production 定位：`net/http/pprof` 的 `/debug/pprof/goroutine?debug=1` 依 stack 分組計數，一眼看出卡在哪一行；**不能對外**，開在只有內網能連的 port
   - 同樣沒測的：`pingLoop` 寫 ping 失敗時的 `Close`（難穩定製造寫入失敗）→ 靠 log 追：同一個 `request_id` 的 `write ping failed` 到 `client disconnected` 應該只差幾 ms，差 ~75s 代表 Close 沒生效
 - [x] Graceful shutdown 時對 WS client 送 close frame（`1001 Going Away`）：`server.Shutdown` 不會關已 hijack 的 WS 連線，現在重新部署時 client 只會看到 `1006` 異常斷線。前端判斷要不要重連看的是「是不是 client 自己關的」，不看 `code` / `wasClean`，所以補上後前端不用改（等 close handshake，期限內等不到才強制關，ADR 0024）
 - [x] Migration 成功時 log 目前的 schema version（`m.Version()`）：現在成功時完全沒有 log，只能從 `server listening` 間接推斷，要確認版本得去開 DB（2026-11-25 完成：`migration done` 帶 version / dirty / applied）
-- [ ] 大表加 index 改用 `CREATE INDEX CONCURRENTLY`：一般的 `CREATE INDEX`（如 000009 的 `messages_user_id_idx`）建立期間會擋住該表的寫入，表小時一瞬間，量大時彈幕會卡住。`CONCURRENTLY` 不能放在 transaction 裡 → 獨立一份 migration、不包 `BEGIN` / `COMMIT`；失敗會留下 `INVALID` 的 index，要先 `DROP INDEX` 再重跑
+- [ ] **→ M11** 大表加 index 改用 `CREATE INDEX CONCURRENTLY`：一般的 `CREATE INDEX`（如 000009 的 `messages_user_id_idx`）建立期間會擋住該表的寫入，表小時一瞬間，量大時彈幕會卡住。`CONCURRENTLY` 不能放在 transaction 裡 → 獨立一份 migration、不包 `BEGIN` / `COMMIT`；失敗會留下 `INVALID` 的 index，要先 `DROP INDEX` 再重跑
 - [x] `LOG_LEVEL` 環境變數控制 log level（`slog.HandlerOptions.Level`），debug 時不用改 code（2026-11-25 完成：寫錯值啟動失敗，見 README.zh-TW env 表）
 - [ ] Chaos testing
-- [ ] Rate limiting（middleware）
+- [ ] **→ M15** Rate limiting（middleware）
   - `/login`、`/register` 的部分提前到 W4-3（部署前就要擋撞庫 / 暴力猜密碼），這裡處理其餘 endpoint
   - Limiter 呼叫加短 timeout（例如 `context.WithTimeout` 100ms）：Redis 網路黑洞時 go-redis 預設 dial timeout 5 秒，一次 login 呼叫 limiter 4 次，fail open 最慢要等約 20 秒
   - 全域基本限制（每 IP 每秒 N 個 request，nginx `limit_req` 或 middleware）：目前只有個別 endpoint 的嚴格限制。依「被濫用的代價」決定而不是 HTTP method：`GET /rooms/{public_id}/messages?limit=10000` 一樣貴
@@ -270,10 +337,10 @@
     - 開 100 條閒置連線就佔滿 `maxClients`，正常使用者連不上；keepalive 之後閒置連線會回 pong，不會被 read deadline 踢掉
     - 開 100 條、每條每秒送 5 個 → 合計每秒 500 次搶全域鎖回應，廣播變慢
     - 方向：每 IP 最多 N 條 WS（nginx `limit_conn` 或 upgrade 前在 middleware 擋），多台 server 時要跨 instance 計數（Redis）
-- [ ] Trusted proxy 收尾（client IP 不可偽造的前提）
+- [ ] **→ M14** Trusted proxy 收尾（client IP 不可偽造的前提）
   - 本機 server-1/2 直接開 port（5388/5389）可繞過 nginx 偽造 `X-Real-IP`：拿掉 docker-compose 的 `ports:`，只留 nginx 對外（代價：不能再繞過 nginx 直接 curl 單台 server）
   - Defense in depth：只有 `RemoteAddr` 是 trusted proxy 的 IP / CIDR 時才信任 header，其他來源退回 `RemoteAddr`（概念同 Gin `SetTrustedProxies`）
-- [ ] IPv6 限流 key 改用 /64 前綴（PLAUSIBLE，要看 Railway edge 會不會給 v6）：目前用完整位址，持有一個 /64 就能每次換 IP 繞過 IP 限流，可跟 trusted proxy 收尾一起做
+- [ ] **→ M14** IPv6 限流 key 改用 /64 前綴（PLAUSIBLE，要看 Railway edge 會不會給 v6）：目前用完整位址，持有一個 /64 就能每次換 IP 繞過 IP 限流，可跟 trusted proxy 收尾一起做
 
 ## Android client
 
@@ -332,7 +399,6 @@
 
 > 知道、刻意先不做（2026-11-03 從 W5 移入）
 
-- [ ] 歷史 API 帶 idempotency key（2026-12-16，Q916，POST idempotency key 任務決定先不做）：這次只有 WS `new_message` 帶 key，Android 用它收掉對應的 pending 列。server 已寫入但 response 沒回來、WS 又剛好漏掉、重連後從 `GET /messages` 拿到這則時，畫面會同時有正常的訊息和「失敗」的 pending 列，點重送才收斂成一則。要做就讓歷史查詢 `LEFT JOIN idempotency_keys`，並在 `message_id` 加 index（新 migration）；每次進房、resync 都多一次 join。不選把 key 搬進 `messages`（key 只在送出後幾分鐘有用，永久存是浪費，同 Q898）
 - [x] web 送訊息帶 `Idempotency-Key`（2026-12-16，POST idempotency key 任務只做 server＋Android；✅ 2026-12-18，[ADR 0037](docs/design/0037-post-idempotency-key-and-android-outbox.md)「Web client」）：Composer 記住上一次沒成功的 `{content, key}`，內容沒改就沿用 key、成功才清掉；不自動重送；`crypto.randomUUID`，非 secure context 用 `getRandomValues` 組 v4。E2E：兩次成功不同 key；回應被丟掉後再按送出 → 同 key、同 id、重新整理後只有一則。已知：離開房間或重新整理後 key 就忘了，這時重送可能重複
 - [ ] Android 多則同時傳送（2026-12-16，D8 B）：目前一次只能有一則「傳送中」，UX 較好但要處理送出順序與多則同時逾時
 - [ ] Android 持久 outbox（2026-12-16，D5 B）：`PendingSendLocalDataSource` 換成 Room、用 WorkManager 自動重試，被系統殺掉後還在（官方 offline-first 指南的 queued writes 做法）
@@ -350,12 +416,9 @@
 - [x] 限流的 Redis 呼叫要有短的時間預算（✅ 2026-11-20，Q531 A / Q532 A，[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md)）：`ContextTimeoutEnabled` + `ratelimit.Check` 200 ms。重跑：128 個 POST 失敗 → 0，最慢約 0.92 秒；代價是存了但沒廣播的從 13 → 154、server-2 觀眾永久缺 65 → 770
 - [x] 黑洞期間 server-1 不送 presence、也沒有 log（✅ 2026-11-20，Q535 A，ADR 0020）：presence worker 用 `context.Background()`、呼叫沒期限，第一個呼叫卡約 55 秒擋住後面全部 → 每次呼叫 1 s。重跑：2.6 秒內記錯誤、每 5 秒一次；沒 Redis 算不出跨 server 人數，畫面仍停在最後的值（維持現狀）
 - [x] 延後補發 resync（✅ 2026-11-23，ADR 0020 Fix 2）：server-2 觀眾永久缺 770 → 530、每人補回 46，5 人都收到 resync
-- [ ] `resync` 帶起始時間、client 撈那段期間的歷史（2026-11-23，Q555 A，ADR 0020 Fix 2）：現在只補最新 100 則（`HistoryLimit`），黑洞 60 秒時每人還缺約 106 則，而且已收到的訊息會佔掉這 100 則的額度。**目前只補最新 100 則是刻意的**：彈幕送達本來就是盡力而為（ADR 0018），幾秒前飛過去的彈幕價值很低，觀眾不需要每一則。旗標裡本來就記著第一次失敗的時間，所以做得到；代價是改 API 和 client、GET 尖峰變大。產品定位變了（例如要當聊天記錄）再做
 - [ ] `user_hidden` 漏送時，已顯示的彈幕不會被移除（Android 已修 2026-12-10，[0032](docs/design/0032-android-room-message-catch-up.md) amendment；**web 還沒**：`client/src/realtime/messages.ts` 的 `merge` 只加不刪，照 Android 的規則改成「重抓在 id 範圍內為準、自己的保留」，web 沒有 reducer 測試架構要先補）（2026-11-23，Q552 A，延後補發 resync 的 Judge 觀察）：`user_hidden` publish 失敗時，延後補發的 resync 會讓 client 重撈歷史，但 client 合併歷史只加不刪 → 被 ban 者已經在畫面上的彈幕留著。既有 resync 語意本來就這樣、不是退步；ban 很少、又要剛好碰上 Redis 失敗。要修的話：client 重撈後以歷史為準取代（不是合併），或 resync 時另外帶被隱藏的 user
 - [x] 被 shadow ban 的人重新進房（或第一次載入）時看不到自己以前的訊息（✅ 2026-12-18，[ADR 0039](docs/design/0039-history-get-optional-auth.md)：`GET` 可選帶 token、本人的訊息不濾、帶 token 的回應 `private, no-store`；web 在 `auth_ok` 身分變了時重撈。剩下：web 登出或同分頁換帳號後，被 ban 者自己的訊息留在列表到重新整理為止，和上一項同一個 `merge` 只加不刪的根因）（2026-12-10，#6b 發現）：歷史 `GET`（`pgstore/message.go` `QueryMessage`）濾掉被 ban 作者時沒有「看的人是本人」的例外，而這支 API 是公開的、不知道誰在看 → 本人一進房就發現自己的彈幕全不見。web 與 Android 都一樣；client 端只能在已顯示的 list 上保留（Android 重抓時已保留自己的），無法補回。修法在 server：`GET` 可選帶 token 認出看的人，查詢時本人的訊息不濾；注意快取與公開性
 - [x] 其他沒設期限的 Redis 呼叫（✅ 2026-11-24，Q630–Q645，[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md) Fix 4；2026-11-20，Q536 A）：`TopRooms`、login 的 `Refund` / `Reset` 用 request ctx，黑洞時會卡約 55 秒。55 秒的來源：go-redis 預設每次撥號內建重撥 5 次（`DialerRetries`），一次撥號就 25 秒；沒期限的呼叫卡多久看連線池狀態，探針實測 20 / 56 / 81 / 100+ 秒。修法：(1) 改 client 預設（URL 沒指定時 `ReadTimeout` 1 s、`DialTimeout` 1 s、`DialerRetries` 1）→ 沒期限的呼叫最壞約 4 秒，探針實測 3.1～4.1 秒；(2) `TopRooms` 500 ms、`ratelimit.Reset` / `Refund` 200 ms + `WithoutCancel`。end-to-end：黑洞時 `GET /rooms?sort=viewers` 81 秒 / 超過 100 秒 → 0.51 秒 503。副作用：`PoolTimeout` 6 → 2 秒；啟動時等 Redis 的緩衝變短（見下一項）
-- [ ] 啟動時 Redis 還沒好就直接退出（2026-11-24，ADR 0020 Fix 4 Judge J5）：`DialerRetries` 改成 1 之後，啟動的 `Ping` 在幾百 ms 內就放棄、`os.Exit(1)`（以前約 2 秒緩衝）。有 healthcheck / `depends_on` 的環境不受影響；部署平台決定後（Q612）再看要不要讓啟動流程等 Redis，或靠平台重啟
-- [ ] Redis 指令延遲與錯誤的 metric + alert（2026-11-24，Q640 A，ADR 0020 Fix 4）：現在看不到 1 秒 timeout 還剩多少餘裕。用 go-redis hook（不用加套件）記 `redis_command_duration_seconds{cmd}` 和 `redis_command_errors_total{cmd,kind}`；alert 例如錯誤率 5 分鐘 > 1%、p99 10 分鐘 > 250 ms（timeout 的 1/4）、`redis_pubsub_deaf_total` 有增加、`worker_panics_total{worker}` 有增加（ADR 0023：也是 watchdog `old.Close()` 例外的唯一防線）。alert 規則要等部署平台（Q612）決定有沒有 Prometheus / Alertmanager
 
 - [x] `resync` 的 GET 尖峰（✅ 2026-11-24，[ADR 0021](docs/design/0021-resync-get-spike-and-pool-size.md)：不加快取 / singleflight，改成合併 resync；2026-11-17，Q501 A）：Redis 回來後，所有房間的所有 viewer 在 2 秒內各打一次 GET（client 有 0～2 秒 jitter）。目前 server 內沒有 singleflight / 快取，前面也沒有 CDN / nginx（`s-maxage=1` 沒作用）。M10d 用 1,000 viewer 量：沒有快取 / nginx 快取（`proxy_cache_lock` + `proxy_cache_use_stale updating`）/ server 內 singleflight（`golang.org/x/sync` 已是間接依賴，改直接依賴要先問）。注意 micro-cache 會給舊最多 1 秒的快照，跟 resync 要最新的衝突
 
@@ -370,9 +433,6 @@
   - [x] 全站共用的 worker（2026-11-25，Q689–Q704，[ADR 0023](docs/design/0023-goroutine-panic-policy.md)）：可以安全重啟的（`StartPresence`、watchdog、`loadtiming`）用 `supervise.Restart`：panic 時記 log + metric `worker_panics_total{worker}`、原地重啟，時間窗從第一次 panic 算，1 分鐘內第 3 次就重新 panic 讓 process 掛掉；有狀態存在 goroutine 裡的（`StartBroadcast`、`rooms.run`）用 `supervise.Escalate`：第一次 panic 就記 log + metric 後讓 process 掛掉（只接住會變成「活著但不轉發」，`/health` 還是 200）。原本 5 個都原地重啟，Judge 抓到 `rooms.run`（dirty 取到區域變數）和 consumer（重建 PubSub 時重啟會跳過 `resetAfterRebuild`）不能重啟。alert 規則等部署平台（Q612）
   - [x] health check 每個 request 開的兩個 goroutine（2026-11-25，Q693 A）：`checkSafely` 把 panic 轉成 error（具名回傳值 + defer），`/health` 回 500 標出哪一邊壞；同步函式，`go` / `wg.Done()` 留在呼叫端
 - [x] 啟動時沒有 Ping Postgres（W4-2 時記的 known issue，2026-11-25 從舊 memory 搬過來）：`pgxpool` 建立時不連線，DB 連不到要等第一個 query 才知道；現在靠 `RunMigration` 在前面先跑擋住。哪天 migration 改成獨立步驟（例如部署平台的 release command）就會漏掉，到時在建立連線池後加一次 `Ping`（Redis 已經有）（2026-11-25 完成：`NewDBStore` 建好連線池後 Ping，5 秒 timeout）
-- [ ] WS 關機強制 Close 的連線可能來不及離開 Redis 房間（2026-11-25，[ADR 0024](docs/design/0024-websocket-graceful-shutdown.md) Judge #3）：client 不回 close frame、`shutdownCtx` 到期時，`CloseAll` 強制 Close 後馬上 return、process 結束，那幾條連線的 `leaveRoom`（presence、UNSUB）可能還沒跑 → presence 殘留到 30 秒 TTL 過期，人數短暫多算。可能的修法：強制 Close 之後再用很短的上限等一次 wg（要從 10 秒預算裡留時間）。正常路徑（client 有回）沒有這個問題
-- [ ] access log 沒有 `client_ip`（2026-12-01，Render 部署驗證 `CLIENT_IP_HEADER` 時發現）：只有被擋下的 `rate limited` warn 記了 IP，沒被擋的請求看不出 server 把它算在哪個 IP 上。偽造測試因此只能直接看到被擋的那幾次，前面的請求要從計數推論。要補的話先想清楚：IP 算個資，是否完整記錄或遮罩、log 保留多久
-- [ ] client 自己取消的 request 被記成 ERROR + 500（2026-12-10，Android B3c E2E 發現）：handler 對所有錯誤一律 `ErrorContext` + 500（例如 `handler/messages.go:62-64`，handler 共約 21 處同樣寫法），`context canceled` 也一樣；access log（`middleware/logging.go`）與 Prometheus `status_code` 都記 500。Android 在同一條 socket 上換房（5 秒寬限內）時 JoinOk 約 50 ms 就到，`collectLatest` 取消進行中的進房 GET → E2E 2 次中 1 次出現。使用者看不到（client 已放棄），但 ERROR log 與 5xx 計數被灌高，之後用 5xx 比例告警會誤報。同類：ADR 0020（client 放棄的 POST 記 500）、ADR 0022（限流器的取消也算錯誤）。修法方向：共用 helper / middleware 判斷 `errors.Is(err, context.Canceled)` 或 `r.Context().Err()`，改記 499（nginx 慣例）、log 降成 INFO，限流器計數一起處理；client 不用改（Initial 快照可能早於 join 完成，JoinOk 那次仍要抓）
 - [ ] ~~Render 部署收尾~~（2026-12-11 剩下的部分併進 Android D2；Live demo、進度已在 2026-12-11 更新）（2026-12-01，使用者決定先放 backlog）：確認 GitHub Secrets 的 `VITE_API_URL` / `VITE_WS_URL` 已改成 Render，重跑 Deploy Frontend；在 GitHub Pages 跑驗證（閒置 15 分鐘後的喚醒畫面、註冊 / 登入 / 進房 / 送彈幕、兩個分頁的人數、F5 後仍登入）；過了再更新兩份 README（Live demo、進度、部署表）、zh-TW 遷移清單（Render 用 `True-Client-IP`）、`config/nginx.conf:57` 過時的 Railway 註解，關掉 Q614
 - [ ] Android 錯誤回報服務（2026-12-01，Q772 B）：`AuthRepositoryImpl.login` 的保底 `catch (Exception)` 只寫 `Log.e`，只存在使用者手機的 logcat，開發者看不到；要真的發現 bug，需要 Crashlytics / Sentry 之類把 non-fatal 送上去（新套件，app 能跑之後再決定）
 - [x] `time.AfterFunc` 的 callback 沒有 panic 保護（2026-11-25，ADR 0023 Judge 觀察）：token 到期 timer（`ws/hub.go`）、`room_subscriptions` 的 debounce / 重試 / 確認 timer 都跑在 runtime 開的 goroutine 上，panic 會讓 process 掛掉。callback 都很短（拿鎖、標 dirty、改狀態），風險低；要修就比照 [ADR 0023](docs/design/0023-goroutine-panic-policy.md) 選一種策略（2026-11-25 完成：包 `supervise.Escalate`，ADR 0023 表格補一列）
@@ -381,18 +441,10 @@
 
 - [ ] 房主 / 房管透過 WS 直送彈幕（2026-11-06 從 RBAC 移出，不一定會做）：好處只有少一次 HTTP，要多一條寫入路徑、自己做 ack 和去重、降級時處理已連上的連線。等 M6 顯示 `POST` 真的太慢再談
 
-- [ ] 彈幕往上捲載入更舊的（`GET /rooms/{public_id}/messages?before=<id>`，`WHERE id < $1 ORDER BY id DESC`）：直播彈幕很少往回翻；前端要處理往上插入時固定捲動位置。若之後做回放（彈幕綁影片時間軸），翻頁依據會變成時間點而不是 id，到時再設計
-- [ ] Login CAPTCHA（reCAPTCHA / Turnstile 等，接外部服務前先討論選型）
-  - 補限流擋不到的兩個洞：攻擊者分散到大量 IP（每個 IP 都低於上限、credential stuffing 每個帳號只試一次）；per-username 限流可被拿來故意鎖別人的帳號（DoS）
-  - 失敗超過門檻時改成要求驗證，而不是直接 429：真人解完照樣登入，bot 每次嘗試都要付成本
 - [ ] CORS origin canonical 檢查的剩餘缺口（低優先）：port 前導 0（`:08443`）、非 ASCII 的 IDN host（應寫 punycode）目前仍會通過
 - [x] 小修（2026-10-30 Judge，低優先）：`dummyHash` 產生失敗的 error 被吞掉（應 fail fast，否則 timing 防護無聲失效）；`ContextHandler.WithGroup` 之後 `request_id` 會被放進 group 裡（目前沒人呼叫）；`UserIDFromContext` 多餘的 `if !ok`；receiver 命名 `this` 不符 Go 慣例（staticcheck ST1006，要改就一次機械性 rename）
   - 2026-11-25：`dummyHash` 改成 init 時 panic、`WithGroup` 照 slog handler 指南重寫（`request_id` 留在最上層）、`UserIDFromContext` 簡化，都已完成；`this` receiver 改成短名稱（每個型別一個，AST 檢查沒有遮蔽）也完成；`ContextHandler` 沒開 group 時不重建 record
   - `ContextHandler` 已知限制（Judge 觀察，low）：group 裡只有 key 為空字串的 attr 時，stdlib JSONHandler 會輸出少逗號的 JSON（stdlib 本身的 bug，原本轉給 inner 的路徑不會觸發）；repo 目前沒用 group，要修就在包 group 前濾掉空 key 的 attr
-- [ ] 密碼外洩檢查：register 時查 HIBP Pwned Passwords API（取代 / 補強 W4-3 embed 的常見密碼清單）
-  - k-anonymity：只送 SHA-1 前 5 碼，比對在本機做，原密碼與完整 hash 都不離開 server
-  - 要決定外部服務慢 / 掛掉時 fail open（放行）還是 fail closed（擋下），並加 timeout
-  - 順帶評估 NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去
 - [ ] API versioning
 - [ ] 評估引入 OpenTelemetry（W4 結束後決定）：接入時確認 bridge 有沒有呼叫 `WithGroup`，對照 `ContextHandler` 的已知限制
   - metrics 改走 vendor-neutral API，backend 可替換
