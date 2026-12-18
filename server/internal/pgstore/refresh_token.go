@@ -293,3 +293,21 @@ func (s *DBStore) RevokeRefreshToken(ctx context.Context, tokenHash string) erro
 	}
 	return nil
 }
+
+// 刪掉 expires_at 比 retention 以前還舊的 refresh token（背景 worker 定期呼叫）
+// 為什麼只看 expires_at、不看 revoked_at：
+//   - 已作廢但還沒過期的列一定要留：duplicate-use 偵測靠它們
+//   - 過期的 token 不管刪不刪，/refresh 都是 401，對 client 沒差
+//   - 唯一的差別在 RotateRefreshToken 的 (c0)：「撤銷全部」之前發的 token 會回 RefreshTokenRevokedError（handler 會記 Warn 帶 user_id / client IP），
+//     列被刪掉就變成單純的 invalid、沒有 Warn。所以過期後多留 retention（7 天）來保住這個安全訊號
+//
+// 時間用 DB 的 now()（同 createRefreshToken 的說明）；回傳刪了幾列
+func (s *DBStore) DeleteExpiredRefreshTokens(ctx context.Context, retention time.Duration) (int64, error) {
+	tag, err := s.dbPool.Exec(ctx,
+		`DELETE FROM refresh_tokens WHERE expires_at < now() - $1::interval`, retention,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}

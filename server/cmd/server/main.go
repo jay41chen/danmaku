@@ -78,6 +78,10 @@ func main() {
 	go supervise.Restart(context.Background(), slog.Default(), "idempotency_cleanup", func(ctx context.Context) {
 		usecase.RunIdempotencyKeyCleanup(ctx, db, time.Hour, 24*time.Hour, slog.Default().With("component", "idempotency_cleanup"))
 	})
+	// refresh token 清理：過期超過 7 天才刪（為什麼留 7 天見 DeleteExpiredRefreshTokens）；狀態全在 DB，可以安全重啟（Restart）
+	go supervise.Restart(context.Background(), slog.Default(), "refresh_token_cleanup", func(ctx context.Context) {
+		usecase.RunRefreshTokenCleanup(ctx, db, 24*time.Hour, 7*24*time.Hour, slog.Default().With("component", "refresh_token_cleanup"))
+	})
 
 	startServer(mux, cfg.Port, cfg.CORSOrigins, wsHandler.CloseAll)
 }

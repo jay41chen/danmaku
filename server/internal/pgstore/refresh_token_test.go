@@ -511,3 +511,41 @@ func validAfter(t *testing.T, s *DBStore, userID int64) time.Time {
 	}
 	return v
 }
+
+func TestDeleteExpiredRefreshTokens(t *testing.T) {
+	s := newTestDBStore(t)
+	userID := createTestUser(t, s, "jay")
+	for _, h := range []string{"expired-long-ago", "expired-recently", "active", "revoked-active"} {
+		mustCreateToken(t, s, userID, h, testTTL)
+	}
+	backdateExpiresAt(t, s, "expired-long-ago", testTTL+8*24*time.Hour)
+	backdateExpiresAt(t, s, "expired-recently", testTTL+1*24*time.Hour)
+	if err := s.RevokeRefreshToken(t.Context(), "revoked-active"); err != nil {
+		t.Fatalf("setup Revoke: %v", err)
+	}
+
+	n, err := s.DeleteExpiredRefreshTokens(t.Context(), 7*24*time.Hour)
+
+	if err != nil || n != 1 {
+		t.Fatalf("deleted = %d, err = %v, want 1/nil", n, err)
+	}
+	if exists(t, s, "expired-long-ago") {
+		t.Error("token expired beyond retention still present")
+	}
+	for _, h := range []string{"expired-recently", "active", "revoked-active"} {
+		if !exists(t, s, h) {
+			t.Errorf("%s was deleted, want kept", h)
+		}
+	}
+}
+
+// 把 token 的 expires_at 往前調：模擬「已經過期多久」，不用 sleep
+// created_at 一起往前調，讓 created_at 和 expires_at 的間隔維持等於 ttl，跟真的建出來的 token 一樣
+func backdateExpiresAt(t *testing.T, s *DBStore, hash string, d time.Duration) {
+	t.Helper()
+	if _, err := s.dbPool.Exec(t.Context(),
+		`UPDATE refresh_tokens SET expires_at = expires_at - $2::interval, created_at = created_at - $2::interval WHERE token_hash = $1`, hash, d,
+	); err != nil {
+		t.Fatalf("backdateExpiresAt(%q): %v", hash, err)
+	}
+}
