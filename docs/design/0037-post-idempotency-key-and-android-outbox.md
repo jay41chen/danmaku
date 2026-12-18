@@ -1,6 +1,6 @@
 # 0037 — Posting a message is idempotent: the server dedupes by (user, Idempotency-Key) in the same transaction, and Android keeps unsent messages in an outbox that owns the key
 
-**Status**: Accepted (2026-12-16). Server and Android only; the web client does not send the header yet (Backlog).
+**Status**: Accepted (2026-12-16). Server and Android first; the web client followed on 2026-12-18 (see "Web client").
 
 ## Context
 
@@ -102,5 +102,21 @@ The server had no way to recognise a repeated send, and the rate limiter would a
     enabled.
   - `@ApplicationScope` has no `CoroutineExceptionHandler`. `deliver` cannot throw today because every network
     error becomes `ApiResult.Failure`; a Room store would need a try/catch that marks the record `Failed`.
-  - The web client does not send the header, so web retries can still duplicate.
   - A request the client cancels is still logged as a 500 on the server (existing Backlog item).
+
+## Web client (2026-12-18)
+
+The web composer sends the header too. It has no outbox: a failed message stays in the input box, so the
+input is the pending record.
+
+- The composer remembers the last unsuccessful attempt as `{content, key}`. Pressing send again with the
+  same (trimmed) content reuses the key; different content gets a new key. A success clears it; any
+  failure keeps it.
+- No automatic resend, same as Android. The timeout and network-error texts now say that pressing send
+  again without editing the text will not duplicate the message.
+- The key is `crypto.randomUUID()`, which exists only in secure contexts (HTTPS or localhost). Plain-HTTP
+  development (for example a LAN IP) falls back to a v4 UUID built from `crypto.getRandomValues`.
+- `apiFetch` already resends once after a 401 token refresh with the same headers, so that path reuses the
+  key without extra code.
+- The remembered attempt lives in the component, so leaving the room or reloading after a failure
+  forgets it; a resend then gets a new key and may duplicate.

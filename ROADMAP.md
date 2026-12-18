@@ -333,7 +333,7 @@
 > 知道、刻意先不做（2026-11-03 從 W5 移入）
 
 - [ ] 歷史 API 帶 idempotency key（2026-12-16，Q916，POST idempotency key 任務決定先不做）：這次只有 WS `new_message` 帶 key，Android 用它收掉對應的 pending 列。server 已寫入但 response 沒回來、WS 又剛好漏掉、重連後從 `GET /messages` 拿到這則時，畫面會同時有正常的訊息和「失敗」的 pending 列，點重送才收斂成一則。要做就讓歷史查詢 `LEFT JOIN idempotency_keys`，並在 `message_id` 加 index（新 migration）；每次進房、resync 都多一次 join。不選把 key 搬進 `messages`（key 只在送出後幾分鐘有用，永久存是浪費，同 Q898）
-- [ ] web 送訊息帶 `Idempotency-Key`（2026-12-16，POST idempotency key 任務只做 server＋Android）：web 逾時時提示「可能已送出，請確認後再重送」，手動重送仍可能重複
+- [x] web 送訊息帶 `Idempotency-Key`（2026-12-16，POST idempotency key 任務只做 server＋Android；✅ 2026-12-18，[ADR 0037](docs/design/0037-post-idempotency-key-and-android-outbox.md)「Web client」）：Composer 記住上一次沒成功的 `{content, key}`，內容沒改就沿用 key、成功才清掉；不自動重送；`crypto.randomUUID`，非 secure context 用 `getRandomValues` 組 v4。E2E：兩次成功不同 key；回應被丟掉後再按送出 → 同 key、同 id、重新整理後只有一則。已知：離開房間或重新整理後 key 就忘了，這時重送可能重複
 - [ ] Android 多則同時傳送（2026-12-16，D8 B）：目前一次只能有一則「傳送中」，UX 較好但要處理送出順序與多則同時逾時
 - [ ] Android 持久 outbox（2026-12-16，D5 B）：`PendingSendLocalDataSource` 換成 Room、用 WorkManager 自動重試，被系統殺掉後還在（官方 offline-first 指南的 queued writes 做法）
 - [x] 過期的 refresh token 沒有清理 job（2026-12-16，做 idempotency key 清理 worker 時發現；✅ 2026-12-18，見上方 Refresh token 延後的項目）
