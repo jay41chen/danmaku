@@ -107,7 +107,7 @@
   - [ ] Refresh token 改 HttpOnly cookie：前端 `github.io`、後端 `railway.app` 是 cross-site → third-party cookie，Safari 預設擋。等有自訂網域（同 site）再改，同時處理 CSRF（`SameSite`）、CORS `Allow-Credentials`、WS `CheckOrigin`
   - WS `CheckOrigin` 目前全部放行：若改用 cookie 驗證，要依 `CORS_ORIGINS` 檢查 Origin，防 CSWSH（跨站 WebSocket 劫持）；token 放在 header / query 則不受影響
   - Refresh token 延後的項目：
-    - [x] 清理 job（✅ 2026-12-18）：每 24 小時刪 `expires_at` 超過 7 天的列（只看 `expires_at`；作廢但沒過期的要留給 duplicate use 判斷；保留 7 天讓「撤銷全部之前發的 token」的 Warn 多留一週）；和 idempotency key 清理共用 `RunPeriodicCleanup`（量大時改成依日期 partition、整個 drop）
+    - [x] 清理 job（✅ 2026-12-18）：每 24 小時刪 `expires_at` 超過 7 天的列（只看 `expires_at`；作廢但沒過期的要留給 duplicate use 判斷；保留 7 天讓「撤銷全部之前發的 token」的 Warn 多留一週）；和 idempotency key 清理共用 `runPeriodicCleanup`（量大時改成依日期 partition、整個 drop）
     - 「登出所有裝置」endpoint：store 已有 `WHERE user_id` 撤銷全部的 SQL（duplicate use 用），要再決定要不要驗證密碼
       - 到時候 `revoked_reason` 會變成 Go 的參數（例如 `revokeAll(userID, reason)`）→ 改成 typed string const。目前值只出現在 SQL 字串裡：寫入打錯有 CHECK 擋，讀取端（r2 的 `in_grace`）打錯 DB 不會報錯，只靠 store 測試擋
     - client（Step 10）：refresh 要 single-flight；登出前要等進行中的 refresh 結束，否則登出後那個 refresh 會被當成 duplicate use、把所有裝置一起登出
