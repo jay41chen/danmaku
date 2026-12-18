@@ -74,14 +74,7 @@ func main() {
 	//   要等它們的 entry 過期（約 30 秒）才會消失
 	go supervise.Escalate(context.Background(), slog.Default(), "broadcast", func(context.Context) { wsHandler.StartBroadcast() })
 	go supervise.Restart(context.Background(), slog.Default(), "presence", func(context.Context) { wsHandler.StartPresence(redis) })
-	// Idempotency-Key 清理：狀態全在 DB，可以安全重啟（Restart）；每台 server 都跑，同時 DELETE 是安全的
-	go supervise.Restart(context.Background(), slog.Default(), "idempotency_cleanup", func(ctx context.Context) {
-		usecase.RunIdempotencyKeyCleanup(ctx, db, time.Hour, 24*time.Hour, slog.Default().With("component", "idempotency_cleanup"))
-	})
-	// refresh token 清理：過期超過 7 天才刪（為什麼留 7 天見 DeleteExpiredRefreshTokens）；狀態全在 DB，可以安全重啟（Restart）
-	go supervise.Restart(context.Background(), slog.Default(), "refresh_token_cleanup", func(ctx context.Context) {
-		usecase.RunRefreshTokenCleanup(ctx, db, 24*time.Hour, 7*24*time.Hour, slog.Default().With("component", "refresh_token_cleanup"))
-	})
+	startCleanupJobs(context.Background(), slog.Default(), db)
 
 	startServer(mux, cfg.Port, cfg.CORSOrigins, wsHandler.CloseAll)
 }
@@ -397,4 +390,31 @@ func startServer(mux *http.ServeMux, port string, origins []string, onClose func
 	// ctx 收到 signal 時就已經取消了，之後要用 ctx 控制等待時間的話會一進去就放棄
 	onClose(shutdownCtx)
 	slog.Info("server stopped gracefully")
+}
+
+// 啟動背景清理 job：狀態全在 DB，可以安全重啟（supervise.Restart）；每台 server 都跑，同時 DELETE 同樣的列是安全的
+func startCleanupJobs(ctx context.Context, logger *slog.Logger, db *pgstore.DBStore) {
+	jobs := []usecase.CleanupJob{
+		{
+			Name:     "refresh_token_cleanup",
+			Interval: 24 * time.Hour, // 每天跑一次
+			DeleteExpired: func(ctx context.Context) (int64, error) {
+				// 只刪過期超過 7 天的（為什麼留 7 天見 DeleteExpiredRefreshTokens）
+				return db.DeleteExpiredRefreshTokens(ctx, 7*24*time.Hour)
+			},
+		},
+		{
+			Name:     "idempotency_cleanup",
+			Interval: time.Hour, // 每小時跑一次
+			DeleteExpired: func(ctx context.Context) (int64, error) {
+				// 只刪建立超過 24 小時的 key
+				return db.DeleteExpiredIdempotencyKeys(ctx, 24*time.Hour)
+			},
+		},
+	}
+	for _, job := range jobs {
+		go supervise.Restart(ctx, logger, job.Name, func(ctx context.Context) {
+			job.Run(ctx, logger.With("component", job.Name))
+		})
+	}
 }

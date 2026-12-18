@@ -29,46 +29,6 @@ func (f *fakeDeleter) callCount() int {
 	return f.calls
 }
 
-type fakeRefreshTokenStore struct {
-	mu    sync.Mutex
-	calls []time.Duration
-}
-
-func (f *fakeRefreshTokenStore) DeleteExpiredRefreshTokens(ctx context.Context, retention time.Duration) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, retention)
-	return 0, nil
-}
-
-// wrapper 把 retention 原封不動傳給 store
-func TestRunRefreshTokenCleanupPassesRetention(t *testing.T) {
-	st := &fakeRefreshTokenStore{}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		RunRefreshTokenCleanup(ctx, st, time.Hour, 7*24*time.Hour, slog.Default())
-		close(done)
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		st.mu.Lock()
-		n := len(st.calls)
-		st.mu.Unlock()
-		if n >= 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	cancel()
-	<-done
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if len(st.calls) < 1 || st.calls[0] != 7*24*time.Hour {
-		t.Errorf("calls = %v, want first = 168h", st.calls)
-	}
-}
-
 func TestRunPeriodicCleanup(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -81,7 +41,7 @@ func TestRunPeriodicCleanup(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			go func() {
-				RunPeriodicCleanup(ctx, 10*time.Millisecond, tc.d.delete, slog.Default())
+				runPeriodicCleanup(ctx, 10*time.Millisecond, tc.d.delete, slog.Default())
 				close(done)
 			}()
 
@@ -109,7 +69,7 @@ func TestRunPeriodicCleanupRunsImmediately(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		RunPeriodicCleanup(ctx, time.Hour, d.delete, slog.Default())
+		runPeriodicCleanup(ctx, time.Hour, d.delete, slog.Default())
 		close(done)
 	}()
 	deadline := time.Now().Add(2 * time.Second)
@@ -120,5 +80,32 @@ func TestRunPeriodicCleanupRunsImmediately(t *testing.T) {
 	<-done
 	if d.callCount() != 1 {
 		t.Errorf("calls = %d, want exactly 1 (immediate run, interval is 1h)", d.callCount())
+	}
+}
+
+func TestCleanupJobRun(t *testing.T) {
+	d := &fakeDeleter{}
+	job := CleanupJob{Name: "test_cleanup", Interval: time.Hour, DeleteExpired: d.delete}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		job.Run(ctx, slog.Default())
+		close(done)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for d.callCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d.callCount() != 1 {
+		t.Fatalf("calls before cancel = %d, want exactly 1 (immediate run, interval is 1h)", d.callCount())
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run did not return within 1s after ctx cancel")
+	}
+	if d.callCount() != 1 {
+		t.Errorf("calls after cancel = %d, want still 1", d.callCount())
 	}
 }
