@@ -120,6 +120,8 @@ the server ran out of file descriptors. These were not an A/B against the previo
 - **A shadow ban can be discovered.** The author's messages disappear on reload or in a private window, and their
   second tab doesn't see new ones. `GET` is shared by everyone, so it can't answer differently per user. Accepted: the
   aim is to raise the cost of noticing.
+  *Amended 2026-12-18 by [0039](0039-history-get-optional-auth.md):* `GET` now takes an optional token and keeps the
+  viewer's own messages, so reloads and other devices no longer give it away; a private window still does.
 - **An unban also restores what was sent during the ban**, as far as it's still within the latest 100.
 - **Skipping hidden rows costs linear time**: about 0.7 ms for 3,000 and 11–16 ms for 50,000 per query. At the rate
   limit, one person reaches 50,000 in about 7 hours. There is no cap or retention. Acceptable for now.

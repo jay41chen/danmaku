@@ -10,6 +10,10 @@
 
 ![左邊是 Android、右邊是網頁版，在同一個房間：兩邊各送一則，兩邊的列表都即時出現、彈幕帶上也都飛過](docs/media/demo.gif)
 
+**Shadow ban**：被 ban 的人送出的訊息其他人都看不到，但他自己看得到，離開房間再進來也還在（[ADR 0039](docs/design/0039-history-get-optional-auth.md)）。
+
+![左邊是被 ban 的 Android、右邊是另一個帳號的網頁版：Android 送出的訊息只在 Android 上飛過，重新進房後還在，網頁版從頭到尾都沒出現](docs/media/shadow-ban.gif)
+
 我原本做 mobile（Kotlin / Flutter），這個專案是用來學後端的。重點放在教學文章通常不會講的部分：server 不只一台時、Redis 卡住時、client 很慢時、新舊版本同時在線時，會壞在哪裡、要怎麼設計。比較重要的設計決策都寫在 [`docs/design/`](docs/design/README.md)（目前只有英文）。
 
 ## 功能
@@ -67,6 +71,7 @@
 | Android 房間頁的 ViewModel 有兩個 `MutableStateFlow`、一個擋重複送出的 `Job`，送出前的檢查要從好幾個來源臨時組出畫面狀態，規則散在五個 method | 只有這個畫面改成 MVI：單一狀態加一個純函式 reducer `(狀態, 訊息) → (狀態, commands)`；使用者操作、外部 Flow、非同步結果（送出完成）都是訊息，commands（送出、重新載入）由 `dispatch` 在 `StateFlow.update` 之後執行，因為 `update` 可能重跑 lambda，lambda 裡只計算。檢查放在 reducer 裡（同一步設 `isSending`），不需要 `Job`。UI 照官方建議仍然呼叫 method；狀態維持扁平，原本 41 個 ViewModel 測試一行沒改就通過 | [0036](docs/design/0036-android-room-mvi-reducer.md) |
 | 訊息可能已經存進 DB、也廣播了，response 卻在路上掉了；OkHttp 會在連線被 reset 時悄悄重送已送出的 POST，逾時後使用者也會再按一次送出，結果訊息重複 | client 帶 `Idempotency-Key`（UUID）。server 以 `(user, key)` 存在另一張表，和訊息在**同一個 transaction** 寫入（`ON CONFLICT DO NOTHING`，衝突就 rollback、回傳原本那則、不廣播），查 key 放在限流之前，24 小時後刪掉。Android 把還沒送成功的訊息放在 data 層的 outbox，key 跟著紀錄走：失敗的留在列表上可重送（同一個 key）或刪除；送出在 application scope 跑，離開房間也不會中斷；紀錄綁定送出的帳號；WS 廣播帶回 key，待送列能準確換成正式訊息。web 失敗後輸入框內容沒改就沿用同一個 key | [0037](docs/design/0037-post-idempotency-key-and-android-outbox.md) |
 | Android 的名字和行為漸漸對不上：狀態型別取得像實體（`CurrentUser` 的 `Loaded` 其實是「已登入」）、只剩失敗的型別還叫 Result、「pending」和「retry」各自代表兩件事 | 定下專案命名規則：sealed 狀態以 `State`/`Status` 結尾，一次性結果叫 `XxxResult`、失敗的父型別叫 `Failure`、兜底叫 `Other`，只有失敗的型別叫 `XxxError`；同一個動作從 UI 到 repository 用同一個字（頁面重新載入 `reload`、重送一則 `resend`）；一個字只代表一件事。分批純改名，每批 test 數量不變 | [0038](docs/design/0038-android-naming-conventions.md) |
+| 被 shadow ban 的人重新整理、換裝置或重新進房，自己以前的訊息全不見，一下就發現被 ban 了：歷史 `GET` 是公開的，不知道誰在看 | `GET` 改成可選帶 token：沒帶當訪客，帶了但無效或過期回 `401`（client 會 refresh 後重送，不會悄悄變回訪客視角）。查詢時「作者就是看的人」的訊息不濾，條件寫在 `NOT EXISTS` 子查詢裡，不會撈到別間房。帶 token 的回應是 `private, no-store`、都加 `Vary: Authorization`，共用快取不會把某人的視角給別人（RFC 9111 §3.5）。web 收到 WS `auth_ok` 時身分和上次撈歷史不同就重撈，補上「重新整理時 `/refresh` 還沒回來」和「在房間裡登入」 | [0039](docs/design/0039-history-get-optional-auth.md) |
 
 ## 架構
 
@@ -203,7 +208,7 @@ flowchart LR
 - **Logging**: slog JSON，透過 context 自動帶 `request_id`
 - **Reliability**: Panic recovery middleware, graceful shutdown (SIGTERM/SIGINT)
 - **Schema Migration**: golang-migrate，server 啟動時自動套用，SQL embed 進 binary
-- **Auth**: JWT access token（HS256，1 小時）+ opaque refresh token（rotation + duplicate use detection）；route 預設要登入，公開的要明寫 `publicGet` / `publicPost`
+- **Auth**: JWT access token（HS256，1 小時）+ opaque refresh token（rotation + duplicate use detection）；route 預設要登入，公開的要明寫 `publicGet` / `publicPost`；可選登入（沒帶 token 當訪客、帶了就要有效）用 `optionalAuthGet`，目前只有歷史訊息 `GET`
 
 ## Getting Started
 
@@ -294,7 +299,7 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 
 | Method | Path | 要登入 | 說明 |
 |---|---|---|---|
-| `GET` | `/rooms/{public_id}/messages` | | 該房間的歷史訊息；房間不存在或已刪除回 `404`，沒有訊息回 `[]`。發送者已刪除的訊息 `username` 是 `null` |
+| `GET` | `/rooms/{public_id}/messages` | 可選 | 該房間的歷史訊息；房間不存在或已刪除回 `404`，沒有訊息回 `[]`。發送者已刪除的訊息 `username` 是 `null`。被 ban 的人的訊息不回；帶 `Authorization: Bearer` 時，自己的訊息照樣回（被 ban 的人看得到自己的）。沒帶 header 當訪客；帶了但格式錯、token 無效或過期回 `401`（client 應 refresh 後重送）。訪客回 `Cache-Control: public, s-maxage=1`，帶 token 回 `private, no-store`，兩者都有 `Vary: Authorization` |
 | `POST` | `/rooms/{public_id}/messages` | ✓ | 在該房間發彈幕 `{"content": "..."}`：最多 100 字、不可全空白、不可含控制字元 / 零寬字元 / 雙向控制字元（PRECIS Freeform，RFC 8264；換行也不行）。只檢查不改寫：存的是原樣；按 user 限流（3 則 / 1 秒 + 20 則 / 10 秒）。房間不存在或已刪除回 `404`。成功回 `201` + 訊息，並廣播給已 `join` 這個房間的 WS 連線。可帶 `Idempotency-Key: <UUID>`（格式錯回 `400 invalid_idempotency_key`）：同一個使用者 24 小時內用同一個 key 重送，回 `201` + 原本那則（不新增、不廣播、不受限流；內容不同也回原本那則）；帶 key 時回應和廣播多一個 `idempotency_key` 欄位；沒帶就照舊 |
 | 任何 method | `/messages` | | **已移除**：回 `410 Gone`，請改用 `/rooms/{public_id}/messages` |
 | `POST` | `/rooms` | ✓ | 建立房間 `{"room_name": "..."}`：1～30 字（彈幕的 100 字也一樣：以 Unicode code point 計，❤️ = U+2764 + U+FE0F 算 2 個），字元規則同彈幕，另外**頭尾不可有空白**（不幫忙 trim，直接回 `400`）、不可有連續空白、不可有超過 2 個連續的 combining mark；每個 user 最多 3 個未刪除的房間，超過回 `403`。成功回 `201` + 房間 `{"public_id", "room_name", "owner_username", "created_at"}` |
