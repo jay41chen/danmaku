@@ -55,6 +55,13 @@ let resyncTimer: ReturnType<typeof setTimeout> | null = null;
 let historyRetryTimer: ReturnType<typeof setTimeout> | null = null;
 // 每次「新的」撈取（非重試）加一；重試只在自己這一輪沒被取代時才排，所以較新的撈取會取代等待中的重試，不會平行跑兩條
 let historyFetchGen = 0;
+// 最近一次新的撈歷史是以哪個身分發出的：user id；null = 以訪客身分撈（沒登入、或 reload 後還沒有 user / token）
+let historyViewerId: number | null = null;
+
+// 目前的 viewer：session 有 user 就是他（refreshing 期間 user 和有效 token 都還在，請求照樣以他發出）
+function currentViewerId(): number | null {
+  return session.getSnapshot().user?.id ?? null;
+}
 
 function stopHeartbeat() {
   if (heartbeatTimer !== null) {
@@ -165,10 +172,12 @@ async function fetchMessages(attempt = 0) {
   if (attempt === 0) {
     historyFetchGen++;
     clearHistoryRetry();
+    historyViewerId = currentViewerId();
   }
   const gen = historyFetchGen;
   try {
-    const res = await apiFetch(ROOM_MESSAGES_PATH);
+    // 有登入就帶 token：被 shadow ban 的人重新載入後要看得到自己的訊息；沒登入照樣能讀
+    const res = await apiFetch(ROOM_MESSAGES_PATH, {}, { auth: "optional" });
     const data: unknown = await res.json();
     if (Array.isArray(data)) messages.merge(data.filter(messages.isMessage));
   } catch (e) {
@@ -282,6 +291,13 @@ function handleFrame(sock: WebSocket, raw: unknown) {
       if (sentToken) session.reportAccepted(sentToken);
       authRetryAttempt = 0;
       clearAuthRetry();
+      {
+        // 第一次撈歷史可能在 /refresh 回來前就發出（訪客視角），在房間內才登入也不會重撈；
+        // 身分和上次撈的不同就再撈一次，被 shadow ban 的人才看得到自己的訊息（server 依 viewer 過濾）。
+        // 同一個人的 token 更新不會重撈
+        const viewerId = currentViewerId();
+        if (viewerId !== historyViewerId) void fetchMessages();
+      }
       break;
     case "join_ok":
       room.set("joined");
@@ -398,6 +414,7 @@ export function stop() {
     resyncTimer = null;
   }
   clearHistoryRetry();
+  historyViewerId = null;
   historyFetchGen++; // 進行中的撈取之後失敗也不要再排重試
   clearAuthRetry();
   clearJoinRetry();

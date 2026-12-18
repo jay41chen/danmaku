@@ -80,16 +80,20 @@ async function fetchWithTimeout(
   }
 }
 
+// opts.auth：
+//   false      不帶 token（預設）
+//   true       一定要帶 token；沒登入就直接丟 401，不送出請求
+//   "optional" 有 token 就帶，沒登入照樣送出（給「登入者看到的內容和訪客不同」的公開 API）
 // init.signal 要每個請求各開一個，不要在多次呼叫之間共用（見 fetchWithTimeout）
 export async function apiFetch(
   path: string,
   init: RequestInit = {},
-  opts: { auth: boolean } = { auth: false },
+  opts: { auth: boolean | "optional" } = { auth: false },
 ): Promise<Response> {
   let retried = false;
   for (;;) {
     const token = opts.auth ? session.getAccessToken() : null;
-    if (opts.auth && !token) throw new ApiError(401, genericErrorText(401), null);
+    if (opts.auth === true && !token) throw new ApiError(401, genericErrorText(401), null);
     const headers = new Headers(init.headers);
     if (token) headers.set("Authorization", `Bearer ${token}`);
     const res = await fetchWithTimeout(`${API_URL}${path}`, { ...init, headers });
