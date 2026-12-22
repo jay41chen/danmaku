@@ -259,8 +259,9 @@ Started 2026-10-08.
   2026-12-01. A shadow-banned user now sees their own messages in the history too (2026-12-18). Next: a second
   round of milestones (2026-12-18) along three tracks: data and API, security, and reliability. Index migrations
   that don't block writes are settled (2026-12-22: new indexes on large tables use `CREATE INDEX CONCURRENTLY`),
-  and the history API pages forwards and backwards by message id (2026-12-22). Next: after a `resync`, clients catch
-  up from the last message they received.
+  and the history API pages forwards and backwards by message id (2026-12-22). Catching up after a `resync` with
+  `after` was dropped: a client cannot tell where the gap began, so it keeps fetching the newest 100. Next: trusted
+  client IPs.
 - **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
   when the `user_hidden` frame was missed (the Android rule), and a test runner.
 - **Android**: MVP in progress, done up to multi-account switching, a release build that talks to the deployed

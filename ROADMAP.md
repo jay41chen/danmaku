@@ -6,7 +6,7 @@
 
 | | 已完成 | 下一步 |
 |---|---|---|
-| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)），下一個是 M13 `resync` 後從最後收到的那則往後補 |
+| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；下一個是 M14 Client IP 可信 |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
 | Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | 整理專案（refactor）；Backlog：持久 outbox、多則同時傳送 |
 
@@ -40,7 +40,7 @@
 |---|---|---|---|
 | M11 ✅ | 資料與 API | 大表加 index 改用 `CREATE INDEX CONCURRENTLY`（W6；2026-12-22 完成，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)） | 小；M12 要加 index，先把做法定下來 |
 | M12 ✅ | 資料與 API | 歷史 API cursor：`?after=<id>`（原本寫 `?since=<time>`，改用 id，不需要新 index）＋ `?before=<id>` 往上捲（2026-12-22 完成，[ADR 0041](docs/design/0041-history-id-cursor.md)；只做 server） | M13 要用 |
-| M13 | 可靠性與即時性 | `resync` 後 client 用 `?after=<最後收到的 id>` 補那段期間（web＋Android；server 已有 API） | 依賴 M12 |
+| M13 ⛔ | 可靠性與即時性 | `resync` 後 client 用 `?after=<最後收到的 id>` 補那段期間（2026-12-22 評估後不做：client 推不出空窗起點，見下方 M13） | 依賴 M12 |
 | M14 | 安全 | Trusted proxy 收尾、IPv6 限流 key 改 /64、access log 補 `client_ip` | 限流認得出 client IP 的前提 |
 | M15 | 安全＋可靠性 | Rate limiting 其餘（全域每 IP、每 IP WS 連線數）＋ `maxClients` 要不要在 upgrade 前拒絕 | 都是「被灌爆」，依賴 M14 |
 | M16 | 可靠性 | Observability：Redis 指令延遲／錯誤 metric、Alerts、多 replica 的 `/metrics` | |
@@ -62,9 +62,11 @@
 - [x] server：`?after=<id>`、`?before=<id>`，回應一律由舊到新、最多 100 則；cursor 必須是這間房存在的訊息，否則 `400 invalid_cursor`（2026-12-22，[ADR 0041](docs/design/0041-history-id-cursor.md)）。不需要新 index（`EXPLAIN` 實測）
 - [ ] client 往上捲載入更舊的（web＋Android，用 `before`）：直播彈幕很少往回翻；前端要處理往上插入時固定捲動位置 → 放 Backlog。若之後做回放（彈幕綁影片時間軸），翻頁依據會變成時間點而不是 id，到時再設計
 
-### M13 resync 後往後補
+### M13 resync 後往後補（⛔ 2026-12-22 評估後不做）
 
-- [ ] `resync` 後 client 用 `?after=<最後收到的 id>` 撈那段期間的歷史（2026-11-23，Q555 A，ADR 0020 Fix 2；2026-12-22 M12 改成 id cursor，不帶時間，見 [ADR 0041](docs/design/0041-history-id-cursor.md)，server API 已完成）：現在只補最新 100 則（`HistoryLimit`），黑洞 60 秒時每人還缺約 106 則，而且已收到的訊息會佔掉這 100 則的額度。**目前只補最新 100 則是刻意的**：彈幕送達本來就是盡力而為（ADR 0018），幾秒前飛過去的彈幕價值很低，觀眾不需要每一則。client 手上有最後收到的訊息 id，所以做得到；代價是改 client、GET 尖峰變大。產品定位變了（例如要當聊天記錄）再做
+- 不做的原因（2026-12-22，M13 Think，Q936–Q938、D5 A）：client 推不出空窗從哪一則開始。(1) 延遲 resync 是在恢復後第一則訊息廣播成功之後才發（`resync_publisher.go`），所以 resync 到的時候 list 裡最大的 id 已經在空窗之後；(2) 只有一台 server 廣播失敗時，別台 server 的訊息照常送到、夾在空窗中間，「resync 前倒數第 N 則」也會漏；(3) 訊息 id 是全房間共用一個 sequence，跳號是常態，不能從 id 判斷空窗。要準確就要 server 在 resync frame 帶起點（第 1 種 resync 目前只記時間，還要改成記 id），跟盡力而為的定位（ADR 0018）不相稱。client 維持 `resync` 後抓最新 100 則；`after` / `before` 參數留著（D7 A），給下方 Backlog 的重連補抓與往上捲用（[ADR 0041](docs/design/0041-history-id-cursor.md) Update）
+
+- [ ] ~~`resync` 後 client 用 `?after=<最後收到的 id>` 撈那段期間的歷史~~（2026-11-23，Q555 A，ADR 0020 Fix 2；2026-12-22 M12 改成 id cursor，不帶時間，見 [ADR 0041](docs/design/0041-history-id-cursor.md)，server API 已完成）：現在只補最新 100 則（`HistoryLimit`），黑洞 60 秒時每人還缺約 106 則，而且已收到的訊息會佔掉這 100 則的額度。**目前只補最新 100 則是刻意的**：彈幕送達本來就是盡力而為（ADR 0018），幾秒前飛過去的彈幕價值很低，觀眾不需要每一則。client 手上有最後收到的訊息 id，所以做得到；代價是改 client、GET 尖峰變大。產品定位變了（例如要當聊天記錄）再做
 
 ### M14 Client IP 可信
 
@@ -405,6 +407,7 @@
 - [x] web 送訊息帶 `Idempotency-Key`（2026-12-16，POST idempotency key 任務只做 server＋Android；✅ 2026-12-18，[ADR 0037](docs/design/0037-post-idempotency-key-and-android-outbox.md)「Web client」）：Composer 記住上一次沒成功的 `{content, key}`，內容沒改就沿用 key、成功才清掉；不自動重送；`crypto.randomUUID`，非 secure context 用 `getRandomValues` 組 v4。E2E：兩次成功不同 key；回應被丟掉後再按送出 → 同 key、同 id、重新整理後只有一則。已知：離開房間或重新整理後 key 就忘了，這時重送可能重複
 - [ ] 歷史 cursor 檢查不看 shadow ban（2026-12-22，M12 Judge 觀察，D9）：`MessageInRoom` 只查訊息在不在這間房；訪客拿被 ban 作者的訊息 id 當 cursor 會拿到 200 而不是 400，因此知道這個 id 存在。內容不外洩，要先知道 id，風險低（[ADR 0041](docs/design/0041-history-id-cursor.md) Consequences）
 - [ ] client 往上捲載入更舊的訊息（2026-12-22，M12 T2 A）：web＋Android 用 `?before=<id>`，往上插入時固定捲動位置
+- [ ] 斷線重連後也用 `?after=<id>` 補（2026-12-22，M13 D3）：重連收到 `join_ok` 時現在只抓最新 100 則，斷線那段超過 100 則就缺；當初 M13 只改 resync，因為斷線可能長達幾分鐘、翻頁成本難估（M13 後來評估後不做）。跟 resync 不同，重連時 cursor 可能是準的：斷的是 client 自己的連線，斷線前最後收到的那則之後全部收不到，新連線在 `join_ok` 前也收不到這間房的訊息（推論，做之前先驗證）
 - [ ] Android 多則同時傳送（2026-12-16，D8 B）：目前一次只能有一則「傳送中」，UX 較好但要處理送出順序與多則同時逾時
 - [ ] Android 持久 outbox（2026-12-16，D5 B）：`PendingSendLocalDataSource` 換成 Room、用 WorkManager 自動重試，被系統殺掉後還在（官方 offline-first 指南的 queued writes 做法）
 - [x] 過期的 refresh token 沒有清理 job（2026-12-16，做 idempotency key 清理 worker 時發現；✅ 2026-12-18，見上方 Refresh token 延後的項目）

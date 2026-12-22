@@ -1,6 +1,6 @@
 # 0041 — The message history GET pages with message-id cursors (`after` / `before`) that must name a message in the room
 
-**Status**: Accepted (2026-12-22).
+**Status**: Accepted (2026-12-22). Updated 2026-12-22: no caller yet (see Update).
 
 ## Context
 
@@ -103,11 +103,29 @@ for a bad page token, with the same meaning.
 
 ## Consequences
 
-- Clients can catch up after a gap and scroll back. Neither client uses the parameters yet: the catch-up is M13, and
-  scroll-up is in the backlog. Requests without parameters behave exactly as before.
+- Clients can catch up after a gap and scroll back. Neither client uses the parameters yet (see Update). Requests without parameters behave exactly as before.
 - Each request with a cursor costs one extra primary-key lookup.
 - If messages can ever be deleted, a client's cursor may point at a deleted message and get 400; the rule would need
   revisiting then.
 - `MessageInRoom` ignores shadow bans: a guest holding the id of a banned author's message gets 200 instead of 400 and
   learns that the id exists in the room. No content is exposed. Listed in the roadmap backlog.
 - Guest responses with a cursor are cached like the rest (`public, s-maxage=1`).
+
+## Update (2026-12-22): `resync` catch-up dropped; the parameters stay
+
+M13 planned to catch up after a `resync` with `after=<last received id>`. It was dropped, because a client cannot
+tell where the gap began:
+
+- A deferred `resync` is published only after the next successful publish, so the first message after recovery
+  arrives before the `resync`. The largest id in the list is already past the gap.
+- When only one server fails to publish, other servers' messages keep arriving and sit inside the gap, so "the n-th
+  message before the `resync`" misses messages too.
+- Ids come from one sequence for all rooms, so jumps in a room's ids are normal and say nothing about a gap.
+
+An exact start would have to come from the server in the `resync` frame, and the rebuild path records only a time,
+not an id. That cost does not fit best-effort delivery ([0018](0018-redis-restart-best-effort-resync.md)), so
+clients keep fetching the newest 100 after a `resync`.
+
+`after` and `before` stay. `before` is for scrolling up; `after` may serve catching up after a reconnect, where the
+last id received before the disconnect may be an exact cursor (not verified). Both are in the roadmap backlog. Until
+then the parameters have no caller.
