@@ -343,9 +343,9 @@
     - 開 100 條閒置連線就佔滿 `maxClients`，正常使用者連不上；keepalive 之後閒置連線會回 pong，不會被 read deadline 踢掉
     - 開 100 條、每條每秒送 5 個 → 合計每秒 500 次搶全域鎖回應，廣播變慢
     - 方向：每 IP 最多 N 條 WS（nginx `limit_conn` 或 upgrade 前在 middleware 擋），多台 server 時要跨 instance 計數（Redis）
-- [ ] **→ M14** Trusted proxy 收尾（client IP 不可偽造的前提）
-  - 本機 server-1/2 直接開 port（5388/5389）可繞過 nginx 偽造 `X-Real-IP`：拿掉 docker-compose 的 `ports:`，只留 nginx 對外（代價：不能再繞過 nginx 直接 curl 單台 server）
-  - Defense in depth：只有 `RemoteAddr` 是 trusted proxy 的 IP / CIDR 時才信任 header，其他來源退回 `RemoteAddr`（概念同 Gin `SetTrustedProxies`）
+- [x] **→ M14** Trusted proxy 收尾（client IP 不可偽造的前提）（2026-12-22）
+  - 本機 server-1/2 直接開 port（5388/5389）可繞過 nginx 偽造 `X-Real-IP`：改成只綁 `127.0.0.1`（D12 A），區網連不到，自己仍可直接 curl 單台 server；代價是自己的電腦上仍繞得過 nginx。不選整個拿掉 `ports:`
+  - Defense in depth：只有 `RemoteAddr` 是 trusted proxy 的 IP / CIDR 時才信任 header，其他來源退回 `RemoteAddr`（概念同 Gin `SetTrustedProxies`）→ 不做（D13 A）：Render 不知道 proxy 的 IP 範圍所以用不了，本機綁 `127.0.0.1` 後外部的洞已關；以後自己架 proxy 時再加
 - [ ] **→ M14** IPv6 限流 key 改用 /64 前綴（PLAUSIBLE，要看 Railway edge 會不會給 v6）：目前用完整位址，持有一個 /64 就能每次換 IP 繞過 IP 限流，可跟 trusted proxy 收尾一起做
 
 ## Android client
