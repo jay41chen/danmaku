@@ -73,6 +73,7 @@
 | Android 的名字和行為漸漸對不上：狀態型別取得像實體（`CurrentUser` 的 `Loaded` 其實是「已登入」）、只剩失敗的型別還叫 Result、「pending」和「retry」各自代表兩件事 | 定下專案命名規則：sealed 狀態以 `State`/`Status` 結尾，一次性結果叫 `XxxResult`、失敗的父型別叫 `Failure`、兜底叫 `Other`，只有失敗的型別叫 `XxxError`；同一個動作從 UI 到 repository 用同一個字（頁面重新載入 `reload`、重送一則 `resend`）；一個字只代表一件事。分批純改名，每批 test 數量不變 | [0038](docs/design/0038-android-naming-conventions.md) |
 | 被 shadow ban 的人重新整理、換裝置或重新進房，自己以前的訊息全不見，一下就發現被 ban 了：歷史 `GET` 是公開的，不知道誰在看 | `GET` 改成可選帶 token：沒帶當訪客，帶了但無效或過期回 `401`（client 會 refresh 後重送，不會悄悄變回訪客視角）。查詢時「作者就是看的人」的訊息不濾，條件寫在 `NOT EXISTS` 子查詢裡，不會撈到別間房。帶 token 的回應是 `private, no-store`、都加 `Vary: Authorization`，共用快取不會把某人的視角給別人（RFC 9111 §3.5）。web 收到 WS `auth_ok` 時身分和上次撈歷史不同就重撈，補上「重新整理時 `/refresh` 還沒回來」和「在房間裡登入」 | [0039](docs/design/0039-history-get-optional-auth.md) |
 | 一般的 `CREATE INDEX` 建立期間會擋住整張表的寫入，`messages` 越大擋越久，部署時彈幕會卡住；但 `CONCURRENTLY` 不能在 transaction 裡，golang-migrate 又把整份檔案一次送出 | 只有又大又一直被寫入的表（目前是 `messages`）用 `CONCURRENTLY`，一份 migration 只放這一句、up 不加 `IF NOT EXISTS`（只有這條用 test 守住：一份多句的話，現有整合 test 跑 migration 時就會失敗）。本機 200 萬列實測：一般建法讓 INSERT 等了 3.12 秒，`CONCURRENTLY` 不擋；兩句放同一份會被當成 implicit transaction 而失敗。失敗會留下 INVALID index 和 dirty 版本：先修原因、刪掉 index，再把版本改回上一版（只改紀錄，不跑 down）重跑 | [0040](docs/design/0040-concurrent-index-migrations.md) |
+| 歷史 API 只回最新 100 則：斷線重連的 client 補不回漏掉的那段，更舊的訊息也拿不到 | 用訊息 id 當 cursor：`?after=<id>` 拿緊接在後的 100 則、`?before=<id>` 拿緊接在前的 100 則，回應一律由舊到新，仍是陣列（不到 100 則就是到底，因為過濾在 `LIMIT` 之前）。不用時間：時間來自 app server 的時鐘、`created_at` 來自 DB，還要 tiebreaker 和新 index。cursor 必須是這間房存在的訊息，否則 `400`，換房間時留下的舊 cursor 會直接報錯；正式環境不刪訊息，所以這個檢查沒有 race。現有 `(room_id, id)` index 就夠（200 萬列實測）。接受的限制：id 順序不是 commit 順序，`after` 可能漏掉同時送出、晚 commit 的那則 | [0041](docs/design/0041-history-id-cursor.md) |
 
 ## 架構
 
@@ -188,7 +189,7 @@ flowchart LR
 
 2026-10-08 開始。
 
-- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`），接著是歷史 API 的 cursor，以及帶起始時間的 `resync`
+- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。接著是 `resync` 後 client 從最後收到的那則往後補
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
 - **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）。接下來整理專案（refactor）
 
@@ -300,7 +301,7 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 
 | Method | Path | 要登入 | 說明 |
 |---|---|---|---|
-| `GET` | `/rooms/{public_id}/messages` | 可選 | 該房間的歷史訊息；房間不存在或已刪除回 `404`，沒有訊息回 `[]`。發送者已刪除的訊息 `username` 是 `null`。被 ban 的人的訊息不回；帶 `Authorization: Bearer` 時，自己的訊息照樣回（被 ban 的人看得到自己的）。沒帶 header 當訪客；帶了但格式錯、token 無效或過期回 `401`（client 應 refresh 後重送）。訪客回 `Cache-Control: public, s-maxage=1`，帶 token 回 `private, no-store`，兩者都有 `Vary: Authorization` |
+| `GET` | `/rooms/{public_id}/messages` | 可選 | 該房間的歷史訊息，一律由舊到新、最多 100 則。不帶參數是最新的 100 則；`?after=<id>` 是緊接在這則之後的 100 則（補斷線期間），`?before=<id>` 是緊接在這則之前的 100 則（往上捲）。翻頁：拿到 100 則就用最新（`after`）或最舊（`before`）那則的 id 再拿一次，不到 100 則就是到底了。`after` / `before` 只能擇一，必須是這間房裡存在的訊息 id、正整數的標準寫法（不收 `+5`、`005`），否則回 `400 invalid_cursor`；`after` 是最新那則、`before` 是第一則時回 `[]`。id 在寫入時決定，不是 commit 的順序：同時送出的兩則，id 小的可能比較晚出現，`after` 會漏掉它（不帶參數重新整理時，若它還在最新 100 則內會補回來）（[ADR 0041](docs/design/0041-history-id-cursor.md)）。房間不存在或已刪除回 `404`，沒有訊息回 `[]`。發送者已刪除的訊息 `username` 是 `null`。被 ban 的人的訊息不回；帶 `Authorization: Bearer` 時，自己的訊息照樣回（被 ban 的人看得到自己的）。沒帶 header 當訪客；帶了但格式錯、token 無效或過期回 `401`（client 應 refresh 後重送）。訪客回 `Cache-Control: public, s-maxage=1`，帶 token 回 `private, no-store`，兩者都有 `Vary: Authorization` |
 | `POST` | `/rooms/{public_id}/messages` | ✓ | 在該房間發彈幕 `{"content": "..."}`：最多 100 字、不可全空白、不可含控制字元 / 零寬字元 / 雙向控制字元（PRECIS Freeform，RFC 8264；換行也不行）。只檢查不改寫：存的是原樣；按 user 限流（3 則 / 1 秒 + 20 則 / 10 秒）。房間不存在或已刪除回 `404`。成功回 `201` + 訊息，並廣播給已 `join` 這個房間的 WS 連線。可帶 `Idempotency-Key: <UUID>`（格式錯回 `400 invalid_idempotency_key`）：同一個使用者 24 小時內用同一個 key 重送，回 `201` + 原本那則（不新增、不廣播、不受限流；內容不同也回原本那則）；帶 key 時回應和廣播多一個 `idempotency_key` 欄位；沒帶就照舊 |
 | 任何 method | `/messages` | | **已移除**：回 `410 Gone`，請改用 `/rooms/{public_id}/messages` |
 | `POST` | `/rooms` | ✓ | 建立房間 `{"room_name": "..."}`：1～30 字（彈幕的 100 字也一樣：以 Unicode code point 計，❤️ = U+2764 + U+FE0F 算 2 個），字元規則同彈幕，另外**頭尾不可有空白**（不幫忙 trim，直接回 `400`）、不可有連續空白、不可有超過 2 個連續的 combining mark；每個 user 最多 3 個未刪除的房間，超過回 `403`。成功回 `201` + 房間 `{"public_id", "room_name", "owner_username", "created_at"}` |
