@@ -11,7 +11,8 @@ services:
         image: postgres:17
         container_name: danmaku-db
         ports:
-            - 3192:5432 # 5432為image default port，不能改
+            # 只綁 127.0.0.1：帳密是本機預設值，不能讓區網的人連進來
+            - 127.0.0.1:3192:5432 # 5432為image default port，不能改
         environment:
             POSTGRES_USER: danmaku
             POSTGRES_PASSWORD: danmaku
@@ -30,7 +31,8 @@ services:
         # 不幫 tmpfs 設 size：寫不下會讓快照失敗，Redis 預設就拒絕所有寫入
         command: ["redis-server", "--save", ""]
         ports:
-            - 2907:6379 # 6379為image default port，不能改
+            # 只綁 127.0.0.1：沒設密碼，連得到的人刪掉 rl:* 就能清掉限流計數
+            - 127.0.0.1:2907:6379 # 6379為image default port，不能改
     server-1: #  key name, 其他 container 用 "server-1" 就能找到它
         build: ./server # dockerfile path
         container_name: danmaku-server-1
@@ -82,7 +84,8 @@ services:
         volumes:
             - lokidata:/loki
         ports:
-            - 5391:3100
+            # 只綁 127.0.0.1：log 裡有完整的 client IP，不能讓區網的人查
+            - 127.0.0.1:5391:3100
     
     promtail:
         image: grafana/promtail:3.0.0
@@ -103,7 +106,8 @@ services:
         depends_on:
             - loki
         ports:
-            - 5392:3000
+            # 只綁 127.0.0.1，理由同 loki（Grafana 查得到同一份 log）
+            - 127.0.0.1:5392:3000
         volumes:
             - grafanadata:/var/lib/grafana
 
@@ -117,6 +121,7 @@ services:
         group_add:
             - "0"
         ports:
-            - 5393:9090
+            # 只綁 127.0.0.1：只給本機看，對外只留 nginx
+            - 127.0.0.1:5393:9090
 
     
