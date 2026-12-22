@@ -86,6 +86,7 @@ client is slow, or when old and new code run at the same time. The non-trivial d
 | A plain `CREATE INDEX` blocks every write to the table while it builds, longer as `messages` grows, so danmaku would stall during a deploy; but `CONCURRENTLY` can't run in a transaction, and golang-migrate sends a whole file at once | Only tables that are large and written constantly (today `messages`) use `CONCURRENTLY`, one statement per migration file and no `IF NOT EXISTS` in the up file (only that rule needs its own test: a multi-statement file already fails the integration tests that run the migrations). Measured locally on 2M rows: the plain build made an `INSERT` wait 3.12 s, `CONCURRENTLY` didn't; two statements in one file run as an implicit transaction and fail. A failed build leaves an INVALID index and a dirty version: fix the cause, drop the index, set the version back (a record change, not the down file) and rerun | [0040](docs/design/0040-concurrent-index-migrations.md) |
 | The history API returned only the newest 100 messages: a reconnecting client couldn't fetch the gap it missed, and nothing older was reachable | Message-id cursors: `?after=<id>` returns the 100 right after it, `?before=<id>` the 100 right before it, always oldest first and still a bare array (fewer than 100 means the end, exact because filtering happens before `LIMIT`). Not time: the time would come from the app server's clock while `created_at` comes from the database, and it would need a tiebreaker and a new index. The cursor must be a message in this room or the request gets `400`, so a cursor left over from the previous room fails loudly; production never deletes messages, so the check has no race. The existing `(room_id, id)` index is enough (measured on 2M rows). Accepted limit: id order isn't commit order, so `after` can miss a near-simultaneous post that commits later | [0041](docs/design/0041-history-id-cursor.md) |
 | When a client gave up on a request (for example, Android cancelling the history GET while switching rooms), the server logged ERROR and recorded a 500, and the rate limiter counted the cancel as a Redis failure, so 5xx counts and limiter errors were inflated | A request counts as canceled by the client only when its context is done **and** the error wraps `context.Canceled` (either alone would hide a real error or blame the client for our own cancel). A shared handler helper then logs INFO and records 499, nginx's log-only "Client Closed Request"; everything else stays ERROR + 500. The rate limiter skips its error counter for such a cancel and returns it for every rule, so a canceled login is 499, not 503. Checked locally with a table lock and `curl --max-time 1`: INFO + 499, nothing inserted | [0042](docs/design/0042-client-canceled-requests-499.md) |
+| Per-IP limits on register, login and refresh could be avoided two ways: connect to a server directly and forge the IP header, or rotate real IPv6 addresses. The access log also did not show which IP the server used | A header is trusted only if the proxy overwrites it **and** nothing can bypass the proxy, so Compose publishes everything except nginx on `127.0.0.1` only. IPv6 is limited per /64; a shorter prefix would let one household lock out others. A middleware computes the IP once for both the limits and the access log, which keeps the full address | [0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md) |
 
 ## Architecture
 
@@ -262,7 +263,9 @@ Started 2026-10-08.
   that don't block writes are settled (2026-12-22: new indexes on large tables use `CREATE INDEX CONCURRENTLY`),
   and the history API pages forwards and backwards by message id (2026-12-22). Catching up after a `resync` with
   `after` was dropped: a client cannot tell where the gap began, so it keeps fetching the newest 100. Requests the client
-  abandons are recorded as 499 instead of 500 (2026-12-22). Next: trusted client IPs.
+  abandons are recorded as 499 instead of 500 (2026-12-22). The client IP can no longer be forged around the proxy, IPv6 is rate limited per /64,
+  and access logs carry the client IP (2026-12-22). Next: a rate limit for all endpoints and a cap on WebSocket
+  connections per IP.
 - **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
   when the `user_hidden` frame was missed (the Android rule), and a test runner.
 - **Android**: MVP in progress, done up to multi-account switching, a release build that talks to the deployed
@@ -301,8 +304,8 @@ VITE_WS_URL=ws://localhost:5390/ws VITE_API_URL=http://localhost:5390 npm run de
 ### Single server
 
 ```bash
-docker run -d --name danmaku-db -p 3192:5432 -e POSTGRES_USER=danmaku -e POSTGRES_PASSWORD=danmaku -e POSTGRES_DB=danmaku -v danmaku_pgdata:/var/lib/postgresql/data postgres:17
-docker run -d --name danmaku-redis -p 2907:6379 --tmpfs /data redis:7 --save ""
+docker run -d --name danmaku-db -p 127.0.0.1:3192:5432 -e POSTGRES_USER=danmaku -e POSTGRES_PASSWORD=danmaku -e POSTGRES_DB=danmaku -v danmaku_pgdata:/var/lib/postgresql/data postgres:17
+docker run -d --name danmaku-redis -p 127.0.0.1:2907:6379 --tmpfs /data redis:7 --save ""
 
 cd server && JWT_SECRET="$(openssl rand -base64 48)" go run ./cmd/server   # migrations run on startup
 cd client && npm install && npm run dev                                    # http://localhost:5173/danmaku/

@@ -6,7 +6,7 @@
 
 | | 已完成 | 下一步 |
 |---|---|---|
-| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；接下來 M14 → M15，然後 Android 往上捲（用 `before`） |
+| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；接下來 M15，然後 Android 往上捲（用 `before`） |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
 | Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | 整理專案（refactor）；Backlog：持久 outbox、多則同時傳送 |
 
@@ -71,7 +71,7 @@
 ### M14 Client IP 可信
 
 - Trusted proxy 收尾、IPv6 /64：細項見 W6
-- [ ] access log 沒有 `client_ip`（2026-12-01，Render 部署驗證 `CLIENT_IP_HEADER` 時發現）：只有被擋下的 `rate limited` warn 記了 IP，沒被擋的請求看不出 server 把它算在哪個 IP 上。偽造測試因此只能直接看到被擋的那幾次，前面的請求要從計數推論。要補的話先想清楚：IP 算個資，是否完整記錄或遮罩、log 保留多久
+- [x] access log 補 `client_ip`（✅ 2026-12-22，[ADR 0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)：記完整 IP，靠 Render 7 天保留期降低個資風險；`ClientIP` middleware 算一次，限流和 log 共用；compose 除了 nginx 都只綁 `127.0.0.1`）。原本的問題（2026-12-01，Render 部署驗證 `CLIENT_IP_HEADER` 時發現）：只有被擋下的 `rate limited` warn 記了 IP，沒被擋的請求看不出 server 把它算在哪個 IP 上。偽造測試因此只能直接看到被擋的那幾次，前面的請求要從計數推論。要補的話先想清楚：IP 算個資，是否完整記錄或遮罩、log 保留多久
 
 ### M15 限流與連線上限
 

@@ -75,6 +75,7 @@
 | 一般的 `CREATE INDEX` 建立期間會擋住整張表的寫入，`messages` 越大擋越久，部署時彈幕會卡住；但 `CONCURRENTLY` 不能在 transaction 裡，golang-migrate 又把整份檔案一次送出 | 只有又大又一直被寫入的表（目前是 `messages`）用 `CONCURRENTLY`，一份 migration 只放這一句、up 不加 `IF NOT EXISTS`（只有這條用 test 守住：一份多句的話，現有整合 test 跑 migration 時就會失敗）。本機 200 萬列實測：一般建法讓 INSERT 等了 3.12 秒，`CONCURRENTLY` 不擋；兩句放同一份會被當成 implicit transaction 而失敗。失敗會留下 INVALID index 和 dirty 版本：先修原因、刪掉 index，再把版本改回上一版（只改紀錄，不跑 down）重跑 | [0040](docs/design/0040-concurrent-index-migrations.md) |
 | 歷史 API 只回最新 100 則：斷線重連的 client 補不回漏掉的那段，更舊的訊息也拿不到 | 用訊息 id 當 cursor：`?after=<id>` 拿緊接在後的 100 則、`?before=<id>` 拿緊接在前的 100 則，回應一律由舊到新，仍是陣列（不到 100 則就是到底，因為過濾在 `LIMIT` 之前）。不用時間：時間來自 app server 的時鐘、`created_at` 來自 DB，還要 tiebreaker 和新 index。cursor 必須是這間房存在的訊息，否則 `400`，換房間時留下的舊 cursor 會直接報錯；正式環境不刪訊息，所以這個檢查沒有 race。現有 `(room_id, id)` index 就夠（200 萬列實測）。接受的限制：id 順序不是 commit 順序，`after` 可能漏掉同時送出、晚 commit 的那則 | [0041](docs/design/0041-history-id-cursor.md) |
 | client 放棄 request 時（例如 Android 換房間時取消抓歷史的 GET），server 記 ERROR、回 500，限流器還把這次取消算成 Redis 出錯，5xx 和限流器錯誤數都被灌高 | request 的 context 已取消**且**錯誤包著 `context.Canceled`，才算 client 取消（只看其中一個，不是會藏住真的錯誤，就是把我們自己取消的算到 client 頭上）。handler 共用的 helper 這時記 INFO、記成 499（nginx 只用來記 log 的 Client Closed Request），其他錯誤照舊 ERROR＋500。限流器碰到這種取消不計錯誤，不分規則都回錯誤，所以 login 被取消是 499 不是 503。本機用鎖表＋`curl --max-time 1` 實測：INFO＋499，沒有寫入 | [0042](docs/design/0042-client-canceled-requests-499.md) |
+| 註冊、登入、refresh 的每 IP 限流有兩種繞法：直接連 server 偽造 IP header，或一直換自己真的擁有的 IPv6 位址；access log 也看不出 server 把 request 算在哪個 IP 上 | header 要「proxy 會覆蓋」**且**「沒有路能繞過 proxy」才可信，所以 Compose 除了 nginx 都只綁 `127.0.0.1`。IPv6 按 /64 計數，再短會讓一戶人家把別戶鎖在外面。IP 由 middleware 算一次，限流和 access log 共用，log 記完整位址 | [0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md) |
 
 ## 架構
 
@@ -100,7 +101,7 @@ request 怎麼走（箭頭是**呼叫**）：
 ```mermaid
 flowchart TD
     req(["HTTP request / WebSocket frame"]) --> handler
-    handler["<b>handler</b><br/>decode · 算 client IP · 決定 status code · 管 WebSocket 連線"]
+    handler["<b>handler</b><br/>decode · 讀 client IP · 決定 status code · 管 WebSocket 連線"]
     handler -- "呼叫 roleUseCase、authUseCase…<br/><i>interface 寫在 handler 裡</i>" --> usecase
     usecase["<b>usecase</b><br/>規則：先 400 再 429 · 限流規則 · timing 防護"]
     usecase -- "呼叫 roomStore、authLimiter…<br/><i>interface 寫在 usecase 裡</i>" --> stores
@@ -190,7 +191,7 @@ flowchart LR
 
 2026-10-08 開始。
 
-- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。接著是可信的 client IP
+- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。client IP 不能再繞過 proxy 偽造，IPv6 按 /64 限流，access log 補上 client IP（2026-12-22）。接著是全域的每 IP 限流和每 IP 的 WebSocket 連線上限
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
 - **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）。接下來整理專案（refactor）
 
@@ -247,8 +248,8 @@ VITE_WS_URL=ws://localhost:5390/ws VITE_API_URL=http://localhost:5390 npm run de
 1. 單獨啟動 PostgreSQL 和 Redis：
 
 ```bash
-docker run -d --name danmaku-db -p 3192:5432 -e POSTGRES_USER=danmaku -e POSTGRES_PASSWORD=danmaku -e POSTGRES_DB=danmaku -v danmaku_pgdata:/var/lib/postgresql/data postgres:17
-docker run -d --name danmaku-redis -p 2907:6379 --tmpfs /data redis:7 --save ""
+docker run -d --name danmaku-db -p 127.0.0.1:3192:5432 -e POSTGRES_USER=danmaku -e POSTGRES_PASSWORD=danmaku -e POSTGRES_DB=danmaku -v danmaku_pgdata:/var/lib/postgresql/data postgres:17
+docker run -d --name danmaku-redis -p 127.0.0.1:2907:6379 --tmpfs /data redis:7 --save ""
 ```
 
 2. 啟動 Go server（啟動時會自動建立 / 更新資料表，見 [Database Migration](#database-migration)）：
@@ -570,7 +571,7 @@ Docker Compose 模式下由 `docker-compose.yml` 的 `environment` 覆蓋，以�
 | `REDIS_URL` | Redis 連線 URL（`redis://` 或 `rediss://`）；密碼有特殊字元時要 percent-encode（如 `@` → `%40`） | `redis://localhost:2907` |
 | `DATABASE_URL` | PostgreSQL 連線字串（URL 或 `host=... user=...` 格式）；URL 的密碼有特殊字元時要 percent-encode（如 `@` → `%40`、`#` → `%23`）。連線池上限用 `pool_max_conns=N` 加在 URL 上；沒設時是 pgx 預設的 max(4, CPU 數)。上線時從 CPU 數 × 2 開始，在目標主機上實測（[ADR 0021](docs/design/0021-resync-get-spike-and-pool-size.md)） | `postgres://danmaku:danmaku@localhost:3192/danmaku` |
 | `PORT` | Server 監聽 port | `8080` |
-| `CLIENT_IP_HEADER` | 限流用的 client IP 從哪個 header 讀（如 `X-Real-IP`）；只能設成前面那層 proxy 會**覆蓋**的 header，否則 client 可以偽造。沒設時用連線的 RemoteAddr，在 proxy 後面會變成所有人共用同一個計數。有設但 request 沒帶或值不是單一 IP 時也會退回 RemoteAddr，此時 metric `client_ip_fallback_total{reason="missing"\|"unparsable"}` 會增加，每個 process 第一次發生時記一筆 warn log | 空（用 RemoteAddr） |
+| `CLIENT_IP_HEADER` | 限流和 access log 的 `client_ip` 從哪個 header 讀（如 `X-Real-IP`）；只能設成前面那層 proxy 會**覆蓋**的 header，否則 client 可以偽造。沒設時用連線的 RemoteAddr，在 proxy 後面會變成所有人共用同一個計數。有設但 request 沒帶或值不是單一 IP 時也會退回 RemoteAddr，此時 metric `client_ip_fallback_total{reason="missing"\|"unparsable"}` 會增加，每個 process 第一次發生時記一筆 warn log | 空（用 RemoteAddr） |
 | `JWT_SECRET` | 簽 access token（JWT，HS256）用的 secret，**至少 32 bytes**，所有 server instance 要用同一把；沒設或太短時拒絕啟動。產生方式：`openssl rand -base64 48` | **必填**，無預設值 |
 | `CORS_ORIGINS` | 允許的 CORS origin，逗號分隔（如 `https://a.com,http://localhost:5173`）；只含 scheme + host + port，不含 path 和結尾 `/`；全小寫、不寫預設 port；不可與 `*` 混用 | `*` |
 | `LOG_LEVEL` | log 的最低等級：`DEBUG`、`INFO`、`WARN`、`ERROR`（不分大小寫）；寫錯時拒絕啟動 | `INFO` |

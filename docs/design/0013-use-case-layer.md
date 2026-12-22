@@ -91,7 +91,8 @@ port needs no import, so the dependency rule holds without the adapters importin
 
 - **Working out the client IP.** Which header to trust (`trustedHeaderKey`) is HTTP knowledge. The
   handler calls `httpx.ClientIP` and passes the use case a plain `ip` string, as it passes a `userID`
-  taken from the auth context.
+  taken from the auth context. (Update 2026-12-22, [0043](0043-client-ip-trust-and-ipv6-prefix.md): a middleware
+  now calls `httpx.ClientIP` and the handler reads the result from the request context.)
 - **Connection state and its invariants.** The Hub, the per-room Redis subscriptions and the pairing of
   `JoinRoom` / `LeaveRoom` belong to the WebSocket connection's lifecycle. Moving the subscription into a
   use case would split one invariant across two layers.
