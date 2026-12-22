@@ -74,6 +74,7 @@
 | 被 shadow ban 的人重新整理、換裝置或重新進房，自己以前的訊息全不見，一下就發現被 ban 了：歷史 `GET` 是公開的，不知道誰在看 | `GET` 改成可選帶 token：沒帶當訪客，帶了但無效或過期回 `401`（client 會 refresh 後重送，不會悄悄變回訪客視角）。查詢時「作者就是看的人」的訊息不濾，條件寫在 `NOT EXISTS` 子查詢裡，不會撈到別間房。帶 token 的回應是 `private, no-store`、都加 `Vary: Authorization`，共用快取不會把某人的視角給別人（RFC 9111 §3.5）。web 收到 WS `auth_ok` 時身分和上次撈歷史不同就重撈，補上「重新整理時 `/refresh` 還沒回來」和「在房間裡登入」 | [0039](docs/design/0039-history-get-optional-auth.md) |
 | 一般的 `CREATE INDEX` 建立期間會擋住整張表的寫入，`messages` 越大擋越久，部署時彈幕會卡住；但 `CONCURRENTLY` 不能在 transaction 裡，golang-migrate 又把整份檔案一次送出 | 只有又大又一直被寫入的表（目前是 `messages`）用 `CONCURRENTLY`，一份 migration 只放這一句、up 不加 `IF NOT EXISTS`（只有這條用 test 守住：一份多句的話，現有整合 test 跑 migration 時就會失敗）。本機 200 萬列實測：一般建法讓 INSERT 等了 3.12 秒，`CONCURRENTLY` 不擋；兩句放同一份會被當成 implicit transaction 而失敗。失敗會留下 INVALID index 和 dirty 版本：先修原因、刪掉 index，再把版本改回上一版（只改紀錄，不跑 down）重跑 | [0040](docs/design/0040-concurrent-index-migrations.md) |
 | 歷史 API 只回最新 100 則：斷線重連的 client 補不回漏掉的那段，更舊的訊息也拿不到 | 用訊息 id 當 cursor：`?after=<id>` 拿緊接在後的 100 則、`?before=<id>` 拿緊接在前的 100 則，回應一律由舊到新，仍是陣列（不到 100 則就是到底，因為過濾在 `LIMIT` 之前）。不用時間：時間來自 app server 的時鐘、`created_at` 來自 DB，還要 tiebreaker 和新 index。cursor 必須是這間房存在的訊息，否則 `400`，換房間時留下的舊 cursor 會直接報錯；正式環境不刪訊息，所以這個檢查沒有 race。現有 `(room_id, id)` index 就夠（200 萬列實測）。接受的限制：id 順序不是 commit 順序，`after` 可能漏掉同時送出、晚 commit 的那則 | [0041](docs/design/0041-history-id-cursor.md) |
+| client 放棄 request 時（例如 Android 換房間時取消抓歷史的 GET），server 記 ERROR、回 500，限流器還把這次取消算成 Redis 出錯，5xx 和限流器錯誤數都被灌高 | request 的 context 已取消**且**錯誤包著 `context.Canceled`，才算 client 取消（只看其中一個，不是會藏住真的錯誤，就是把我們自己取消的算到 client 頭上）。handler 共用的 helper 這時記 INFO、記成 499（nginx 只用來記 log 的 Client Closed Request），其他錯誤照舊 ERROR＋500。限流器碰到這種取消不計錯誤，不分規則都回錯誤，所以 login 被取消是 499 不是 503。本機用鎖表＋`curl --max-time 1` 實測：INFO＋499，沒有寫入 | [0042](docs/design/0042-client-canceled-requests-499.md) |
 
 ## 架構
 
@@ -189,7 +190,7 @@ flowchart LR
 
 2026-10-08 開始。
 
-- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。接著是可信的 client IP
+- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。接著是可信的 client IP
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
 - **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）。接下來整理專案（refactor）
 
