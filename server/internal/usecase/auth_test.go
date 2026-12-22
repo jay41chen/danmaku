@@ -49,17 +49,19 @@ func (f *fakeAuthStore) RevokeRefreshToken(ctx context.Context, tokenHash string
 	return nil
 }
 
-// 假 limiter：blockKey 收到就擋；Reset / Refund 只記錄
+// 假 limiter：blockKey 收到就擋；Allow / Reset / Refund 的 key 會記下來
 type fakeAuthLimiter struct {
 	blockKey   string
 	retryAfter time.Duration
 
+	allowKeys                           []string
 	resetKey, refundKey                 string
 	resetCtxErr, refundCtxErr           error
 	resetHasDeadline, refundHasDeadline bool
 }
 
 func (f *fakeAuthLimiter) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, time.Duration, error) {
+	f.allowKeys = append(f.allowKeys, key)
 	if key == f.blockKey {
 		return false, f.retryAfter, nil
 	}
@@ -223,5 +225,76 @@ func TestAuthRefreshWrapsButPreservesRotateError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "rotate refresh token") {
 		t.Errorf("err = %q, want it to name the failed step", err.Error())
+	}
+}
+
+func TestIPRateLimitKey(t *testing.T) {
+	tests := []struct {
+		name string
+		ip   string
+		want string
+	}{
+		{"IPv4 unchanged", "1.1.1.1", "1.1.1.1"},
+		{"IPv6 masked to /64", "2001:db8:aaaa:1::1", "2001:db8:aaaa:1::/64"},
+		{"same /64 shares key", "2001:db8:aaaa:1::2", "2001:db8:aaaa:1::/64"},
+		{"different /64 differs", "2001:db8:aaaa:2::1", "2001:db8:aaaa:2::/64"},
+		{"uppercase and uncompressed", "2001:DB8:AAAA:1:0:0:0:1", "2001:db8:aaaa:1::/64"},
+		{"IPv4-mapped IPv6", "::ffff:1.1.1.1", "1.1.1.1"},
+		{"zone stripped", "fe80::1%en0", "fe80::/64"},
+		{"unparsable unchanged", "not-an-ip", "not-an-ip"},
+		{"empty unchanged", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ipRateLimitKey(tt.ip); got != tt.want {
+				t.Errorf("ipRateLimitKey(%q) = %q, want %q", tt.ip, got, tt.want)
+			}
+		})
+	}
+}
+
+// IPv6 的扣額度和退額度要用同一個 /64 key，否則成功登入退不回來
+func TestAuthLoginIPv6ChargesAndRefundsSamePrefixKey(t *testing.T) {
+	const password = "kq7vz2mx"
+	const ip = "2001:db8:aaaa:1::1"
+	const wantKey = "rl:login:ip:2001:db8:aaaa:1::/64"
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeAuthStore{user: model.User{ID: 7, Username: "Jay", PasswordHash: hash}}
+	limiter := &fakeAuthLimiter{}
+	uc := NewAuthUseCase(store, limiter, newTestAuthTokens(t))
+
+	if err := uc.CheckLoginIP(context.Background(), ip); err != nil {
+		t.Fatalf("CheckLoginIP error = %v", err)
+	}
+	if _, _, err := uc.Login(context.Background(), ip, "Jay", password); err != nil {
+		t.Fatalf("Login error = %v", err)
+	}
+
+	if len(limiter.allowKeys) == 0 || limiter.allowKeys[0] != wantKey {
+		t.Errorf("Allow keys = %q, want first to be %q", limiter.allowKeys, wantKey)
+	}
+	if limiter.refundKey != wantKey {
+		t.Errorf("Refund key = %q, want %q", limiter.refundKey, wantKey)
+	}
+}
+
+// 限流按 /64 數，但 log 的 client_ip 要留完整位址
+func TestAuthCheckIPv6BlockedLogsFullClientIP(t *testing.T) {
+	limiter := &fakeAuthLimiter{blockKey: "rl:refresh:ip:2001:db8:aaaa:1::/64", retryAfter: 30 * time.Second}
+	uc := NewAuthUseCase(&fakeAuthStore{}, limiter, newTestAuthTokens(t))
+	var buf bytes.Buffer
+	uc.logger = slog.New(slog.NewTextHandler(&buf, nil))
+
+	err := uc.CheckRefreshIP(context.Background(), "2001:db8:aaaa:1::1")
+
+	var limited *model.RateLimitedError
+	if !errors.As(err, &limited) {
+		t.Fatalf("err = %v, want *model.RateLimitedError", err)
+	}
+	if !strings.Contains(buf.String(), "client_ip=2001:db8:aaaa:1::1") {
+		t.Errorf("log %q does not contain the full client_ip", buf.String())
 	}
 }

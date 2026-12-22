@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -104,9 +105,25 @@ func (u *AuthUseCase) CheckRefreshIP(ctx context.Context, ip string) error {
 	return u.checkIP(ctx, RefreshIPRule, ip)
 }
 
+// IP 限流要按什麼分開數：IPv4 是完整位址，IPv6 是 /64 前綴（例如 "2001:db8:aaaa:1::/64"）；解析不了的字串原樣回傳
+func ipRateLimitKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip // 照樣計數，不因為格式怪就不限流
+	}
+	// 先 Unmap：否則所有 ::ffff:x.x.x.x 都會縮成 ::/64，這些 IPv4 使用者全部共用同一個額度
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	// 取 /64：一個 IPv6 住戶就擁有整個 /64，按完整位址數的話換個位址就繞過限流
+	// 已知限制：拿到 /56 的人仍有 256 份額度
+	return netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
+}
+
 // 問 IP 規則放不放行（limiter 壞掉時照規則 fail open / fail closed，後者回 model.ErrRateLimiterUnavailable；client 取消回包著 context.Canceled 的 error，handler 走 499）；log 帶 client_ip（HTTP 層的 RemoteAddr 在 nginx 後面只會是 nginx 的 IP）
 func (u *AuthUseCase) checkIP(ctx context.Context, rule ratelimit.Rule, ip string) error {
-	allowed, retryAfter, err := ratelimit.Check(ctx, u.limiter, u.logger, rule, ip, "client_ip", ip)
+	allowed, retryAfter, err := ratelimit.Check(ctx, u.limiter, u.logger, rule, ipRateLimitKey(ip), "client_ip", ip) // 計數用 /64，log 留完整 IP 才查得到來源
 	if err != nil {
 		return err
 	}
@@ -203,7 +220,8 @@ func (u *AuthUseCase) Login(ctx context.Context, ip, username, password string) 
 	ratelimit.Reset(cleanupCtx, u.limiter, u.logger, LoginUsernameRule, lowerName)
 	// IP 只退還這一次（-1），等於只數失敗：共用出口 IP 的人（公司 NAT）正常登入不會互相擋到
 	// 不 reset IP：否則攻擊者用自己的帳號登入一次，就能把 IP 計數歸零
-	ratelimit.Refund(cleanupCtx, u.limiter, u.logger, LoginIPRule, ip)
+	// key 要跟 CheckLoginIP 扣額度的那個一樣，否則扣在 /64、退到完整位址，等於沒退
+	ratelimit.Refund(cleanupCtx, u.limiter, u.logger, LoginIPRule, ipRateLimitKey(ip))
 
 	return user, model.TokenPair{
 		AccessToken:  accessToken,
