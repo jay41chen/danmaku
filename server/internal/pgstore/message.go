@@ -67,6 +67,33 @@ func insertMessage(ctx context.Context, db interface {
 	return msg, banned, nil
 }
 
+// 三個歷史查詢共用的 SQL 前半（SELECT / JOIN / 房間條件 / shadow-ban 過濾）；後半（游標條件、ORDER BY、LIMIT）各自固定
+// 全部是常數字串，沒有任何使用者輸入拼進 SQL；不用 ($3 = 0 OR m.id < $3) 這種可選條件，免得影響索引的使用
+// LEFT JOIN：舊資料和發送者已被刪除的訊息 user_id 是 NULL，INNER JOIN 會把這些列整個丟掉
+// 所以 Message.Username / UserID 是指標：NULL 掃不進 string / int64，只能掃進 *string / *int64
+// 本人不過濾：條件放在 NOT EXISTS 的子查詢裡（m.user_id != $2），作者就是看的人時子查詢一定找不到列，訊息就留下；
+// 不用在外層寫 OR，也就不會因為 AND 比 OR 先結合而撈到看的人在別間房的訊息。訪客傳 0，不會跟任何作者相等
+const queryMessageBase = `
+	SELECT m.id, m.user_id, u.username, m.content, m.created_at
+	FROM messages m
+	LEFT JOIN users u ON u.id = m.user_id
+	WHERE m.room_id = $1
+		AND NOT EXISTS (
+			SELECT 1 FROM room_roles r
+			WHERE r.room_id = m.room_id
+				AND r.user_id = m.user_id
+				AND m.user_id != $2
+				AND r.role = 'banned'
+		)
+`
+
+const (
+	queryMessageNewestSQL = queryMessageBase + `ORDER BY m.id DESC LIMIT $3`
+	queryMessageBeforeSQL = queryMessageBase + `AND m.id < $3 ORDER BY m.id DESC LIMIT $4`
+	queryMessageAfterSQL  = queryMessageBase + `AND m.id > $3 ORDER BY m.id ASC LIMIT $4`
+)
+
+// 查最新的 limit 則訊息，新到舊
 // roomID 是房間的內部 id：handler 先用 GetRoomByPublicID 換到 id（同時負責回 404），這裡不再檢查房間狀態
 // viewerID 是看的人：0 = 訪客；viewerID 自己的訊息就算他在這間房被 ban 也不過濾
 // 被 ban 的作者的訊息不回傳（viewerID 本人除外）（NOT EXISTS 在讀取時過濾，訊息本身不標記；解除 ban 後全部回來）
@@ -74,26 +101,35 @@ func insertMessage(ctx context.Context, db interface {
 // 過濾在 LIMIT 之前，所以仍會回傳最多 limit 則「看得到的」訊息
 // 索引 (room_id, id) 讓 WHERE room_id ... ORDER BY id DESC LIMIT 直接走索引
 func (s *DBStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error) {
-	// LEFT JOIN：舊資料和發送者已被刪除的訊息 user_id 是 NULL，INNER JOIN 會把這些列整個丟掉
-	// 所以 Message.Username / UserID 是指標：NULL 掃不進 string / int64，只能掃進 *string / *int64
-	// 本人不過濾：條件放在 NOT EXISTS 的子查詢裡（m.user_id != $2），作者就是看的人時子查詢一定找不到列，訊息就留下；
-	// 不用在外層寫 OR，也就不會因為 AND 比 OR 先結合而撈到看的人在別間房的訊息。訪客傳 0，不會跟任何作者相等
-	rows, err := s.dbPool.Query(ctx,
-		`
-			SELECT m.id, m.user_id, u.username, m.content, m.created_at
-			FROM messages m
-			LEFT JOIN users u ON u.id = m.user_id
-			WHERE m.room_id = $1
-				AND NOT EXISTS (
-					SELECT 1 FROM room_roles r
-					WHERE r.room_id = m.room_id
-						AND r.user_id = m.user_id
-						AND m.user_id != $2
-						AND r.role = 'banned'
-				)
-			ORDER BY m.id DESC
-			LIMIT $3
-		`, roomID, viewerID, limit)
+	return s.queryMessages(ctx, queryMessageNewestSQL, roomID, viewerID, limit)
+}
+
+// 查 id 小於 beforeID 的訊息中「緊鄰 beforeID 前面」的 limit 則，新到舊（呼叫端自己反轉成舊到新）
+// 其他參數與過濾規則同 QueryMessage；beforeID 存不存在由呼叫端用 MessageInRoom 先確認
+func (s *DBStore) QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, error) {
+	// 往前翻要拿「緊鄰」的那一段，所以 DESC 取最接近 beforeID 的 limit 則（ASC 會拿到房間最舊的）
+	return s.queryMessages(ctx, queryMessageBeforeSQL, roomID, viewerID, beforeID, limit)
+}
+
+// 查 id 大於 afterID 的訊息中「緊鄰 afterID 後面」的 limit 則，舊到新（不用反轉）
+// 其他參數與過濾規則同 QueryMessage；afterID 存不存在由呼叫端用 MessageInRoom 先確認
+func (s *DBStore) QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, error) {
+	// 往後翻直接 ASC 取最接近 afterID 的 limit 則，結果本來就是舊到新，不用反轉
+	return s.queryMessages(ctx, queryMessageAfterSQL, roomID, viewerID, afterID, limit)
+}
+
+// messageID 這則訊息是否存在且屬於 roomID（不看 shadow ban：只用來驗證游標）
+func (s *DBStore) MessageInRoom(ctx context.Context, roomID, messageID int64) (bool, error) {
+	var ok bool
+	err := s.dbPool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND room_id = $2)`,
+		messageID, roomID).Scan(&ok)
+	return ok, err
+}
+
+// 三個歷史查詢共用的執行與掃描：sql 是上面的固定常數，args 是它的參數；回傳順序就是 SQL 的 ORDER BY
+func (s *DBStore) queryMessages(ctx context.Context, sql string, args ...any) ([]model.Message, error) {
+	rows, err := s.dbPool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}

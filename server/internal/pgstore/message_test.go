@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -308,4 +309,172 @@ func TestQueryMessageUserColumns(t *testing.T) {
 			t.Errorf("msgs = %+v, want user %d / Jay", msgs, userID)
 		}
 	})
+}
+
+// 在新房間依序存 n 則訊息（內容 "m1".."mn"），回傳房間 id 和每則的 id（ids[0] 是第 1 則）
+func seedMessages(t *testing.T, s *DBStore, owner int64, n int) (int64, []int64) {
+	t.Helper()
+	_, roomID := createRoleTestRoom(t, s, owner, "paging")
+	for i := 1; i <= n; i++ {
+		insertRawMessage(t, s, roomID, &owner, fmt.Sprintf("m%d", i))
+	}
+	msgs, err := s.QueryMessage(t.Context(), roomID, 0, n)
+	if err != nil {
+		t.Fatalf("setup QueryMessage: %v", err)
+	}
+	ids := make([]int64, n)
+	for i, m := range msgs { // 新 → 舊
+		ids[n-1-i] = m.ID
+	}
+	return roomID, ids
+}
+
+func rangeContents(from, to int) []string { // m<from> .. m<to>
+	out := []string{}
+	for i := from; i <= to; i++ {
+		out = append(out, fmt.Sprintf("m%d", i))
+	}
+	return out
+}
+
+func TestQueryMessagesAfterBefore(t *testing.T) {
+	s := newTestDBStore(t)
+	owner := createTestUser(t, s, "owner")
+	roomID, ids := seedMessages(t, s, owner, 150)
+
+	t.Run("after returns the 100 immediately after, ascending", func(t *testing.T) {
+		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[9], 100)
+		if err != nil {
+			t.Fatalf("error = %v", err)
+		}
+		if got := contents(msgs); !slices.Equal(got, rangeContents(11, 110)) {
+			t.Errorf("got %d msgs first %q last %q, want m11..m110", len(got), got[0], got[len(got)-1])
+		}
+	})
+	t.Run("after near the end returns the remainder", func(t *testing.T) {
+		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[139], 100)
+		if err != nil {
+			t.Fatalf("error = %v", err)
+		}
+		if got := contents(msgs); !slices.Equal(got, rangeContents(141, 150)) {
+			t.Errorf("got %q, want m141..m150", got)
+		}
+	})
+	t.Run("before returns the 100 immediately before, descending", func(t *testing.T) {
+		msgs, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[139], 100)
+		if err != nil {
+			t.Fatalf("error = %v", err)
+		}
+		want := rangeContents(40, 139)
+		slices.Reverse(want)
+		if got := contents(msgs); !slices.Equal(got, want) {
+			t.Errorf("got %d msgs first %q last %q, want m139..m40", len(got), got[0], got[len(got)-1])
+		}
+	})
+	t.Run("before near the start returns the remainder", func(t *testing.T) {
+		msgs, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[4], 100)
+		if err != nil {
+			t.Fatalf("error = %v", err)
+		}
+		if got := contents(msgs); !slices.Equal(got, []string{"m4", "m3", "m2", "m1"}) {
+			t.Errorf("got %q, want m4..m1", got)
+		}
+	})
+	t.Run("after newest is empty non-nil", func(t *testing.T) {
+		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[149], 100)
+		if err != nil || msgs == nil || len(msgs) != 0 {
+			t.Errorf("msgs = %#v err = %v, want empty non-nil", msgs, err)
+		}
+	})
+	t.Run("before first is empty non-nil", func(t *testing.T) {
+		msgs, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[0], 100)
+		if err != nil || msgs == nil || len(msgs) != 0 {
+			t.Errorf("msgs = %#v err = %v, want empty non-nil", msgs, err)
+		}
+	})
+}
+
+func TestQueryMessagesAfterBeforeShadowBan(t *testing.T) {
+	s := newTestDBStore(t)
+	owner := createTestUser(t, s, "owner")
+	troll := createTestUser(t, s, "troll")
+	fan := createTestUser(t, s, "fan")
+	room, roomID := createRoleTestRoom(t, s, owner, "r")
+	// 舊 → 新：f1 t1 f2 t2 f3 t3 f4
+	insertRawMessage(t, s, roomID, &fan, "f1")
+	insertRawMessage(t, s, roomID, &troll, "t1")
+	insertRawMessage(t, s, roomID, &fan, "f2")
+	insertRawMessage(t, s, roomID, &troll, "t2")
+	insertRawMessage(t, s, roomID, &fan, "f3")
+	insertRawMessage(t, s, roomID, &troll, "t3")
+	insertRawMessage(t, s, roomID, &fan, "f4")
+	mustChange(t, s, room, owner, troll, model.RoomRoleBanned)
+	all, err := s.QueryMessage(t.Context(), roomID, troll, 50) // troll 看得到全部（新 → 舊）
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := map[string]int64{}
+	for _, m := range all {
+		id[m.Content] = m.ID
+	}
+
+	t.Run("after hides banned and fills the limit", func(t *testing.T) {
+		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, 0, id["f1"], 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := contents(msgs); !slices.Equal(got, []string{"f2", "f3"}) {
+			t.Errorf("got %q, want [f2 f3]", got)
+		}
+	})
+	t.Run("before hides banned and fills the limit", func(t *testing.T) {
+		msgs, err := s.QueryMessagesBefore(t.Context(), roomID, 0, id["f4"], 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := contents(msgs); !slices.Equal(got, []string{"f3", "f2"}) {
+			t.Errorf("got %q, want [f3 f2]", got)
+		}
+	})
+	t.Run("banned viewer sees own messages in both directions", func(t *testing.T) {
+		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, troll, id["f1"], 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := contents(msgs); !slices.Equal(got, []string{"t1", "f2", "t2", "f3", "t3", "f4"}) {
+			t.Errorf("after = %q", got)
+		}
+		msgs, err = s.QueryMessagesBefore(t.Context(), roomID, troll, id["f4"], 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := contents(msgs); !slices.Equal(got, []string{"t3", "f3", "t2", "f2", "t1", "f1"}) {
+			t.Errorf("before = %q", got)
+		}
+	})
+}
+
+func TestMessageInRoom(t *testing.T) {
+	s := newTestDBStore(t)
+	owner := createTestUser(t, s, "owner")
+	roomA, idsA := seedMessages(t, s, owner, 1)
+	_, roomB := createRoleTestRoom(t, s, owner, "other")
+
+	cases := []struct {
+		name      string
+		room, msg int64
+		want      bool
+	}{
+		{"message in the room", roomA, idsA[0], true},
+		{"message of another room", roomB, idsA[0], false},
+		{"missing message id", roomA, idsA[0] + 1_000_000, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := s.MessageInRoom(t.Context(), tc.room, tc.msg)
+			if err != nil || got != tc.want {
+				t.Errorf("MessageInRoom = %v, %v, want %v, nil", got, err, tc.want)
+			}
+		})
+	}
 }

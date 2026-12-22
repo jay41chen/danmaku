@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/jay41chen/danmaku/server/internal/httpx"
@@ -30,7 +31,7 @@ type messagePublisher interface {
 // 這個 handler 需要的 use case 方法（為什麼定義在這裡見 ADR 0009）
 type messageUseCase interface {
 	Post(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, error)
-	History(ctx context.Context, roomPublicID string, viewerID int64) ([]model.Message, error)
+	History(ctx context.Context, roomPublicID string, viewerID int64, cursor model.HistoryCursor) ([]model.Message, error)
 }
 
 // 訊息 handler：只處理 HTTP，業務規則在 use case
@@ -58,11 +59,52 @@ func (h *MessageHandler) HandleGetRoomMessages(w http.ResponseWriter, r *http.Re
 	h.getMessages(w, r, r.PathValue("public_id"))
 }
 
-// 讀歷史訊息；use case 回的 error 翻成 404 / 500
+// 游標格式錯（兩個都帶、或數字不合法）時回這個；Code 跟 rooms 的 page token 一樣是 invalid_cursor
+var errMalformedHistoryCursor = &model.CodedError{Code: "invalid_cursor", Message: "after and before must be a positive message id, and only one of them"}
+
+// 游標的訊息不在這間房時回這個（拿別間房或已刪除訊息的游標）
+var errHistoryCursorNotInRoom = &model.CodedError{Code: "invalid_cursor", Message: "cursor message not found in this room"}
+
+// 解析 ?after= / ?before=：各是一個 > 0 的 int64 訊息 id，兩個不能同時出現
+// 用 Has 判斷有沒有帶：?after=（空字串）也算帶了，要回 400，不能當成沒帶
+// ok = false 表示格式不合法（呼叫端回 400 invalid_cursor）
+func parseHistoryCursor(r *http.Request) (cursor model.HistoryCursor, ok bool) {
+	q := r.URL.Query()
+	hasAfter, hasBefore := q.Has("after"), q.Has("before")
+	if hasAfter && hasBefore {
+		return cursor, false
+	}
+	parse := func(v string) (int64, bool) {
+		id, err := strconv.ParseInt(v, 10, 64)
+		// 只接受標準寫法（擋 +5、005）：同一個 cursor 只有一種 URL；先嚴格，之後要放寬不會弄壞 client（同兩個參數同時帶回 400 的原則）
+		return id, err == nil && id > 0 && strconv.FormatInt(id, 10) == v
+	}
+	if hasAfter {
+		id, ok := parse(q.Get("after"))
+		return model.HistoryCursor{Direction: model.HistoryAfter, ID: id}, ok
+	}
+	if hasBefore {
+		id, ok := parse(q.Get("before"))
+		return model.HistoryCursor{Direction: model.HistoryBefore, ID: id}, ok
+	}
+	return cursor, true
+}
+
+// 讀歷史訊息；use case 回的 error 翻成 400 / 404 / 500
 func (h *MessageHandler) getMessages(w http.ResponseWriter, r *http.Request, roomPublicID string) {
 	// 沒經過 OptionalAuth 或沒帶 token → ok = false、viewerID 是 0（訪客）
 	viewerID, _ := middleware.UserIDFromContext(r.Context())
-	msgs, err := h.messages.History(r.Context(), roomPublicID, viewerID)
+	// 格式錯的游標在這裡就擋，不用查 DB；即使房間不存在也是 400（不記 log：不把原始輸入寫進 log）
+	cursor, ok := parseHistoryCursor(r)
+	if !ok {
+		httpx.WriteCodedError(w, r, h.logger, http.StatusBadRequest, errMalformedHistoryCursor)
+		return
+	}
+	msgs, err := h.messages.History(r.Context(), roomPublicID, viewerID, cursor)
+	if errors.Is(err, model.ErrCursorNotInRoom) {
+		httpx.WriteCodedError(w, r, h.logger, http.StatusBadRequest, errHistoryCursorNotInRoom)
+		return
+	}
 	if errors.Is(err, model.ErrRoomNotFound) {
 		// 已刪除的房間也回 404（跟 HandleGetRoom 一樣）
 		httpx.WriteError(w, http.StatusNotFound, "room_not_found", "room not found")
@@ -74,7 +116,7 @@ func (h *MessageHandler) getMessages(w http.ResponseWriter, r *http.Request, roo
 		return
 	}
 
-	// 只有 200 才加（404 / 500 不加，不然錯誤回應會被 CDN 快取）
+	// 只有 200 才加（4xx / 5xx 不加，不然錯誤回應會被 CDN 快取）
 	// s-maxage 只對 CDN / 共用快取有作用，對瀏覽器沒有作用；TTL 1 秒是為了讓重連補撈拿得到剛發生的洞（同一秒內大量重連的人共用一份回應，不會一起打到 DB）
 	// 上限：快照最多舊 1 秒，所以接上 CDN 後，每次補撈最多可能漏最後約 1 秒；到時再決定補撈要不要繞過快取
 	// 現在 prod 前面沒有 CDN，這行沒有作用也沒有風險

@@ -13,7 +13,7 @@ import (
 	"github.com/jay41chen/danmaku/server/internal/textrule"
 )
 
-// GET 歷史訊息回幾則（最新的幾則，新到舊查出來再反轉成舊到新）
+// GET 歷史訊息一次最多回幾則（不論有沒有 cursor）
 // 重連後 client 靠這支補撈斷線期間的洞：100 則在熱門房間（約 50 則/秒）約涵蓋 2 秒
 // 不用 200：回應會到約 23 KB，本機實測 2,000 GET/s 時 p99 從 5ms 變 227ms
 // 匯出：這是 use case 擁有的規則，其他 package（例如 handler 測試）讀它，不自己再寫一份
@@ -36,6 +36,9 @@ type messageStore interface {
 	// 用 (userID, key) 找之前存過的訊息；found = false 表示沒有
 	FindMessageByKey(ctx context.Context, userID int64, key string) (msg model.Message, found bool, err error)
 	QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error)
+	QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, error)
+	QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, error)
+	MessageInRoom(ctx context.Context, roomID, messageID int64) (bool, error)
 	GetRoomByPublicID(ctx context.Context, publicID string) (model.Room, error)
 }
 
@@ -145,21 +148,48 @@ func (u *MessageUseCase) Post(ctx context.Context, roomPublicID string, userID i
 
 // 讀房間的歷史訊息（舊到新，最多 HistoryLimit 則）；公開，不用登入
 // viewerID 是看的人：0 = 訪客（user id 從 1 開始）；被 ban 的作者自己看得到自己的訊息，其他人看不到
-// error 帶步驟名稱（get room / query messages），房間不存在時 errors.Is(err, model.ErrRoomNotFound) 仍成立
+// cursor：HistoryNewest（零值）= 最新的一段；HistoryAfter = 緊接在該則之後的一段；HistoryBefore = 緊接在該則之前的一段
+// error 帶步驟名稱（get room / check cursor / query messages），房間不存在時 errors.Is(err, model.ErrRoomNotFound) 仍成立；
+// cursor 的訊息不在這間房時 errors.Is(err, model.ErrCursorNotInRoom) 成立
 // 用途：GET /rooms/{public_id}/messages
-func (u *MessageUseCase) History(ctx context.Context, roomPublicID string, viewerID int64) ([]model.Message, error) {
+func (u *MessageUseCase) History(ctx context.Context, roomPublicID string, viewerID int64, cursor model.HistoryCursor) ([]model.Message, error) {
 	// GET 分兩步：先用 public id 查房間拿內部 id，再查訊息（POST 則是 CreateMessage 內一次做完）
 	// 因為這個 API 每次進房才打一次；兩步之間房間剛好被刪的 race，
 	// 只會多回一次剛刪房間的歷史訊息，無害
+	// 房間查詢在游標檢查之前：房間不存在要回 404，不能被游標的 400 蓋掉
 	room, err := u.store.GetRoomByPublicID(ctx, roomPublicID)
 	if err != nil {
 		return nil, fmt.Errorf("get room: %w", err)
 	}
-	msgs, err := u.store.QueryMessage(ctx, room.ID, viewerID, HistoryLimit)
+
+	if cursor.HasCursor() {
+		// 游標必須是這間房的訊息：擋掉拿別間房（或已不存在）的舊游標；
+		// 沒有 race，因為 production 不會刪訊息（存在過就一直存在）
+		ok, err := u.store.MessageInRoom(ctx, room.ID, cursor.ID)
+		if err != nil {
+			return nil, fmt.Errorf("check cursor: %w", err)
+		}
+		if !ok {
+			return nil, fmt.Errorf("check cursor: %w", model.ErrCursorNotInRoom)
+		}
+	}
+
+	var msgs []model.Message
+	switch cursor.Direction {
+	case model.HistoryAfter:
+		// ASC 查出來就是舊到新，不用反轉
+		msgs, err = u.store.QueryMessagesAfter(ctx, room.ID, viewerID, cursor.ID, HistoryLimit)
+	case model.HistoryBefore:
+		msgs, err = u.store.QueryMessagesBefore(ctx, room.ID, viewerID, cursor.ID, HistoryLimit)
+		// DESC 才拿得到緊鄰的那一段；DB 出來是新到舊
+		slices.Reverse(msgs)
+	default:
+		msgs, err = u.store.QueryMessage(ctx, room.ID, viewerID, HistoryLimit)
+		// DB query出來的是新到舊
+		slices.Reverse(msgs)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("query messages: %w", err)
 	}
-	// DB query出來的是新到舊
-	slices.Reverse(msgs)
 	return msgs, nil
 }

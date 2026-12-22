@@ -18,3 +18,21 @@ type Message struct {
 	// 不是 DB 欄位，歷史訊息不會有
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
+
+type HistoryDirection int
+
+const (
+	HistoryNewest HistoryDirection = iota // 沒帶 cursor：最新的一段（零值）
+	HistoryAfter                          // id 之後
+	HistoryBefore                         // id 之前
+)
+
+// 歷史訊息的 cursor：方向＋訊息 id；用方向表示，型別上就不可能同時有 after 和 before；零值是「沒帶 cursor」
+// 跟 model.RoomCursor、model.RoleCursor 一樣放在 model，handler 不依賴 usecase（ADR 0009）
+type HistoryCursor struct {
+	Direction HistoryDirection
+	ID        int64 // Direction 是 HistoryNewest 時不用
+}
+
+// 有沒有帶 cursor（after / before）；HistoryNewest 沒有 id 要檢查
+func (c HistoryCursor) HasCursor() bool { return c.Direction != HistoryNewest }

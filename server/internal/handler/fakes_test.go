@@ -36,6 +36,14 @@ type fakeDBStore struct {
 	gotQueryViewer   int64  // spy：QueryMessage 收到的 viewer id（0 = 訪客）
 	queryMsgCalled   bool   // spy：QueryMessage 有沒有被呼叫（不能用 gotQueryRoomID == 0 判斷：零值 room 也會傳 0）
 	createMsgCalled  bool
+
+	// 歷史訊息的游標用
+	cursorInRoom     bool   // MessageInRoom 回傳值
+	cursorCheckErr   error  // MessageInRoom 回傳的 error
+	cursorCheckCalls int    // spy：MessageInRoom 被呼叫幾次
+	gotCursorMsgID   int64  // spy：MessageInRoom 收到的 message id
+	gotQueryKind     string // spy：最後呼叫的查詢："newest" / "before" / "after"
+	gotQueryCursorID int64  // spy：Before / After 收到的游標 id
 	// 不是 nil 時，CreateMessage 在回傳成功前先呼叫（test 用來模擬「INSERT 成功後 client 斷線」）
 	onCreateMessage func()
 
@@ -101,7 +109,28 @@ func (f *fakeDBStore) QueryMessage(ctx context.Context, roomID, viewerID int64, 
 	f.gotQueryRoomID = roomID
 	f.gotQueryLimit = limit
 	f.gotQueryViewer = viewerID
+	f.gotQueryKind = "newest"
 	return f.msgs, f.err
+}
+
+func (f *fakeDBStore) QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, error) {
+	f.queryMsgCalled = true
+	f.gotQueryRoomID, f.gotQueryViewer, f.gotQueryLimit = roomID, viewerID, limit
+	f.gotQueryKind, f.gotQueryCursorID = "before", beforeID
+	return f.msgs, f.err
+}
+
+func (f *fakeDBStore) QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, error) {
+	f.queryMsgCalled = true
+	f.gotQueryRoomID, f.gotQueryViewer, f.gotQueryLimit = roomID, viewerID, limit
+	f.gotQueryKind, f.gotQueryCursorID = "after", afterID
+	return f.msgs, f.err
+}
+
+func (f *fakeDBStore) MessageInRoom(ctx context.Context, roomID, messageID int64) (bool, error) {
+	f.cursorCheckCalls++
+	f.gotCursorMsgID = messageID
+	return f.cursorInRoom, f.cursorCheckErr
 }
 
 func (f *fakeDBStore) CreateMessage(ctx context.Context, roomPublicID string, userID int64, content string) (model.Message, bool, error) {

@@ -29,6 +29,15 @@ type fakeMessageStore struct {
 	gotLimit     int
 	gotViewerID  int64
 
+	// 游標
+	inRoom        bool // MessageInRoom 回傳值
+	inRoomErr     error
+	inRoomCalls   int
+	gotInRoomMsg  int64
+	gotInRoomRoom int64
+	queryKind     string // 最後呼叫的查詢："newest" / "before" / "after"
+	gotCursorID   int64
+
 	// 帶 key 的路徑
 	findMsg       model.Message
 	findFound     bool
@@ -63,7 +72,28 @@ func (f *fakeMessageStore) CreateMessage(ctx context.Context, roomPublicID strin
 func (f *fakeMessageStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error) {
 	f.queryCalls++
 	f.gotQueryRoom, f.gotLimit, f.gotViewerID = roomID, limit, viewerID
+	f.queryKind = "newest"
 	return f.msgs, f.queryErr
+}
+
+func (f *fakeMessageStore) QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, error) {
+	f.queryCalls++
+	f.gotQueryRoom, f.gotLimit, f.gotViewerID = roomID, limit, viewerID
+	f.queryKind, f.gotCursorID = "before", beforeID
+	return f.msgs, f.queryErr
+}
+
+func (f *fakeMessageStore) QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, error) {
+	f.queryCalls++
+	f.gotQueryRoom, f.gotLimit, f.gotViewerID = roomID, limit, viewerID
+	f.queryKind, f.gotCursorID = "after", afterID
+	return f.msgs, f.queryErr
+}
+
+func (f *fakeMessageStore) MessageInRoom(ctx context.Context, roomID, messageID int64) (bool, error) {
+	f.inRoomCalls++
+	f.gotInRoomRoom, f.gotInRoomMsg = roomID, messageID
+	return f.inRoom, f.inRoomErr
 }
 
 func (f *fakeMessageStore) GetRoomByPublicID(ctx context.Context, publicID string) (model.Room, error) {
@@ -219,7 +249,7 @@ func TestHistoryReversesAndPassesLimit(t *testing.T) {
 	}
 	uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
 
-	got, err := uc.History(context.Background(), "room", 0)
+	got, err := uc.History(context.Background(), "room", 0, model.HistoryCursor{})
 
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +267,7 @@ func TestHistoryPassesViewerID(t *testing.T) {
 		store := &fakeMessageStore{room: model.Room{ID: 9}}
 		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
 
-		if _, err := uc.History(context.Background(), "room", viewerID); err != nil {
+		if _, err := uc.History(context.Background(), "room", viewerID, model.HistoryCursor{}); err != nil {
 			t.Fatal(err)
 		}
 		if store.gotViewerID != viewerID {
@@ -251,7 +281,7 @@ func TestHistoryErrorsAreWrappedWithStep(t *testing.T) {
 		store := &fakeMessageStore{getRoomErr: model.ErrRoomNotFound}
 		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
 
-		_, err := uc.History(context.Background(), "room", 0)
+		_, err := uc.History(context.Background(), "room", 0, model.HistoryCursor{})
 
 		if !errors.Is(err, model.ErrRoomNotFound) {
 			t.Errorf("err = %v, want errors.Is ErrRoomNotFound", err)
@@ -268,7 +298,7 @@ func TestHistoryErrorsAreWrappedWithStep(t *testing.T) {
 		store := &fakeMessageStore{queryErr: cause}
 		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
 
-		_, err := uc.History(context.Background(), "room", 0)
+		_, err := uc.History(context.Background(), "room", 0, model.HistoryCursor{})
 
 		if !errors.Is(err, cause) {
 			t.Errorf("err = %v, want errors.Is cause", err)
@@ -387,6 +417,104 @@ func TestPostWithKey(t *testing.T) {
 		}
 		if store.createCalls != 1 || store.keyedCalls != 0 || store.findCalls != 0 {
 			t.Errorf("create %d / keyed %d / find %d, want 1/0/0", store.createCalls, store.keyedCalls, store.findCalls)
+		}
+	})
+}
+
+func TestHistoryCursor(t *testing.T) {
+	ctx := context.Background()
+	desc := []model.Message{{ID: 3}, {ID: 2}, {ID: 1}} // DB 的 DESC 結果
+	asc := []model.Message{{ID: 1}, {ID: 2}, {ID: 3}}  // DB 的 ASC 結果
+
+	t.Run("after uses the after query and does not reverse", func(t *testing.T) {
+		store := &fakeMessageStore{room: model.Room{ID: 9}, inRoom: true, msgs: slices.Clone(asc)}
+		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
+
+		got, err := uc.History(ctx, "room", 7, model.HistoryCursor{Direction: model.HistoryAfter, ID: 50})
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store.queryKind != "after" || store.gotCursorID != 50 || store.gotQueryRoom != 9 || store.gotViewerID != 7 || store.gotLimit != HistoryLimit {
+			t.Errorf("query = %s cursor %d room %d viewer %d limit %d, want after 50 9 7 %d",
+				store.queryKind, store.gotCursorID, store.gotQueryRoom, store.gotViewerID, store.gotLimit, HistoryLimit)
+		}
+		if store.gotInRoomRoom != 9 || store.gotInRoomMsg != 50 {
+			t.Errorf("MessageInRoom(%d, %d), want (9, 50)", store.gotInRoomRoom, store.gotInRoomMsg)
+		}
+		if len(got) != 3 || got[0].ID != 1 || got[2].ID != 3 {
+			t.Errorf("order = %+v, want 1,2,3", got)
+		}
+	})
+	t.Run("before uses the before query and reverses", func(t *testing.T) {
+		store := &fakeMessageStore{room: model.Room{ID: 9}, inRoom: true, msgs: slices.Clone(desc)}
+		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
+
+		got, err := uc.History(ctx, "room", 0, model.HistoryCursor{Direction: model.HistoryBefore, ID: 50})
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store.queryKind != "before" || store.gotCursorID != 50 || store.gotLimit != HistoryLimit {
+			t.Errorf("query = %s cursor %d limit %d, want before 50 %d", store.queryKind, store.gotCursorID, store.gotLimit, HistoryLimit)
+		}
+		if len(got) != 3 || got[0].ID != 1 || got[2].ID != 3 {
+			t.Errorf("order = %+v, want 1,2,3", got)
+		}
+	})
+	t.Run("no cursor uses newest query and skips the cursor check", func(t *testing.T) {
+		store := &fakeMessageStore{room: model.Room{ID: 9}, msgs: slices.Clone(desc)}
+		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
+
+		got, err := uc.History(ctx, "room", 0, model.HistoryCursor{})
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store.queryKind != "newest" || store.inRoomCalls != 0 {
+			t.Errorf("query = %s, MessageInRoom calls = %d, want newest / 0", store.queryKind, store.inRoomCalls)
+		}
+		if got[0].ID != 1 || got[2].ID != 3 {
+			t.Errorf("order = %+v, want 1,2,3", got)
+		}
+	})
+	for name, cursor := range map[string]model.HistoryCursor{"after": {Direction: model.HistoryAfter, ID: 50}, "before": {Direction: model.HistoryBefore, ID: 50}} {
+		t.Run(name+" cursor not in room returns ErrCursorNotInRoom without querying", func(t *testing.T) {
+			store := &fakeMessageStore{room: model.Room{ID: 9}, inRoom: false}
+			uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
+
+			_, err := uc.History(ctx, "room", 0, cursor)
+
+			if !errors.Is(err, model.ErrCursorNotInRoom) {
+				t.Errorf("err = %v, want errors.Is ErrCursorNotInRoom", err)
+			}
+			if store.queryCalls != 0 {
+				t.Errorf("messages queried %d times, want 0", store.queryCalls)
+			}
+		})
+	}
+	t.Run("cursor check error is wrapped", func(t *testing.T) {
+		cause := errors.New("db down")
+		store := &fakeMessageStore{room: model.Room{ID: 9}, inRoomErr: cause}
+		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
+
+		_, err := uc.History(ctx, "room", 0, model.HistoryCursor{Direction: model.HistoryAfter, ID: 1})
+
+		if !errors.Is(err, cause) || errors.Is(err, model.ErrCursorNotInRoom) {
+			t.Errorf("err = %v, want cause only", err)
+		}
+	})
+	t.Run("room not found takes precedence over the cursor check", func(t *testing.T) {
+		store := &fakeMessageStore{getRoomErr: model.ErrRoomNotFound, inRoom: false}
+		uc := NewMessageUseCase(store, &fakeMessageNotifier{}, &fakeMessageLimiter{})
+
+		_, err := uc.History(ctx, "room", 0, model.HistoryCursor{Direction: model.HistoryAfter, ID: 1})
+
+		if !errors.Is(err, model.ErrRoomNotFound) || errors.Is(err, model.ErrCursorNotInRoom) {
+			t.Errorf("err = %v, want ErrRoomNotFound only", err)
+		}
+		if store.inRoomCalls != 0 {
+			t.Errorf("MessageInRoom called %d times, want 0", store.inRoomCalls)
 		}
 	})
 }

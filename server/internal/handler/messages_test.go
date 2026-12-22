@@ -322,6 +322,165 @@ func TestCreateMessage(t *testing.T) {
 	})
 }
 
+func TestHandleGetRoomMessagesCursor(t *testing.T) {
+	serveQuery := func(h *MessageHandler, rawQuery string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/rooms/abcDEF12345/messages", nil)
+		req.URL.RawQuery = rawQuery
+		req.SetPathValue("public_id", "abcDEF12345")
+		rec := httptest.NewRecorder()
+		h.HandleGetRoomMessages(rec, req)
+		return rec
+	}
+	errorCode := func(t *testing.T, rec *httptest.ResponseRecorder) string {
+		t.Helper()
+		var body struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		return body.Error.Code
+	}
+
+	bad := map[string]string{
+		"after non-numeric":   "after=abc",
+		"after overflow":      "after=9223372036854775808",
+		"after negative":      "after=-5",
+		"after zero":          "after=0",
+		"after empty":         "after=",
+		"after float":         "after=1.5",
+		"before non-numeric":  "before=abc",
+		"before overflow":     "before=99999999999999999999",
+		"before negative":     "before=-1",
+		"before zero":         "before=0",
+		"before empty":        "before=",
+		"both present":        "after=1&before=2",
+		"after plus sign":     "after=%2B5", // 原始的 + 在 query 裡會被解成空白，要用 %2B 才真的送出 +
+		"after leading zero":  "after=005",
+		"before plus sign":    "before=%2B5",
+		"before leading zero": "before=007",
+	}
+	for name, q := range bad {
+		t.Run("400 "+name, func(t *testing.T) {
+			db := &fakeDBStore{room: model.Room{ID: 9}, cursorInRoom: true, msgs: []model.Message{}}
+			h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+			rec := serveQuery(h, q)
+
+			if rec.Code != http.StatusBadRequest || errorCode(t, rec) != "invalid_cursor" {
+				t.Errorf("status = %d, want 400 invalid_cursor", rec.Code)
+			}
+			if db.queryMsgCalled {
+				t.Error("messages queried, want not")
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("Cache-Control = %q on 400, want no-store", got)
+			}
+		})
+	}
+	t.Run("malformed cursor on missing room is still 400", func(t *testing.T) {
+		db := &fakeDBStore{getRoomErr: model.ErrRoomNotFound}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serveQuery(h, "after=abc")
+
+		if rec.Code != http.StatusBadRequest || errorCode(t, rec) != "invalid_cursor" {
+			t.Errorf("status = %d, want 400 invalid_cursor", rec.Code)
+		}
+	})
+	t.Run("valid cursor on missing room is 404", func(t *testing.T) {
+		db := &fakeDBStore{getRoomErr: model.ErrRoomNotFound}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serveQuery(h, "before=5")
+
+		if rec.Code != http.StatusNotFound || errorCode(t, rec) != "room_not_found" {
+			t.Errorf("status = %d, want 404 room_not_found", rec.Code)
+		}
+	})
+	t.Run("cursor not in room is 400", func(t *testing.T) {
+		db := &fakeDBStore{room: model.Room{ID: 9}, cursorInRoom: false}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serveQuery(h, "after=5")
+
+		if rec.Code != http.StatusBadRequest || errorCode(t, rec) != "invalid_cursor" {
+			t.Errorf("status = %d, want 400 invalid_cursor", rec.Code)
+		}
+		if db.queryMsgCalled {
+			t.Error("messages queried, want not")
+		}
+	})
+	t.Run("cursor check db error is 500", func(t *testing.T) {
+		db := &fakeDBStore{room: model.Room{ID: 9}, cursorCheckErr: errors.New("db down")}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serveQuery(h, "after=5")
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", rec.Code)
+		}
+	})
+	t.Run("after passes parsed cursor, keeps order, cache headers unchanged", func(t *testing.T) {
+		db := &fakeDBStore{room: model.Room{ID: 9}, cursorInRoom: true, msgs: []model.Message{{ID: 6}, {ID: 7}}}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serveQuery(h, "after=5")
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if db.gotCursorMsgID != 5 || db.gotQueryKind != "after" || db.gotQueryCursorID != 5 || db.gotQueryLimit != usecase.HistoryLimit {
+			t.Errorf("check %d, query %s %d limit %d, want 5 / after 5 / %d", db.gotCursorMsgID, db.gotQueryKind, db.gotQueryCursorID, db.gotQueryLimit, usecase.HistoryLimit)
+		}
+		var got []model.Message
+		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if len(got) != 2 || got[0].ID != 6 || got[1].ID != 7 {
+			t.Errorf("got %+v, want [6 7]", got)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "public, s-maxage=1" {
+			t.Errorf("Cache-Control = %q, want public, s-maxage=1", got)
+		}
+		if got := rec.Header().Get("Vary"); got != "Authorization" {
+			t.Errorf("Vary = %q, want Authorization", got)
+		}
+	})
+	t.Run("before passes parsed cursor and returns oldest first", func(t *testing.T) {
+		db := &fakeDBStore{room: model.Room{ID: 9}, cursorInRoom: true, msgs: []model.Message{{ID: 4}, {ID: 3}}}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serveQuery(h, "before=5")
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if db.gotQueryKind != "before" || db.gotQueryCursorID != 5 {
+			t.Errorf("query %s %d, want before 5", db.gotQueryKind, db.gotQueryCursorID)
+		}
+		var got []model.Message
+		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if len(got) != 2 || got[0].ID != 3 || got[1].ID != 4 {
+			t.Errorf("got %+v, want [3 4]", got)
+		}
+	})
+	t.Run("empty page is 200 []", func(t *testing.T) {
+		db := &fakeDBStore{room: model.Room{ID: 9}, cursorInRoom: true, msgs: []model.Message{}}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+
+		rec := serveQuery(h, "after=5")
+
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+			t.Errorf("status %d body %q, want 200 []", rec.Code, rec.Body.String())
+		}
+	})
+}
+
 func TestHandleGetRoomMessages(t *testing.T) {
 	serve := func(h *MessageHandler, publicID string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/rooms/"+publicID+"/messages", nil)

@@ -86,6 +86,9 @@ type messageStoreAPI interface {
 	CreateMessageWithKey(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, bool, bool, error)
 	FindMessageByKey(ctx context.Context, userID int64, key string) (model.Message, bool, error)
 	QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error)
+	QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, error)
+	QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, error)
+	MessageInRoom(ctx context.Context, roomID, messageID int64) (bool, error)
 	GetRoomByPublicID(ctx context.Context, publicID string) (model.Room, error)
 }
 

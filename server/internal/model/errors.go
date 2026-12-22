@@ -21,6 +21,9 @@ var (
 var (
 	// user 已被刪除，但他的 access token 還沒過期（stateless，撤不掉）
 	ErrMessageUserNotFound = errors.New("message user not found")
+
+	// cursor 的訊息不存在或不屬於這間房：handler 翻成 400 invalid_cursor
+	ErrCursorNotInRoom = errors.New("cursor not in room")
 )
 
 // --- room ---
