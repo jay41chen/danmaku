@@ -346,7 +346,7 @@
 - [x] **→ M14** Trusted proxy 收尾（client IP 不可偽造的前提）（2026-12-22）
   - 本機 server-1/2 直接開 port（5388/5389）可繞過 nginx 偽造 `X-Real-IP`：改成只綁 `127.0.0.1`（D12 A），區網連不到，自己仍可直接 curl 單台 server；代價是自己的電腦上仍繞得過 nginx。不選整個拿掉 `ports:`
   - Defense in depth：只有 `RemoteAddr` 是 trusted proxy 的 IP / CIDR 時才信任 header，其他來源退回 `RemoteAddr`（概念同 Gin `SetTrustedProxies`）→ 不做（D13 A）：Render 不知道 proxy 的 IP 範圍所以用不了，本機綁 `127.0.0.1` 後外部的洞已關；以後自己架 proxy 時再加
-- [ ] **→ M14** IPv6 限流 key 改用 /64 前綴（PLAUSIBLE，要看 Railway edge 會不會給 v6）：目前用完整位址，持有一個 /64 就能每次換 IP 繞過 IP 限流，可跟 trusted proxy 收尾一起做
+- [x] **→ M14** IPv6 限流 key 改用 /64 前綴（2026-12-22，`usecase/auth.go` 的 `ipRateLimitKey`）：以前用完整位址，持有一個 /64 就能每次換 IP 繞過 IP 限流。IPv4 不變，`::ffff:x.x.x.x` 先還原成 IPv4；`rate limited` 的 log 仍記完整 IP。已知限制：持有 /56 的人仍有 256 份額度；prod（Render）目前收不收得到 IPv6 還沒確認
 
 ## Android client
 
