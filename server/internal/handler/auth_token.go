@@ -11,7 +11,10 @@ import (
 // 用 refresh token 換一組新的（rotation：舊的作廢，回傳新的 refresh token）
 func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 	// 放在最前面：被擋的 IP 連 body 都不用 decode
-	ip := h.clientIP(r)
+	ip, ok := h.clientIP(w, r)
+	if !ok {
+		return
+	}
 	if err := h.auth.CheckRefreshIP(r.Context(), ip); err != nil {
 		if writeIfRateLimited(w, err) {
 			return
@@ -56,7 +59,7 @@ func (h *AuthHandler) writeRotateError(w http.ResponseWriter, r *http.Request, e
 	var dupUse *model.RefreshTokenDuplicateUseError
 	if errors.As(err, &dupUse) {
 		// 資安事件：記 Warn 方便追查是哪個帳號被盜、從哪來；不記 token 本身
-		// IP 用 httpx.ClientIP：RemoteAddr 在 nginx 後面只會是 nginx 的 IP
+		// IP 用 middleware.ClientIP 算好的值：RemoteAddr 在 nginx 後面只會是 nginx 的 IP
 		h.logger.WarnContext(r.Context(), "refresh token duplicate use detected, revoked all tokens of user",
 			"user_id", dupUse.UserID, "client_ip", ip)
 		httpx.WriteError(w, http.StatusUnauthorized, "invalid_refresh_token", "invalid refresh token")

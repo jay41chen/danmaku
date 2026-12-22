@@ -25,12 +25,17 @@ func logging(next http.Handler, logger *slog.Logger) http.Handler {
 		next.ServeHTTP(recorder, r)
 		code := recorder.StatusCode()
 		logLevel := determineLogLevel(code)
-		logger.Log(r.Context(), logLevel, "http request",
+		attrs := []any{
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", code,
 			"duration_ms", time.Since(start).Milliseconds(),
-		)
+		}
+		// 記完整 IP（不是限流用的 /64）才查得到來源；沒掛 ClientIP 時整個欄位不放，空字串會像是「查過但沒有」
+		if resolved, ok := ClientIPFromContext(r.Context()); ok {
+			attrs = append(attrs, "client_ip", resolved.IP)
+		}
+		logger.Log(r.Context(), logLevel, "http request", attrs...)
 	})
 }
 

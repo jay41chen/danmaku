@@ -36,11 +36,11 @@ func TestHandleRefresh(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newTestAuthHandler(&fakeDBStore{rotateUserID: 7, rotateErr: tc.rotateErr}, &fakeRateLimiter{}, "", testTokens)
+			h := newTestAuthHandler(&fakeDBStore{rotateUserID: 7, rotateErr: tc.rotateErr}, &fakeRateLimiter{}, testTokens)
 			req := httptest.NewRequest(tc.method, "/refresh", strings.NewReader(tc.body))
 			rec := httptest.NewRecorder()
 
-			h.HandleRefresh(rec, req)
+			serveWithClientIP(h.HandleRefresh, rec, req)
 
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d (body: %q)", rec.Code, tc.wantStatus, rec.Body.String())
@@ -50,11 +50,11 @@ func TestHandleRefresh(t *testing.T) {
 
 	t.Run("success returns new tokens and rotates by hash", func(t *testing.T) {
 		fake := &fakeDBStore{rotateUserID: 7}
-		h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", testTokens)
+		h := newTestAuthHandler(fake, &fakeRateLimiter{}, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/refresh", strings.NewReader(validBody))
 		rec := httptest.NewRecorder()
 
-		h.HandleRefresh(rec, req)
+		serveWithClientIP(h.HandleRefresh, rec, req)
 
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d (body: %q)", rec.Code, http.StatusOK, rec.Body.String())
@@ -78,11 +78,11 @@ func TestHandleRefresh(t *testing.T) {
 	// rotate 已 commit、簽 access token 失敗 → 500；client 拿舊的 refresh token 重送會落在 grace 內
 	t.Run("access token signing failure after rotate returns 500", func(t *testing.T) {
 		fake := &fakeDBStore{rotateUserID: 7}
-		h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", failingTokenIssuer{})
+		h := newTestAuthHandler(fake, &fakeRateLimiter{}, failingTokenIssuer{})
 		req := httptest.NewRequest(http.MethodPost, "/refresh", strings.NewReader(validBody))
 		rec := httptest.NewRecorder()
 
-		h.HandleRefresh(rec, req)
+		serveWithClientIP(h.HandleRefresh, rec, req)
 
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want %d (body: %q)", rec.Code, http.StatusInternalServerError, rec.Body.String())
@@ -99,11 +99,11 @@ func TestHandleRefresh(t *testing.T) {
 	t.Run("ip blocked", func(t *testing.T) {
 		fake := &fakeDBStore{rotateUserID: 7}
 		limiter := &fakeRateLimiter{blockKey: "rl:refresh:ip:192.0.2.1", retryAfter: time.Minute}
-		h := newTestAuthHandler(fake, limiter, "", testTokens)
+		h := newTestAuthHandler(fake, limiter, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/refresh", strings.NewReader(validBody))
 		rec := httptest.NewRecorder()
 
-		h.HandleRefresh(rec, req)
+		serveWithClientIP(h.HandleRefresh, rec, req)
 
 		if rec.Code != http.StatusTooManyRequests {
 			t.Errorf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
@@ -117,11 +117,11 @@ func TestHandleRefresh(t *testing.T) {
 	t.Run("limiter error fails open", func(t *testing.T) {
 		fake := &fakeDBStore{rotateUserID: 7}
 		limiter := &fakeRateLimiter{err: errors.New("redis down")}
-		h := newTestAuthHandler(fake, limiter, "", testTokens)
+		h := newTestAuthHandler(fake, limiter, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/refresh", strings.NewReader(validBody))
 		rec := httptest.NewRecorder()
 
-		h.HandleRefresh(rec, req)
+		serveWithClientIP(h.HandleRefresh, rec, req)
 
 		if rec.Code != http.StatusOK {
 			t.Errorf("status = %d, want %d (body: %q)", rec.Code, http.StatusOK, rec.Body.String())
@@ -151,12 +151,12 @@ func TestHandleRefreshLogging(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			h := newTestAuthHandler(&fakeDBStore{rotateUserID: 7, rotateErr: tc.rotateErr}, &fakeRateLimiter{}, "", testTokens)
+			h := newTestAuthHandler(&fakeDBStore{rotateUserID: 7, rotateErr: tc.rotateErr}, &fakeRateLimiter{}, testTokens)
 			h.logger = slog.New(slog.NewJSONHandler(&buf, nil))
 			req := httptest.NewRequest(http.MethodPost, "/refresh", strings.NewReader(body))
 			rec := httptest.NewRecorder()
 
-			h.HandleRefresh(rec, req)
+			serveWithClientIP(h.HandleRefresh, rec, req)
 
 			if rec.Code != http.StatusUnauthorized {
 				t.Errorf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
@@ -224,7 +224,7 @@ func TestHandleLogout(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeDBStore{revokeErr: tc.revokeErr}
-			h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", testTokens)
+			h := newTestAuthHandler(fake, &fakeRateLimiter{}, testTokens)
 			req := httptest.NewRequest(tc.method, "/logout", strings.NewReader(tc.body))
 			rec := httptest.NewRecorder()
 

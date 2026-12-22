@@ -57,7 +57,7 @@ const (
 	ClientIPFallbackUnparsable = "unparsable" // 有設定 header 也有值，但不是合法的單一 IP
 )
 
-// ClientIP 回傳用來做限流的 client IP，以及是否退回了 RemoteAddr
+// ClientIP 回傳用來做限流和記 log 的 client IP，以及是否退回了 RemoteAddr
 // trustedHeaderKey 是要信任的 header 名稱（例如 "X-Real-IP"）：
 //   - 只有在前面有我們自己的 proxy 會「覆蓋」這個 header 時才能設定，否則 client 可以偽造
 //   - 空字串代表不信任任何 header，只用 TCP 連線對端的位址（不算異常，fallback 回 ""）

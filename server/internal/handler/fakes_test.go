@@ -256,10 +256,10 @@ var testTokens = func() *auth.TokenIssuer {
 
 // auth handler test 的組裝：use case 和 handler 共用同一組 fake，
 // 這樣 test 看到的 spy（allowKeys / resetKeys / gotTokenHash …）不分是哪一層呼叫的
-func newTestAuthHandler(db *fakeDBStore, limiter *fakeRateLimiter, trustedHeaderKey string, tokens interface {
+func newTestAuthHandler(db *fakeDBStore, limiter *fakeRateLimiter, tokens interface {
 	IssueAccessToken(userID int64) (token string, expiresIn time.Duration, err error)
 }) *AuthHandler {
-	return NewAuthHandler(usecase.NewAuthUseCase(db, limiter, tokens), trustedHeaderKey)
+	return NewAuthHandler(usecase.NewAuthUseCase(db, limiter, tokens))
 }
 
 // 一定簽失敗的 issuer：真的 HS256 不會失敗，只能用 fake 走到這條路

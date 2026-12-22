@@ -45,11 +45,11 @@ func TestHandleRegister(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeDBStore{createErr: tc.createErr}
-			h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", testTokens)
+			h := newTestAuthHandler(fake, &fakeRateLimiter{}, testTokens)
 			req := httptest.NewRequest(tc.method, "/register", strings.NewReader(tc.body))
 			rec := httptest.NewRecorder()
 
-			h.HandleRegister(rec, req)
+			serveWithClientIP(h.HandleRegister, rec, req)
 
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d (body: %q)", rec.Code, tc.wantStatus, rec.Body.String())
@@ -63,11 +63,11 @@ func TestHandleRegister(t *testing.T) {
 	// 成功的 case 要多驗 response body 和存進去的 hash，形狀不同，單獨寫
 	t.Run("success returns 201 and stores hash", func(t *testing.T) {
 		fake := &fakeDBStore{createID: 7}
-		h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", testTokens)
+		h := newTestAuthHandler(fake, &fakeRateLimiter{}, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(validBody))
 		rec := httptest.NewRecorder()
 
-		h.HandleRegister(rec, req)
+		serveWithClientIP(h.HandleRegister, rec, req)
 
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("status = %d, want %d (body: %q)", rec.Code, http.StatusCreated, rec.Body.String())
@@ -128,11 +128,11 @@ func TestHandleLogin(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeDBStore{user: tc.user, getErr: tc.getErr}
-			h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", testTokens)
+			h := newTestAuthHandler(fake, &fakeRateLimiter{}, testTokens)
 			req := httptest.NewRequest(tc.method, "/login", strings.NewReader(tc.body))
 			rec := httptest.NewRecorder()
 
-			h.HandleLogin(rec, req)
+			serveWithClientIP(h.HandleLogin, rec, req)
 
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d (body: %q)", rec.Code, tc.wantStatus, rec.Body.String())
@@ -145,11 +145,11 @@ func TestHandleLogin(t *testing.T) {
 
 	t.Run("success returns 200 with access token and stored username", func(t *testing.T) {
 		fake := &fakeDBStore{user: stored}
-		h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", testTokens)
+		h := newTestAuthHandler(fake, &fakeRateLimiter{}, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body("jay", password)))
 		rec := httptest.NewRecorder()
 
-		h.HandleLogin(rec, req)
+		serveWithClientIP(h.HandleLogin, rec, req)
 
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d (body: %q)", rec.Code, http.StatusOK, rec.Body.String())
@@ -183,11 +183,11 @@ func TestHandleLogin(t *testing.T) {
 	// 存 refresh token 失敗 = server 的錯：跟簽 access token 失敗一樣，不算登入成功
 	t.Run("refresh token store failure returns 500 without reset or refund", func(t *testing.T) {
 		limiter := &fakeRateLimiter{}
-		h := newTestAuthHandler(&fakeDBStore{user: stored, createTokenErr: errors.New("db down")}, limiter, "", testTokens)
+		h := newTestAuthHandler(&fakeDBStore{user: stored, createTokenErr: errors.New("db down")}, limiter, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body("jay", password)))
 		rec := httptest.NewRecorder()
 
-		h.HandleLogin(rec, req)
+		serveWithClientIP(h.HandleLogin, rec, req)
 
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -242,11 +242,11 @@ func TestHandleLoginRateLimit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newTestAuthHandler(&fakeDBStore{user: stored}, tc.limiter, "", testTokens)
+			h := newTestAuthHandler(&fakeDBStore{user: stored}, tc.limiter, testTokens)
 			req := httptest.NewRequest(tc.method, "/login", strings.NewReader(tc.body))
 			rec := httptest.NewRecorder()
 
-			h.HandleLogin(rec, req)
+			serveWithClientIP(h.HandleLogin, rec, req)
 
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d (body: %q)", rec.Code, tc.wantStatus, rec.Body.String())
@@ -283,11 +283,11 @@ func TestHandleLoginRateLimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			limiter := &fakeRateLimiter{}
 			db := &fakeDBStore{user: stored}
-			h := newTestAuthHandler(db, limiter, "", testTokens)
+			h := newTestAuthHandler(db, limiter, testTokens)
 			req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"`+username+`","password":"`+password+`"}`))
 			rec := httptest.NewRecorder()
 
-			h.HandleLogin(rec, req)
+			serveWithClientIP(h.HandleLogin, rec, req)
 
 			if rec.Code != http.StatusBadRequest {
 				t.Errorf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -311,11 +311,11 @@ func TestHandleLoginRateLimit(t *testing.T) {
 	t.Run("ip blocked beats invalid username", func(t *testing.T) {
 		limiter := &fakeRateLimiter{blockKey: ipKey, retryAfter: 30 * time.Second}
 		db := &fakeDBStore{user: stored}
-		h := newTestAuthHandler(db, limiter, "", testTokens)
+		h := newTestAuthHandler(db, limiter, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"`+strings.Repeat("a", 1000)+`","password":"`+password+`"}`))
 		rec := httptest.NewRecorder()
 
-		h.HandleLogin(rec, req)
+		serveWithClientIP(h.HandleLogin, rec, req)
 
 		if rec.Code != http.StatusTooManyRequests {
 			t.Errorf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
@@ -331,11 +331,11 @@ func TestHandleLoginRateLimit(t *testing.T) {
 	// 簽 token 失敗 = server 的錯：回 500，而且不算登入成功（不 Reset 帳號、不退還 IP）
 	t.Run("token issue failure returns 500 without reset or refund", func(t *testing.T) {
 		limiter := &fakeRateLimiter{}
-		h := newTestAuthHandler(&fakeDBStore{user: stored}, limiter, "", failingTokenIssuer{})
+		h := newTestAuthHandler(&fakeDBStore{user: stored}, limiter, failingTokenIssuer{})
 		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 
-		h.HandleLogin(rec, req)
+		serveWithClientIP(h.HandleLogin, rec, req)
 
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -345,15 +345,15 @@ func TestHandleLoginRateLimit(t *testing.T) {
 		}
 	})
 
-	// 有設定要信任的 header 時，IP 的 key 要用 header 的值（確認 trustedHeaderKey 有接到 httpx.ClientIP）
+	// 有設定要信任的 header 時，IP 的 key 要用 header 的值（確認 middleware.ClientIP 算的值有接到限流 key）
 	t.Run("ip from trusted header", func(t *testing.T) {
 		limiter := &fakeRateLimiter{}
-		h := newTestAuthHandler(&fakeDBStore{user: stored}, limiter, "X-Real-IP", testTokens)
+		h := newTestAuthHandler(&fakeDBStore{user: stored}, limiter, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body))
 		req.Header.Set("X-Real-IP", "1.2.3.4")
 		rec := httptest.NewRecorder()
 
-		h.HandleLogin(rec, req)
+		serveWithTrustedHeader("X-Real-IP", h.HandleLogin, rec, req)
 
 		if len(limiter.allowKeys) == 0 || limiter.allowKeys[0] != "rl:login:ip:1.2.3.4" {
 			t.Errorf("Allow keys = %q, want first %q", limiter.allowKeys, "rl:login:ip:1.2.3.4")
@@ -370,11 +370,11 @@ func TestHandleRegisterRateLimit(t *testing.T) {
 	t.Run("ip blocked", func(t *testing.T) {
 		fake := &fakeDBStore{createID: 7}
 		limiter := &fakeRateLimiter{blockKey: ipKey, retryAfter: time.Hour}
-		h := newTestAuthHandler(fake, limiter, "", testTokens)
+		h := newTestAuthHandler(fake, limiter, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(validBody))
 		rec := httptest.NewRecorder()
 
-		h.HandleRegister(rec, req)
+		serveWithClientIP(h.HandleRegister, rec, req)
 
 		if rec.Code != http.StatusTooManyRequests {
 			t.Errorf("status = %d, want %d (body: %q)", rec.Code, http.StatusTooManyRequests, rec.Body.String())
@@ -391,11 +391,11 @@ func TestHandleRegisterRateLimit(t *testing.T) {
 	t.Run("limiter error fails closed", func(t *testing.T) {
 		fake := &fakeDBStore{createID: 7}
 		limiter := &fakeRateLimiter{err: errors.New("redis down")}
-		h := newTestAuthHandler(fake, limiter, "", testTokens)
+		h := newTestAuthHandler(fake, limiter, testTokens)
 		req := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(validBody))
 		rec := httptest.NewRecorder()
 
-		h.HandleRegister(rec, req)
+		serveWithClientIP(h.HandleRegister, rec, req)
 
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("status = %d, want %d (body: %q)", rec.Code, http.StatusServiceUnavailable, rec.Body.String())
@@ -435,11 +435,11 @@ func TestAuthRateLimitBeforeDecode(t *testing.T) {
 			badBody := bb.body
 			t.Run(tc.name+" ip blocked with malformed body "+bb.label, func(t *testing.T) {
 				limiter := &fakeRateLimiter{blockKey: tc.ipKey, retryAfter: 30 * time.Second}
-				h := newTestAuthHandler(&fakeDBStore{}, limiter, "", testTokens)
+				h := newTestAuthHandler(&fakeDBStore{}, limiter, testTokens)
 				req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(badBody))
 				rec := httptest.NewRecorder()
 
-				tc.handle(h)(rec, req)
+				serveWithClientIP(tc.handle(h), rec, req)
 
 				if rec.Code != http.StatusTooManyRequests {
 					t.Errorf("status = %d, want %d (body: %q)", rec.Code, http.StatusTooManyRequests, rec.Body.String())
@@ -454,11 +454,11 @@ func TestAuthRateLimitBeforeDecode(t *testing.T) {
 
 			t.Run(tc.name+" malformed body counts against ip "+bb.label, func(t *testing.T) {
 				limiter := &fakeRateLimiter{}
-				h := newTestAuthHandler(&fakeDBStore{}, limiter, "", testTokens)
+				h := newTestAuthHandler(&fakeDBStore{}, limiter, testTokens)
 				req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(badBody))
 				rec := httptest.NewRecorder()
 
-				tc.handle(h)(rec, req)
+				serveWithClientIP(tc.handle(h), rec, req)
 
 				if rec.Code != http.StatusBadRequest {
 					t.Errorf("status = %d, want %d (body: %q)", rec.Code, http.StatusBadRequest, rec.Body.String())
@@ -494,7 +494,7 @@ func TestHandleMe(t *testing.T) {
 
 	t.Run("returns current user", func(t *testing.T) {
 		fake := &fakeDBStore{userByID: model.User{ID: userID, Username: "jay", PasswordHash: "secret-hash"}}
-		h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", testTokens)
+		h := newTestAuthHandler(fake, &fakeRateLimiter{}, testTokens)
 
 		rec := serveMe(t, h, userID)
 
@@ -516,7 +516,7 @@ func TestHandleMe(t *testing.T) {
 	})
 
 	t.Run("deleted user returns same 401 as RequireAuth", func(t *testing.T) {
-		h := newTestAuthHandler(&fakeDBStore{getByIDErr: model.ErrUserNotFound}, &fakeRateLimiter{}, "", testTokens)
+		h := newTestAuthHandler(&fakeDBStore{getByIDErr: model.ErrUserNotFound}, &fakeRateLimiter{}, testTokens)
 
 		rec := serveMe(t, h, userID)
 
@@ -537,7 +537,7 @@ func TestHandleMe(t *testing.T) {
 	})
 
 	t.Run("db error returns 500", func(t *testing.T) {
-		h := newTestAuthHandler(&fakeDBStore{getByIDErr: errors.New("db down")}, &fakeRateLimiter{}, "", testTokens)
+		h := newTestAuthHandler(&fakeDBStore{getByIDErr: errors.New("db down")}, &fakeRateLimiter{}, testTokens)
 
 		rec := serveMe(t, h, userID)
 
@@ -549,7 +549,7 @@ func TestHandleMe(t *testing.T) {
 	// handler 沒經過 RequireAuth（route 註冊錯）：fail closed 回 500，不查 DB
 	t.Run("missing user id in context returns 500", func(t *testing.T) {
 		fake := &fakeDBStore{}
-		h := newTestAuthHandler(fake, &fakeRateLimiter{}, "", testTokens)
+		h := newTestAuthHandler(fake, &fakeRateLimiter{}, testTokens)
 		req := httptest.NewRequest(http.MethodGet, "/me", nil)
 		rec := httptest.NewRecorder()
 
@@ -572,12 +572,12 @@ func TestHandleMe(t *testing.T) {
 func TestAuthHandlerClientIPFallback(t *testing.T) {
 	const body = `{"username":"jay","password":"kq7vz2mx"}`
 
-	send := func(h *AuthHandler, headerKey, headerValue string) {
+	send := func(h *AuthHandler, trustedHeaderKey, headerKey, headerValue string) {
 		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body))
 		if headerKey != "" {
 			req.Header.Set(headerKey, headerValue)
 		}
-		h.HandleLogin(httptest.NewRecorder(), req)
+		serveWithTrustedHeader(trustedHeaderKey, h.HandleLogin, httptest.NewRecorder(), req)
 	}
 	warnCount := func(buf *bytes.Buffer) int {
 		return strings.Count(buf.String(), "client ip header unusable")
@@ -585,12 +585,12 @@ func TestAuthHandlerClientIPFallback(t *testing.T) {
 
 	t.Run("misconfigured header warns once and counts every request", func(t *testing.T) {
 		var buf bytes.Buffer
-		h := newTestAuthHandler(&fakeDBStore{}, &fakeRateLimiter{}, "X-Real-IP", testTokens)
+		h := newTestAuthHandler(&fakeDBStore{}, &fakeRateLimiter{}, testTokens)
 		h.logger = slog.New(slog.NewJSONHandler(&buf, nil))
 		before := promtest.ClientIPFallbackCount(httpx.ClientIPFallbackUnparsable)
 
-		send(h, "X-Real-IP", "1.2.3.4, 10.0.0.5")
-		send(h, "X-Real-IP", "1.2.3.4, 10.0.0.5")
+		send(h, "X-Real-IP", "X-Real-IP", "1.2.3.4, 10.0.0.5")
+		send(h, "X-Real-IP", "X-Real-IP", "1.2.3.4, 10.0.0.5")
 
 		if got := warnCount(&buf); got != 1 {
 			t.Errorf("warn count = %d, want 1 (log: %s)", got, buf.String())
@@ -602,13 +602,13 @@ func TestAuthHandlerClientIPFallback(t *testing.T) {
 
 	t.Run("header not configured has no warn and no count", func(t *testing.T) {
 		var buf bytes.Buffer
-		h := newTestAuthHandler(&fakeDBStore{}, &fakeRateLimiter{}, "", testTokens)
+		h := newTestAuthHandler(&fakeDBStore{}, &fakeRateLimiter{}, testTokens)
 		h.logger = slog.New(slog.NewJSONHandler(&buf, nil))
 		beforeMissing := promtest.ClientIPFallbackCount(httpx.ClientIPFallbackMissing)
 		beforeUnparsable := promtest.ClientIPFallbackCount(httpx.ClientIPFallbackUnparsable)
 
-		send(h, "X-Real-IP", "garbage")
-		send(h, "", "")
+		send(h, "", "X-Real-IP", "garbage")
+		send(h, "", "", "")
 
 		if got := warnCount(&buf); got != 0 {
 			t.Errorf("warn count = %d, want 0", got)
@@ -625,15 +625,59 @@ func TestAuthHandlerClientIPFallback(t *testing.T) {
 // client 斷線：limiter 回 Canceled（request ctx 已取消）→ 499，不能被當成 limiter 壞掉的 503
 func TestHandleLoginClientCanceledReturns499(t *testing.T) {
 	limiter := &fakeRateLimiter{err: fmt.Errorf("rate limit check: %w", context.Canceled)}
-	h := newTestAuthHandler(&fakeDBStore{}, limiter, "", testTokens)
+	h := newTestAuthHandler(&fakeDBStore{}, limiter, testTokens)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"jay","password":"kq7vz2mx"}`)).WithContext(ctx)
 	rec := httptest.NewRecorder()
 
-	h.HandleLogin(rec, req)
+	serveWithClientIP(h.HandleLogin, rec, req)
 
 	if rec.Code != httpx.StatusClientClosedRequest {
 		t.Errorf("status = %d, want %d (body: %q)", rec.Code, httpx.StatusClientClosedRequest, rec.Body.String())
+	}
+}
+
+// auth handler 要從 context 拿 client IP，直接呼叫 handler 的 test 用這兩個補上 middleware
+func serveWithClientIP(handle http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
+	serveWithTrustedHeader("", handle, w, r)
+}
+
+// 同上，但指定要信任的 client IP header
+func serveWithTrustedHeader(trustedHeaderKey string, handle http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
+	middleware.ClientIP(trustedHeaderKey)(handle).ServeHTTP(w, r)
+}
+
+// 沒掛 ClientIP middleware 是設定錯誤：回 500，不能拿空 IP 去問限流（所有人會共用一個 bucket）
+func TestAuthHandlerWithoutClientIPMiddleware(t *testing.T) {
+	cases := []struct {
+		name   string
+		path   string
+		body   string
+		handle func(h *AuthHandler) http.HandlerFunc
+	}{
+		{"login", "/login", `{"username":"jay","password":"kq7vz2mx"}`, func(h *AuthHandler) http.HandlerFunc { return h.HandleLogin }},
+		{"register", "/register", `{"username":"jay","password":"kq7vz2mx"}`, func(h *AuthHandler) http.HandlerFunc { return h.HandleRegister }},
+		{"refresh", "/refresh", `{"refresh_token":"x"}`, func(h *AuthHandler) http.HandlerFunc { return h.HandleRefresh }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			limiter := &fakeRateLimiter{}
+			h := newTestAuthHandler(&fakeDBStore{}, limiter, testTokens)
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			rec := httptest.NewRecorder()
+
+			tc.handle(h)(rec, req)
+
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("status = %d, want %d (body: %q)", rec.Code, http.StatusInternalServerError, rec.Body.String())
+			}
+			if got := decodeErrorBody(t, rec).Code; got != "internal_error" {
+				t.Errorf("code = %q, want %q", got, "internal_error")
+			}
+			if len(limiter.allowKeys) != 0 {
+				t.Errorf("Allow keys = %q, want none", limiter.allowKeys)
+			}
+		})
 	}
 }

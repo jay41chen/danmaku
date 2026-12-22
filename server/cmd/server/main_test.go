@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/jay41chen/danmaku/server/internal/handler"
 	"github.com/jay41chen/danmaku/server/internal/loadtiming"
+	"github.com/jay41chen/danmaku/server/internal/logging"
 	"github.com/jay41chen/danmaku/server/internal/pgstore"
 	"github.com/jay41chen/danmaku/server/internal/prometheus/promtest"
 	"github.com/jay41chen/danmaku/server/internal/redisstore"
@@ -44,7 +47,7 @@ func newTestMux() *http.ServeMux {
 		rooms:    handler.NewRoomHandler(nil),
 		roles:    handler.NewRoleHandler(nil),
 		health:   handler.NewHealthHandler(healthyDB{}, healthyRedis{}),
-		auth:     handler.NewAuthHandler(nil, ""),
+		auth:     handler.NewAuthHandler(nil),
 		ws:       handler.NewWebsocketHandler(nil, nil, nil, nil),
 	})
 	return mux
@@ -253,7 +256,7 @@ func TestRoutes(t *testing.T) {
 // 有人在 HttpMetrics 和 mux 之間插了會複製 request 的 middleware（會讓全部變 unmatched）
 // metric 是全域的、跨 test 累加，所以只比 before/after 的差值
 func TestServiceHandlerMetricsUseRoutePattern(t *testing.T) {
-	h := serviceHandler(newTestMux(), nil)
+	h := serviceHandler(newTestMux(), nil, "")
 
 	tests := []struct {
 		name       string
@@ -327,6 +330,31 @@ func TestServiceHandlerMetricsUseRoutePattern(t *testing.T) {
 			t.Errorf("duration sample count delta for {other, unmatched} = %d, want 1", got)
 		}
 	})
+}
+
+// 守「接線」：真 chain 的 access log 同時帶 request_id 和 client_ip
+// （ClientIP 不能害 route pattern 變 unmatched，由上面的 TestServiceHandlerMetricsUseRoutePattern 守）
+func TestServiceHandlerAccessLogHasRequestIDAndClientIP(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	// request_id 是 ContextHandler 從 context 補上的，跟 prod 一樣要包這層
+	slog.SetDefault(slog.New(logging.NewContextHandler(slog.NewJSONHandler(&buf, nil))))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	// serviceHandler 建立時就抓 slog.Default()，要在 SetDefault 之後呼叫
+	h := serviceHandler(newTestMux(), nil, "X-Real-IP")
+	req := httptest.NewRequest(http.MethodGet, "/healthcheck", nil)
+	req.Header.Set("X-Real-IP", "203.0.113.7")
+	req.Header.Set("X-Request-ID", "req-abc")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	var line map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+		t.Fatalf("want exactly one JSON log line, got %q: %v", buf.String(), err)
+	}
+	if line["msg"] != "http request" || line["request_id"] != "req-abc" || line["client_ip"] != "203.0.113.7" {
+		t.Errorf("access log = %q, want http request with request_id=req-abc client_ip=203.0.113.7", buf.String())
+	}
 }
 
 type fakeLimiter struct {

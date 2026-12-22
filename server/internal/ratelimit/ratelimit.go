@@ -27,7 +27,7 @@ type Rule struct {
 }
 
 // 限流用的 Redis key：rl:<規則>:<值>，例如 rl:login:username:jay
-// value 決定「按什麼分開數」：傳 IP 就是每個 IP 一個計數器，傳 username 就是每個帳號一個
+// value 決定「按什麼分開數」：傳 IP 就是每個 IP 一個計數器（IPv6 要先縮成 /64，見 usecase 的 ipRateLimitKey），傳 username 就是每個帳號一個
 func (rule Rule) Key(value string) string {
 	return "rl:" + rule.Name + ":" + value
 }
@@ -48,7 +48,7 @@ type Limiter interface {
 // 所以 err 非 nil 的情況有兩種：fail closed 的規則（ErrRateLimiterUnavailable），或 client 取消
 // 沒出錯時 err 一定是 nil
 // （login 一條規則擋住就直接回；POST /rooms/{public_id}/messages 兩條都要問，取比較長的等待時間）
-// logAttrs 附加在「被擋」的 warn log 上（例如 HTTP 層傳 "remote_addr", r.RemoteAddr）
+// logAttrs 附加在「被擋」的 warn log 上（例如 HTTP 層傳 "client_ip", ip）
 func Check(ctx context.Context, limiter Limiter, logger *slog.Logger, rule Rule, value string, logAttrs ...any) (allowed bool, retryAfter time.Duration, err error) {
 	key := rule.Key(value)
 	allowCtx, cancel := context.WithTimeout(ctx, checkTimeout)

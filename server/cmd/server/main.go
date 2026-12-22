@@ -62,7 +62,7 @@ func main() {
 		rooms:    handler.NewRoomHandler(roomUseCase),
 		roles:    handler.NewRoleHandler(usecase.NewRoleUseCase(db, handler.NewRoomNotifier(resyncPub))),
 		health:   handler.NewHealthHandler(db, redis),
-		auth:     handler.NewAuthHandler(authUseCase, cfg.ClientIPHeader),
+		auth:     handler.NewAuthHandler(authUseCase),
 		ws:       wsHandler,
 	})
 	// 全站共用的 worker，依「能不能安全重啟」選策略（ADR 0023）：
@@ -76,7 +76,7 @@ func main() {
 	go supervise.Restart(context.Background(), slog.Default(), "presence", func(context.Context) { wsHandler.StartPresence(redis) })
 	startCleanupJobs(context.Background(), slog.Default(), db)
 
-	startServer(mux, cfg.Port, cfg.CORSOrigins, wsHandler.CloseAll)
+	startServer(mux, cfg.Port, cfg.CORSOrigins, cfg.ClientIPHeader, wsHandler.CloseAll)
 }
 
 // 訊息 use case / notifier 需要的三個依賴；型別是 usecase 的 messageStore、handler 的 messagePublisher、ratelimit.Limiter 的超集合，
@@ -217,14 +217,14 @@ func initRedis(redisURL string) *redisstore.RedisStore {
 	return redisStore
 }
 
-// 限流要用的 client IP 從哪裡讀。只能設成「最前面那層 trusted proxy 會覆蓋」的 header，
-// 否則 client 可以自己偽造（docker-compose：nginx；Railway：edge proxy，兩邊都是 X-Real-IP）
+// 限流和 access log（client_ip）要用的 client IP 從哪裡讀。只能設成「最前面那層 trusted proxy 會覆蓋」的 header，
+// 否則 client 可以自己偽造（docker-compose：nginx，用 X-Real-IP；prod 是 Render，用 True-Client-IP）
 // 沒設不算設定錯誤（config 不擋），只在啟動時提醒
 func logClientIPHeader(header string) {
 	if header == "" {
 		// 不 fail fast：本機直接 go run（前面沒有 proxy）時 RemoteAddr 就是對的
-		// 但在 proxy 後面忘了設，RemoteAddr 會是 proxy 的 IP，所有人共用同一個限流計數
-		slog.Warn("CLIENT_IP_HEADER not set, rate limiting uses RemoteAddr; behind a proxy all clients share one limit")
+		// 但在 proxy 後面忘了設，RemoteAddr 會是 proxy 的 IP，所有人共用同一個限流計數，access log 的 client_ip 也都是 proxy
+		slog.Warn("CLIENT_IP_HEADER not set, rate limiting and access log client_ip use RemoteAddr; behind a proxy all clients share one limit and are logged with the proxy IP")
 		return
 	}
 	slog.Info("client ip from header", "header", header)
@@ -340,15 +340,17 @@ func registerRoutes(mux *http.ServeMux, tokens middleware.AccessTokenParser, h a
 }
 
 // prod 和 test 共用的 middleware chain：test 走這裡，才測得到跟 prod 一樣的順序
-// 順序限制：HttpMetrics 和 mux 中間不能有會複製 request 的 middleware（r.WithContext，例如 RequestID）
+// 順序限制：HttpMetrics 和 mux 中間不能有會複製 request 的 middleware（r.WithContext，例如 RequestID、ClientIP）
 // mux 是把 r.Pattern 寫進「它拿到的那個 *Request」，中間被複製的話 HttpMetrics 讀到的是 ""，全部變成 unmatched
 // 第一個在最外層（Chain 從後往前包）。位置理由：
 // - RequestID 最外層：後面所有 log（含 RecoverPanic 的 panic log）才帶得到 request_id
+// - ClientIP 在 Logging 外層：Logging 讀的是自己拿到的 request 的 context，放內層就讀不到 client_ip；它也會複製 request，所以一定要在 HttpMetrics 外層
 // - RecoverPanic 在 Logging / HttpMetrics 內層：panic 在這裡被接住（response 還沒送出才寫 500），外層才記得到這個 request 和實際送出的 status；放外層的話 panic 會穿過它們，這個 request 不會被記錄
-func serviceHandler(mux *http.ServeMux, origins []string) http.Handler {
+func serviceHandler(mux *http.ServeMux, origins []string, trustedHeaderKey string) http.Handler {
 	return middleware.Chain(
 		mux,
 		middleware.RequestID,
+		middleware.ClientIP(trustedHeaderKey),
 		middleware.Logging(slog.Default()),
 		middleware.HttpMetrics,
 		middleware.RecoverPanic,
@@ -357,12 +359,12 @@ func serviceHandler(mux *http.ServeMux, origins []string) http.Handler {
 }
 
 // origins 已經由 config.Load 用 middleware.ParseOrigins 解析、檢查過
-func startServer(mux *http.ServeMux, port string, origins []string, onClose func(context.Context)) {
+func startServer(mux *http.ServeMux, port string, origins []string, trustedHeaderKey string, onClose func(context.Context)) {
 
 	// 建立SERVER
 	server := http.Server{
 		Addr:    ":" + port,
-		Handler: serviceHandler(mux, origins),
+		Handler: serviceHandler(mux, origins, trustedHeaderKey),
 		// net/http 執行期間自己的錯誤（外層 panic、重複 WriteHeader、TLS/accept 失敗）走這裡，
 		// middleware 攔不到。不設的話會經由 slog.SetDefault 以 INFO 輸出，這裡改成 ERROR
 		ErrorLog: slog.NewLogLogger(
