@@ -112,8 +112,7 @@ func (h *RoomHandler) HandleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "create room failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "create room failed", err)
 		return
 	}
 
@@ -129,8 +128,7 @@ func (h *RoomHandler) HandleGetRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "get room failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "get room failed", err)
 		return
 	}
 
@@ -169,8 +167,7 @@ func (h *RoomHandler) listPopularRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "list popular rooms failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "list popular rooms failed", err)
 		return
 	}
 
@@ -219,8 +216,7 @@ func (h *RoomHandler) listRooms(w http.ResponseWriter, r *http.Request, userID *
 
 	rooms, next, err := h.rooms.ListRooms(r.Context(), userID, after, limit)
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "list rooms failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "list rooms failed", err)
 		return
 	}
 
@@ -232,8 +228,7 @@ func (h *RoomHandler) listRooms(w http.ResponseWriter, r *http.Request, userID *
 	if next != nil {
 		token, err := encodePageToken(*next)
 		if err != nil {
-			h.logger.ErrorContext(r.Context(), "encode page token failed", "error", err)
-			httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			httpx.WriteUnexpectedError(w, r, h.logger, "encode page token failed", err)
 			return
 		}
 		resp.NextPageToken = token

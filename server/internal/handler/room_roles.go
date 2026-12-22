@@ -176,8 +176,7 @@ func (h *RoleHandler) writeRoleError(w http.ResponseWriter, r *http.Request, err
 	case errors.Is(err, model.ErrInvalidRole):
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_role", "invalid role")
 	default:
-		h.logger.ErrorContext(r.Context(), logMsg, "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, logMsg, err)
 	}
 }
 
@@ -240,8 +239,7 @@ func (h *RoleHandler) HandleListRoles(w http.ResponseWriter, r *http.Request) {
 	if next != nil {
 		token, err := encodeRoleToken(*next)
 		if err != nil {
-			h.logger.ErrorContext(r.Context(), "encode page token failed", "error", err)
-			httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			httpx.WriteUnexpectedError(w, r, h.logger, "encode page token failed", err)
 			return
 		}
 		resp.NextPageToken = token

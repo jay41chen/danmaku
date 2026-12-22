@@ -16,9 +16,8 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		if writeIfRateLimited(w, err) {
 			return
 		}
-		// CheckRefreshIP 只會回 RateLimitedError（refresh 規則 fail open）；萬一不是，當系統錯誤
-		h.logger.ErrorContext(r.Context(), "refresh failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		// CheckRefreshIP 會回 RateLimitedError（refresh 規則 fail open），或 client 取消（context.Canceled，走 WriteUnexpectedError 變 499）；其他一律當系統錯誤
+		httpx.WriteUnexpectedError(w, r, h.logger, "refresh failed", err)
 		return
 	}
 
@@ -63,8 +62,7 @@ func (h *AuthHandler) writeRotateError(w http.ResponseWriter, r *http.Request, e
 		httpx.WriteError(w, http.StatusUnauthorized, "invalid_refresh_token", "invalid refresh token")
 		return
 	}
-	h.logger.ErrorContext(r.Context(), "refresh failed", "error", err)
-	httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	httpx.WriteUnexpectedError(w, r, h.logger, "refresh failed", err)
 }
 
 // 只作廢這一個 refresh token（這台裝置登出）
@@ -79,8 +77,7 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.auth.Logout(r.Context(), req.RefreshToken); err != nil {
 		// DB 壞了要回 500：回 204 的話 client 以為登出了，token 其實還有效
-		h.logger.ErrorContext(r.Context(), "logout failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "logout failed", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

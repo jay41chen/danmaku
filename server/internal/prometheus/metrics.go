@@ -48,7 +48,7 @@ var (
 	rateLimiterErrorsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "rate_limiter_errors_total",
-			Help: "Total number of rate limiter errors (Redis failure or timeout), whether the request was then allowed or rejected",
+			Help: "Total number of rate limiter errors (Redis failure or timeout), whether the request was then allowed or rejected; a check canceled by the client is not counted",
 		},
 		[]string{"rule"},
 	)
@@ -148,7 +148,7 @@ func WorkerPanic(worker string) {
 	workerPanicsTotal.WithLabelValues(worker).Inc()
 }
 
-// 限流器（Redis）出錯或超時；不管之後是放行（fail open）還是擋下（fail closed）都會計
+// 限流器（Redis）出錯或超時；不管之後是放行（fail open）還是擋下（fail closed）都會計；client 取消（model.CanceledByClient）不計
 func RateLimiterError(rule string) {
 	rateLimiterErrorsTotal.WithLabelValues(rule).Inc()
 }

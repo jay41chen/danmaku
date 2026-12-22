@@ -111,8 +111,7 @@ func (h *MessageHandler) getMessages(w http.ResponseWriter, r *http.Request, roo
 		return
 	}
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "get messages failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "get messages failed", err)
 		return
 	}
 
@@ -185,8 +184,7 @@ func (h *MessageHandler) createMessage(w http.ResponseWriter, r *http.Request, r
 		httpx.WriteUnauthorized(w)
 		return
 	case err != nil:
-		h.logger.ErrorContext(r.Context(), "create message failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "create message failed", err)
 		return
 	}
 

@@ -1,6 +1,7 @@
 package pgstore
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -476,5 +477,18 @@ func TestMessageInRoom(t *testing.T) {
 				t.Errorf("MessageInRoom = %v, %v, want %v, nil", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// request ctx 取消時，查詢回的錯誤要能 errors.Is(context.Canceled)：handler 靠它判斷是 client 斷線（499）
+func TestQueryMessageCanceledContext(t *testing.T) {
+	s := newTestDBStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := s.QueryMessage(ctx, legacyRoomID, 0, 50)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("QueryMessage with canceled ctx error = %T %v, want errors.Is context.Canceled", err, err)
 	}
 }

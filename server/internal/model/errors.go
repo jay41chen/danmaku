@@ -4,6 +4,7 @@ package model
 // store 負責把 DB 專屬的錯誤（pgx.ErrNoRows、SQLSTATE）翻成這些，caller 不需要知道底層用哪種 DB
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -117,4 +118,13 @@ type RateLimitedError struct {
 
 func (e *RateLimitedError) Error() string {
 	return fmt.Sprintf("rate limited, retry after %v", e.RetryAfter)
+}
+
+// 判斷這個錯誤是不是「client 自己斷線 / 取消」造成的，ctx 要傳 request 的 context
+// 兩個條件缺一不可：
+//   - 只看 ctx.Err()：ctx 剛好被取消的同時，DB 可能真的出了別的錯，會被誤吞成 client 取消
+//   - 只看 errors.Is(err, context.Canceled)：server 內部自己 cancel 的 context
+//     （例如程式自己用 context.WithCancel 開出去再 cancel 的子 context）也會是這個錯誤，但 request ctx 還活著，不是 client 的問題
+func CanceledByClient(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && errors.Is(err, context.Canceled)
 }

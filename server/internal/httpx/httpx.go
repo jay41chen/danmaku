@@ -134,3 +134,21 @@ func WriteCodedError(w http.ResponseWriter, r *http.Request, logger *slog.Logger
 	logger.ErrorContext(r.Context(), "error without code passed to WriteCodedError", "error", err)
 	WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 }
+
+// client 在我們回應之前就斷線時記的狀態碼：nginx 的慣例（google.rpc 的 CANCELLED 也對應到它）
+// client 已經不在了，這個回應不會被收到，只是讓 access log 和 metric 分得出「client 取消」和「server 壞了」
+// 這就是 model.CanceledByClient 對應的狀態碼（名字跟著 nginx，log / func 說的「client canceled」是同一件事）
+const StatusClientClosedRequest = 499
+
+// handler 遇到「非預期錯誤」的統一出口：記 log 並回 500
+// 例外：client 自己取消 request（CanceledByClient）不是 server 的錯，記 Info 並回 499，不要吵到 ERROR 告警
+// msg 是 log 訊息；真正的 err 只進 log，不回給 client
+func WriteUnexpectedError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, msg string, err error) {
+	if model.CanceledByClient(r.Context(), err) {
+		logger.InfoContext(r.Context(), msg, "error", err, "reason", "client canceled")
+		WriteError(w, StatusClientClosedRequest, "client_closed_request", "client closed request")
+		return
+	}
+	logger.ErrorContext(r.Context(), msg, "error", err)
+	WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+}

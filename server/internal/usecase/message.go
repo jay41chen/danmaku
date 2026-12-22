@@ -102,12 +102,14 @@ func (u *MessageUseCase) Post(ctx context.Context, roomPublicID string, userID i
 	// 只回短的 client 馬上重試又會被另一條擋
 	value := strconv.FormatInt(userID, 10)
 	burstOK, burstRetry, burstErr := ratelimit.Check(ctx, u.limiter, u.logger, MessageBurstRule, value)
-	sustainOK, sustainRetry, sustainErr := ratelimit.Check(ctx, u.limiter, u.logger, MessageSustainRule, value)
-	// 只有 FailClosed 的規則會回 err（現在訊息的規則都是 fail open，所以不會發生）；
-	// 原樣往上回，handler 翻成 503，不要被當成 429
+	// err 只有兩種來源：FailClosed 的規則（現在訊息的規則都是 fail open，所以不會發生），或 client 取消；
+	// 原樣往上回：ErrRateLimiterUnavailable → handler 503；client 取消 → 包著 context.Canceled，handler 走 499；兩種都不能被當成 429
+	// burst 出錯就直接回，不問 sustain：err 代表沒有允許 / 擋下的答案，也就沒有 Retry-After 可比；
+	// 還能省一次 Redis 呼叫，client 取消時也少一行重複的 INFO log
 	if burstErr != nil {
 		return model.Message{}, burstErr
 	}
+	sustainOK, sustainRetry, sustainErr := ratelimit.Check(ctx, u.limiter, u.logger, MessageSustainRule, value)
 	if sustainErr != nil {
 		return model.Message{}, sustainErr
 	}

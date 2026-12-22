@@ -4,6 +4,7 @@ package ratelimit
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -42,6 +43,9 @@ type Limiter interface {
 // 問 limiter 這條規則放不放行；被擋時回傳還要等多久（Retry-After 用）
 // 這裡負責 fail open / fail closed、記 log、累計 metric；回不回 429 由呼叫端決定
 // limiter 出錯或超時：rule.FailClosed 時回 (false, 0, model.ErrRateLimiterUnavailable)，否則 fail open 回 (true, 0, nil)
+// 例外：client 自己取消 request（ctx 已取消、錯誤是 context.Canceled）時，不管規則是哪種都回 (false, 0, err)，
+// err 包著 context.Canceled，呼叫端會把它當 client 取消處理（499）；這不算 limiter 壞掉，不記 metric、不記 ERROR
+// 所以 err 非 nil 的情況有兩種：fail closed 的規則（ErrRateLimiterUnavailable），或 client 取消
 // 沒出錯時 err 一定是 nil
 // （login 一條規則擋住就直接回；POST /rooms/{public_id}/messages 兩條都要問，取比較長的等待時間）
 // logAttrs 附加在「被擋」的 warn log 上（例如 HTTP 層傳 "remote_addr", r.RemoteAddr）
@@ -52,6 +56,12 @@ func Check(ctx context.Context, limiter Limiter, logger *slog.Logger, rule Rule,
 	allowed, retryAfter, err = limiter.Allow(allowCtx, key, rule.Limit, rule.Window)
 	// 直接遇到limiter error
 	if err != nil {
+		// client 取消（用 request 的 ctx 判斷，不是 allowCtx）：不是 limiter 的錯
+		if model.CanceledByClient(ctx, err) {
+			logger.InfoContext(ctx, "rate limit check canceled by client",
+				"rule", rule.Name, "key", key, "error", err)
+			return false, 0, fmt.Errorf("rate limit check: %w", err)
+		}
 		prom.RateLimiterError(rule.Name)
 		if rule.FailClosed {
 			// fail closed：limiter（Redis）壞掉時擋下，不讓攻擊者趁限流失效無限猜密碼

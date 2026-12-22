@@ -110,9 +110,8 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		if writeIfRateLimited(w, err) {
 			return
 		}
-		// CheckRegisterIP 只會回 RateLimitedError 或 ErrRateLimiterUnavailable；萬一不是，當系統錯誤
-		h.logger.ErrorContext(r.Context(), "register failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		// CheckRegisterIP 會回 RateLimitedError、ErrRateLimiterUnavailable，或 client 取消（context.Canceled，走 WriteUnexpectedError 變 499）；其他一律當系統錯誤
+		httpx.WriteUnexpectedError(w, r, h.logger, "register failed", err)
 		return
 	}
 
@@ -133,8 +132,7 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		// 只記 err，不能記 req.Password（use case 的 error 也不含密碼）
-		h.logger.ErrorContext(r.Context(), "register failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "register failed", err)
 		return
 	}
 
@@ -153,9 +151,8 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		if writeIfRateLimited(w, err) {
 			return
 		}
-		// CheckLoginIP 只會回 RateLimitedError 或 ErrRateLimiterUnavailable；萬一不是，當系統錯誤
-		h.logger.ErrorContext(r.Context(), "login failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		// CheckLoginIP 會回 RateLimitedError、ErrRateLimiterUnavailable，或 client 取消（context.Canceled，走 WriteUnexpectedError 變 499）；其他一律當系統錯誤
+		httpx.WriteUnexpectedError(w, r, h.logger, "login failed", err)
 		return
 	}
 
@@ -174,8 +171,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_credentials", msgInvalidCredentials)
 		return
 	case err != nil:
-		h.logger.ErrorContext(r.Context(), "login failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "login failed", err)
 		return
 	}
 
@@ -218,8 +214,7 @@ func (h *AuthHandler) HandleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "get user by id failed", "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		httpx.WriteUnexpectedError(w, r, h.logger, "get user by id failed", err)
 		return
 	}
 

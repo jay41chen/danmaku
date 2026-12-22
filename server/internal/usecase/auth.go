@@ -85,26 +85,26 @@ func NewAuthUseCase(store authStore, limiter authLimiter, tokens tokenIssuer) *A
 	}
 }
 
-// 註冊前先問這個 IP 的限流；被擋回 *model.RateLimitedError；limiter 壞掉且規則 fail closed 回 model.ErrRateLimiterUnavailable；否則 nil
+// 註冊前先問這個 IP 的限流；被擋回 *model.RateLimitedError；limiter 壞掉且規則 fail closed 回 model.ErrRateLimiterUnavailable；client 取消回包著 context.Canceled 的 error（handler 走 499）；否則 nil
 // 在 bcrypt 之前擋，不讓攻擊者讓 server 做白工；用途：POST /register 最前面（decode body 之前）
 func (u *AuthUseCase) CheckRegisterIP(ctx context.Context, ip string) error {
 	return u.checkIP(ctx, RegisterIPRule, ip)
 }
 
-// 登入前先問這個 IP 的限流；被擋回 *model.RateLimitedError；limiter 壞掉且規則 fail closed 回 model.ErrRateLimiterUnavailable；否則 nil
+// 登入前先問這個 IP 的限流；被擋回 *model.RateLimitedError；limiter 壞掉且規則 fail closed 回 model.ErrRateLimiterUnavailable；client 取消回包著 context.Canceled 的 error（handler 走 499）；否則 nil
 // 放在 decode body 之前：被擋的 IP 連 body 都不用 decode；格式錯誤的請求也算這個 IP 的一次失敗（不 Refund）
 // 用途：POST /login 最前面
 func (u *AuthUseCase) CheckLoginIP(ctx context.Context, ip string) error {
 	return u.checkIP(ctx, LoginIPRule, ip)
 }
 
-// refresh 前先問這個 IP 的限流；被擋回 *model.RateLimitedError，否則 nil（refresh 規則 fail open：limiter 壞掉時放行，已登入的人不受 Redis 影響）
+// refresh 前先問這個 IP 的限流；被擋回 *model.RateLimitedError；client 取消回包著 context.Canceled 的 error（handler 走 499），否則 nil（refresh 規則 fail open：limiter 壞掉時放行，已登入的人不受 Redis 影響）
 // 放在 decode body 之前，理由同 CheckLoginIP；用途：POST /refresh 最前面
 func (u *AuthUseCase) CheckRefreshIP(ctx context.Context, ip string) error {
 	return u.checkIP(ctx, RefreshIPRule, ip)
 }
 
-// 問 IP 規則放不放行（limiter 壞掉時照規則 fail open / fail closed，後者回 model.ErrRateLimiterUnavailable）；log 帶 client_ip（HTTP 層的 RemoteAddr 在 nginx 後面只會是 nginx 的 IP）
+// 問 IP 規則放不放行（limiter 壞掉時照規則 fail open / fail closed，後者回 model.ErrRateLimiterUnavailable；client 取消回包著 context.Canceled 的 error，handler 走 499）；log 帶 client_ip（HTTP 層的 RemoteAddr 在 nginx 後面只會是 nginx 的 IP）
 func (u *AuthUseCase) checkIP(ctx context.Context, rule ratelimit.Rule, ip string) error {
 	allowed, retryAfter, err := ratelimit.Check(ctx, u.limiter, u.logger, rule, ip, "client_ip", ip)
 	if err != nil {

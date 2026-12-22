@@ -2,8 +2,10 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -618,4 +620,20 @@ func TestAuthHandlerClientIPFallback(t *testing.T) {
 			t.Errorf("unparsable count = %v, want %v", got, beforeUnparsable)
 		}
 	})
+}
+
+// client 斷線：limiter 回 Canceled（request ctx 已取消）→ 499，不能被當成 limiter 壞掉的 503
+func TestHandleLoginClientCanceledReturns499(t *testing.T) {
+	limiter := &fakeRateLimiter{err: fmt.Errorf("rate limit check: %w", context.Canceled)}
+	h := newTestAuthHandler(&fakeDBStore{}, limiter, "", testTokens)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"jay","password":"kq7vz2mx"}`)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	h.HandleLogin(rec, req)
+
+	if rec.Code != httpx.StatusClientClosedRequest {
+		t.Errorf("status = %d, want %d (body: %q)", rec.Code, httpx.StatusClientClosedRequest, rec.Body.String())
+	}
 }

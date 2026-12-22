@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -314,5 +315,85 @@ func TestResetAndRefundTimeoutWithinBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// client 取消（request ctx 已取消、limiter 回 Canceled）：不是 limiter 的錯，不記 metric / ERROR，fail open / closed 都回 err
+func TestCheckCanceledByClient(t *testing.T) {
+	for _, failClosed := range []bool{true, false} {
+		name := "fail open"
+		if failClosed {
+			name = "fail closed"
+		}
+		t.Run(name, func(t *testing.T) {
+			rule := Rule{Name: "test:canceled:" + name, Limit: 5, Window: time.Minute, FailClosed: failClosed}
+			l := &fakeLimiter{err: fmt.Errorf("redis: %w", context.Canceled)}
+			logger, buf := newBufLogger()
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			before := promtest.RateLimiterErrorCount(rule.Name)
+
+			ok, retry, err := Check(ctx, l, logger, rule, "v")
+
+			if ok || retry != 0 || !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v / %v / %v, want false / 0 / error wrapping context.Canceled", ok, retry, err)
+			}
+			if errors.Is(err, model.ErrRateLimiterUnavailable) {
+				t.Errorf("err = %v, must not be ErrRateLimiterUnavailable", err)
+			}
+			if got := promtest.RateLimiterErrorCount(rule.Name); got != before {
+				t.Errorf("error metric = %v, want unchanged %v", got, before)
+			}
+			if strings.Contains(buf.String(), "level=ERROR") {
+				t.Errorf("unexpected ERROR log %q", buf.String())
+			}
+		})
+	}
+}
+
+// 非 client 取消的 limiter 錯誤：維持原本行為（fail open 放行 / fail closed 擋下），記 metric 與 ERROR log
+// 兩個情況：(a) request ctx 還活著但錯誤包著 Canceled（不是 client 取消的），(b) request ctx 已取消但錯誤不是 Canceled
+func TestCheckNotClientCancelKeepsOriginalBehavior(t *testing.T) {
+	canceledCtx := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	cases := []struct {
+		name string
+		ctx  context.Context
+		err  error
+	}{
+		{"live ctx, Canceled error", context.Background(), fmt.Errorf("redis: %w", context.Canceled)},
+		{"canceled ctx, other error", canceledCtx(), errors.New("redis down")},
+	}
+	for _, tc := range cases {
+		for _, failClosed := range []bool{false, true} {
+			mode := "fail open"
+			if failClosed {
+				mode = "fail closed"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				rule := Rule{Name: "test:notcancel:" + tc.name + ":" + mode, Limit: 5, Window: time.Minute, FailClosed: failClosed}
+				logger, buf := newBufLogger()
+				before := promtest.RateLimiterErrorCount(rule.Name)
+
+				ok, retry, err := Check(tc.ctx, &fakeLimiter{err: tc.err}, logger, rule, "v")
+
+				if failClosed {
+					if ok || retry != 0 || !errors.Is(err, model.ErrRateLimiterUnavailable) {
+						t.Errorf("got %v / %v / %v, want false / 0 / ErrRateLimiterUnavailable", ok, retry, err)
+					}
+				} else if !ok || retry != 0 || err != nil {
+					t.Errorf("got %v / %v / %v, want true / 0 / nil", ok, retry, err)
+				}
+				if got := promtest.RateLimiterErrorCount(rule.Name); got != before+1 {
+					t.Errorf("error metric = %v, want %v", got, before+1)
+				}
+				if !strings.Contains(buf.String(), "level=ERROR") {
+					t.Errorf("log %q missing ERROR", buf.String())
+				}
+			})
+		}
 	}
 }

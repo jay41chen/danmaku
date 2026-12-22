@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -196,6 +197,27 @@ func TestPostLimiterErrorFailsOpen(t *testing.T) {
 	}
 	if store.createCalls != 1 {
 		t.Errorf("store calls = %d, want 1", store.createCalls)
+	}
+}
+
+// burst 就出錯（client 取消）：直接回，不再問 sustain，也不碰 store
+func TestPostBurstErrorSkipsSustain(t *testing.T) {
+	store := &fakeMessageStore{created: model.Message{ID: 1}}
+	lim := &fakeMessageLimiter{err: fmt.Errorf("redis: %w", context.Canceled)}
+	uc := NewMessageUseCase(store, &fakeMessageNotifier{}, lim)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := uc.Post(ctx, "room", 7, "hi", "")
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want wrapping context.Canceled", err)
+	}
+	if len(lim.keys) != 1 {
+		t.Errorf("Allow calls = %v, want exactly 1", lim.keys)
+	}
+	if store.createCalls != 0 {
+		t.Errorf("store calls = %d, want 0", store.createCalls)
 	}
 }
 

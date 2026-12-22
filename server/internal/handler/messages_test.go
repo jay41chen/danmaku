@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -636,6 +637,22 @@ func TestHandleGetRoomMessages(t *testing.T) {
 		}
 		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 			t.Errorf("Cache-Control = %q on 500, want no-store", got)
+		}
+	})
+	// client 斷線：request ctx 已取消、store 回 Canceled → 499（不是 500）
+	t.Run("client canceled returns 499", func(t *testing.T) {
+		db := &fakeDBStore{room: model.Room{ID: 9}, err: fmt.Errorf("query messages: %w", context.Canceled)}
+		h := newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest(http.MethodGet, "/rooms/abcDEF12345/messages", nil).WithContext(ctx)
+		req.SetPathValue("public_id", "abcDEF12345")
+		rec := httptest.NewRecorder()
+
+		h.HandleGetRoomMessages(rec, req)
+
+		if rec.Code != httpx.StatusClientClosedRequest {
+			t.Errorf("status = %d, want %d", rec.Code, httpx.StatusClientClosedRequest)
 		}
 	})
 	// 空房間：非 nil 的空 slice 會編成 []；不是 null（client 不用特別處理）

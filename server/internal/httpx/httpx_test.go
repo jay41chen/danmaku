@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -221,4 +222,56 @@ func TestWriteCodedError(t *testing.T) {
 			t.Errorf("log = %s, want ERROR entry containing the real error", buf.String())
 		}
 	})
+}
+
+func TestWriteUnexpectedError(t *testing.T) {
+	canceledCtx := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	cases := []struct {
+		name       string
+		ctx        context.Context
+		err        error
+		wantStatus int
+		wantLevel  string
+		wantCode   string
+	}{
+		// client 斷線：ctx 已取消 + 錯誤是 Canceled → 499 / INFO
+		{"client canceled", canceledCtx(), fmt.Errorf("query: %w", context.Canceled), 499, "INFO", "client_closed_request"},
+		// 兩個條件缺一不可：ctx 取消但錯誤是別的（可能是真的 DB 錯）
+		{"ctx canceled but unrelated error", canceledCtx(), errors.New("conn closed"), 500, "ERROR", "internal_error"},
+		// request ctx 還活著：server 內部自己 cancel，不是 client 的問題
+		{"ctx alive with Canceled error", context.Background(), fmt.Errorf("query: %w", context.Canceled), 500, "ERROR", "internal_error"},
+		{"ctx alive with DeadlineExceeded", context.Background(), context.DeadlineExceeded, 500, "ERROR", "internal_error"},
+		{"ordinary error", context.Background(), errors.New("db down"), 500, "ERROR", "internal_error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&buf, nil))
+			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(tc.ctx)
+			rec := httptest.NewRecorder()
+
+			WriteUnexpectedError(rec, req, logger, "something failed", tc.err)
+
+			if rec.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if !strings.Contains(rec.Body.String(), `"code":"`+tc.wantCode+`"`) {
+				t.Errorf("body = %q, want code %q", rec.Body.String(), tc.wantCode)
+			}
+			out := buf.String()
+			if !strings.Contains(out, `"level":"`+tc.wantLevel+`"`) || !strings.Contains(out, `"msg":"something failed"`) {
+				t.Errorf("log = %s, want %s entry 'something failed'", out, tc.wantLevel)
+			}
+			if tc.wantLevel == "INFO" && strings.Contains(out, `"level":"ERROR"`) {
+				t.Errorf("log = %s, want no ERROR entry", out)
+			}
+			if tc.wantStatus == 500 && rec.Body.String() != internalErrorBody {
+				t.Errorf("body = %q, want %q", rec.Body.String(), internalErrorBody)
+			}
+		})
+	}
 }
