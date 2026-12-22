@@ -6,7 +6,7 @@
 
 | | 已完成 | 下一步 |
 |---|---|---|
-| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；下一個是 M11 大表加 index 用 `CONCURRENTLY` |
+| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)），下一個是 M12 歷史 API cursor |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
 | Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | 整理專案（refactor）；Backlog：持久 outbox、多則同時傳送 |
 
@@ -38,7 +38,7 @@
 
 | Milestone | 方向 | 內容 | 為什麼排這裡 |
 |---|---|---|---|
-| M11 | 資料與 API | 大表加 index 改用 `CREATE INDEX CONCURRENTLY`（W6） | 小；M12 要加 index，先把做法定下來 |
+| M11 ✅ | 資料與 API | 大表加 index 改用 `CREATE INDEX CONCURRENTLY`（W6；2026-12-22 完成，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)） | 小；M12 要加 index，先把做法定下來 |
 | M12 | 資料與 API | 歷史 API cursor：`?since=<time>`（推論要新 index `(room_id, created_at)`，開工先用 `EXPLAIN` 驗）＋ `?before=<id>` 往上捲 | M13 要用 |
 | M13 | 可靠性與即時性 | `resync` 帶 since、client 撈那段期間（server＋web＋Android） | 依賴 M12 |
 | M14 | 安全 | Trusted proxy 收尾、IPv6 限流 key 改 /64、access log 補 `client_ip` | 限流認得出 client IP 的前提 |
@@ -51,9 +51,11 @@
 
 先不排：Refresh token 改 HttpOnly cookie、接 CDN（要自訂網域）；prod 重跑 `resync-spike`（prod 不打）；刪帳號時區分匿名（還沒有刪帳號功能）；web / Android 的 client 項目留在 Backlog
 
-### M11 大表加 index 用 CONCURRENTLY
+### M11 大表加 index 用 CONCURRENTLY ✅
 
-- 細項見 W6
+- 2026-12-22 完成：只有又大又一直被寫入的表（目前是 `messages`）用 `CONCURRENTLY`，一份 migration 只放一句、up 不加 `IF NOT EXISTS`（`server/migrations/concurrent_index_test.go` 守這條）；失敗收拾步驟寫在 README.zh-TW 的 Database Migration 段落；[ADR 0040](docs/design/0040-concurrent-index-migrations.md)
+- 本機實測（200 萬列）：一般建法讓 INSERT 等 3.12 秒，`CONCURRENTLY` 不擋
+- M12 加 `messages` 的新 index 時照這套做
 
 ### M12 歷史 API cursor
 
@@ -326,7 +328,7 @@
   - 同樣沒測的：`pingLoop` 寫 ping 失敗時的 `Close`（難穩定製造寫入失敗）→ 靠 log 追：同一個 `request_id` 的 `write ping failed` 到 `client disconnected` 應該只差幾 ms，差 ~75s 代表 Close 沒生效
 - [x] Graceful shutdown 時對 WS client 送 close frame（`1001 Going Away`）：`server.Shutdown` 不會關已 hijack 的 WS 連線，現在重新部署時 client 只會看到 `1006` 異常斷線。前端判斷要不要重連看的是「是不是 client 自己關的」，不看 `code` / `wasClean`，所以補上後前端不用改（等 close handshake，期限內等不到才強制關，ADR 0024）
 - [x] Migration 成功時 log 目前的 schema version（`m.Version()`）：現在成功時完全沒有 log，只能從 `server listening` 間接推斷，要確認版本得去開 DB（2026-11-25 完成：`migration done` 帶 version / dirty / applied）
-- [ ] **→ M11** 大表加 index 改用 `CREATE INDEX CONCURRENTLY`：一般的 `CREATE INDEX`（如 000009 的 `messages_user_id_idx`）建立期間會擋住該表的寫入，表小時一瞬間，量大時彈幕會卡住。`CONCURRENTLY` 不能放在 transaction 裡 → 獨立一份 migration、不包 `BEGIN` / `COMMIT`；失敗會留下 `INVALID` 的 index，要先 `DROP INDEX` 再重跑
+- [x] **→ M11** 大表加 index 改用 `CREATE INDEX CONCURRENTLY`（2026-12-22，ADR 0040）：一般的 `CREATE INDEX`（如 000009 的 `messages_user_id_idx`）建立期間會擋住該表的寫入，表小時一瞬間，量大時彈幕會卡住。`CONCURRENTLY` 不能放在 transaction 裡 → 獨立一份 migration、不包 `BEGIN` / `COMMIT`；失敗會留下 `INVALID` 的 index，要先 `DROP INDEX` 再重跑
 - [x] `LOG_LEVEL` 環境變數控制 log level（`slog.HandlerOptions.Level`），debug 時不用改 code（2026-11-25 完成：寫錯值啟動失敗，見 README.zh-TW env 表）
 - [ ] Chaos testing
 - [ ] **→ M15** Rate limiting（middleware）

@@ -72,6 +72,7 @@
 | 訊息可能已經存進 DB、也廣播了，response 卻在路上掉了；OkHttp 會在連線被 reset 時悄悄重送已送出的 POST，逾時後使用者也會再按一次送出，結果訊息重複 | client 帶 `Idempotency-Key`（UUID）。server 以 `(user, key)` 存在另一張表，和訊息在**同一個 transaction** 寫入（`ON CONFLICT DO NOTHING`，衝突就 rollback、回傳原本那則、不廣播），查 key 放在限流之前，24 小時後刪掉。Android 把還沒送成功的訊息放在 data 層的 outbox，key 跟著紀錄走：失敗的留在列表上可重送（同一個 key）或刪除；送出在 application scope 跑，離開房間也不會中斷；紀錄綁定送出的帳號；WS 廣播帶回 key，待送列能準確換成正式訊息。web 失敗後輸入框內容沒改就沿用同一個 key | [0037](docs/design/0037-post-idempotency-key-and-android-outbox.md) |
 | Android 的名字和行為漸漸對不上：狀態型別取得像實體（`CurrentUser` 的 `Loaded` 其實是「已登入」）、只剩失敗的型別還叫 Result、「pending」和「retry」各自代表兩件事 | 定下專案命名規則：sealed 狀態以 `State`/`Status` 結尾，一次性結果叫 `XxxResult`、失敗的父型別叫 `Failure`、兜底叫 `Other`，只有失敗的型別叫 `XxxError`；同一個動作從 UI 到 repository 用同一個字（頁面重新載入 `reload`、重送一則 `resend`）；一個字只代表一件事。分批純改名，每批 test 數量不變 | [0038](docs/design/0038-android-naming-conventions.md) |
 | 被 shadow ban 的人重新整理、換裝置或重新進房，自己以前的訊息全不見，一下就發現被 ban 了：歷史 `GET` 是公開的，不知道誰在看 | `GET` 改成可選帶 token：沒帶當訪客，帶了但無效或過期回 `401`（client 會 refresh 後重送，不會悄悄變回訪客視角）。查詢時「作者就是看的人」的訊息不濾，條件寫在 `NOT EXISTS` 子查詢裡，不會撈到別間房。帶 token 的回應是 `private, no-store`、都加 `Vary: Authorization`，共用快取不會把某人的視角給別人（RFC 9111 §3.5）。web 收到 WS `auth_ok` 時身分和上次撈歷史不同就重撈，補上「重新整理時 `/refresh` 還沒回來」和「在房間裡登入」 | [0039](docs/design/0039-history-get-optional-auth.md) |
+| 一般的 `CREATE INDEX` 建立期間會擋住整張表的寫入，`messages` 越大擋越久，部署時彈幕會卡住；但 `CONCURRENTLY` 不能在 transaction 裡，golang-migrate 又把整份檔案一次送出 | 只有又大又一直被寫入的表（目前是 `messages`）用 `CONCURRENTLY`，一份 migration 只放這一句、up 不加 `IF NOT EXISTS`（只有這條用 test 守住：一份多句的話，現有整合 test 跑 migration 時就會失敗）。本機 200 萬列實測：一般建法讓 INSERT 等了 3.12 秒，`CONCURRENTLY` 不擋；兩句放同一份會被當成 implicit transaction 而失敗。失敗會留下 INVALID index 和 dirty 版本：先修原因、刪掉 index，再把版本改回上一版（只改紀錄，不跑 down）重跑 | [0040](docs/design/0040-concurrent-index-migrations.md) |
 
 ## 架構
 
@@ -187,7 +188,7 @@ flowchart LR
 
 2026-10-08 開始。
 
-- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。先做不擋寫入的加 index 方式、歷史 API 的 cursor，以及帶起始時間的 `resync`
+- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`），接著是歷史 API 的 cursor，以及帶起始時間的 `resync`
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
 - **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）。接下來整理專案（refactor）
 
@@ -408,7 +409,7 @@ Schema 由 [golang-migrate](https://github.com/golang-migrate/migrate) 管理。
 1. 在 `server/migrations/` 建立下一號的 `.up.sql` 和 `.down.sql`
 2. 整份 SQL 用 `BEGIN;` / `COMMIT;` 包起來，失敗時整個 rollback
    - pgx driver 把整份檔案用一次 `Exec` 送出，Postgres 會自動當成一個 transaction（implicit transaction），所以 `000004`～`000009` 沒包也是 atomic；仍然明確寫出來，避免日後開 `x-multi-statement`（改成逐句送）或換 driver 時失去保護。已套用的不回頭補
-   - 例外：`CREATE INDEX CONCURRENTLY` 不能放在 transaction 裡，要單獨一份 migration、不包 `BEGIN` / `COMMIT`
+   - 例外：`CREATE INDEX CONCURRENTLY` 不能放在 transaction 裡，寫法見下方「大表加 index」
    - 不管有沒有 rollback，失敗後版本都會被標成 `dirty`，要手動處理（見下方「查詢版本 / 手動退版」）
 3. 重新 build / 重啟 server 即套用（SQL 是 embed 的，只改 SQL 不重新 build 不會生效）
 
@@ -417,6 +418,47 @@ Schema 由 [golang-migrate](https://github.com/golang-migrate/migrate) 管理。
 - **已經套用（部署）過的 migration 不能修改**：DB 記錄該版本已執行，改了也不會重跑。要修正請新增下一號
 - **不要留空的 migration 檔**：空檔一樣會被執行並記錄版本，之後補上的內容永遠不會跑
 - 寫完先在臨時 DB 測 up → down → up，並確認結果（例如下一筆的 `id`），不要只看有沒有報錯
+
+### 大表加 index：`CREATE INDEX CONCURRENTLY`
+
+一般的 `CREATE INDEX` 在建立期間會擋住這張表的**寫入**（讀取不受影響），擋住的時間跟表的大小成正比。`CONCURRENTLY` 建立期間寫入照常，代價是比較慢、不能在 transaction 裡、失敗時會留下半成品（[ADR 0040](docs/design/0040-concurrent-index-migrations.md)）。
+
+本機實測（`danmaku_test`，`messages` 約 200 萬列，Postgres 17，MacBook Air M1，只能相對比較）：
+
+| | 建 index | 建立期間的 INSERT | 建立期間的 SELECT |
+|---|---|---|---|
+| `CREATE INDEX` | 3.65 秒 | 等了 3.12 秒（直到 index 建完） | 0.11 秒 |
+| `CREATE INDEX CONCURRENTLY` | 4.15 秒 | 0.11 秒 | 0.11 秒 |
+
+**什麼時候用**：新 index 所在的表**又大、又一直被寫入**才用，目前是 `messages`。`rooms`、`users` 這類小表用一般的 `CREATE INDEX`，照上面的規則包 `BEGIN` / `COMMIT`。`refresh_tokens`、`idempotency_keys` 到時候看表的大小再決定。
+
+**寫法**：
+
+- 一份 migration 只放**一句** `CREATE INDEX CONCURRENTLY`，旁邊不放任何其他 statement，也不包 `BEGIN` / `COMMIT`。要建兩個 index 就拆成兩份 migration
+  - 原因：pgx driver 把整份檔案用一次 `Exec` 送出。檔案裡有兩句以上時，Postgres 會自動當成一個 transaction（implicit transaction），`CONCURRENTLY` 就會失敗：`CREATE INDEX CONCURRENTLY cannot run inside a transaction block`（SQLSTATE 25001）。實測兩句放同一份時，兩個 index 都沒建、版本被標成 `dirty`；只有一句時正常建好
+  - 明確寫 `BEGIN` 也一樣會失敗
+- **up 不加 `IF NOT EXISTS`**：上一次失敗留下的半成品同名，`IF NOT EXISTS` 會印出 `NOTICE ... already exists, skipping` 然後回報成功，版本被記成完成，壞掉的 index 留在 DB 裡，查詢永遠不會用到它
+  - `server/migrations/concurrent_index_test.go` 會擋下同時有 `CONCURRENTLY` 和 `IF NOT EXISTS` 的檔案。「一份只放一句」不另外檢查：放了兩句的話，整合 test 對乾淨的 `danmaku_test` 跑 migration 時就會失敗（本機 `./test.sh`、pre-push、CI 都會跑）
+- down 用 `DROP INDEX CONCURRENTLY IF EXISTS`，同樣一份只放一句。up 嚴格、down 寬鬆：up 每次部署自動跑，有問題要當場失敗；down 是人在處理事故時手動跑，要能重跑
+
+**失敗時會留下兩樣東西**（實測：在有重複值的欄位建 `UNIQUE` index）：
+
+| | 在哪裡 | 看起來像 | 為什麼 |
+|---|---|---|---|
+| 半成品 index | Postgres 的 `pg_index` | `indisvalid = false`（`\d messages` 顯示 `INVALID`） | `CONCURRENTLY` 分好幾個階段各自 commit，失敗時沒辦法整個 rollback |
+| dirty 版本 | `schema_migrations` | `dirty = true`，之後 server 每次啟動都在 migration 這步報錯 | golang-migrate 執行失敗時都會這樣標 |
+
+表裡的資料不受影響。一般的 migration 失敗時整份 rollback，只會留下 dirty；`CONCURRENTLY` 是唯一會多留一個半成品的情況。收拾的步驟見下一節。
+
+檢查 index 是否可用：
+
+```sql
+SELECT c.relname, i.indisvalid, i.indisready
+FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+WHERE NOT i.indisvalid;
+```
+
+`indisready = true` 但 `indisvalid = false` 的 index 最浪費：每次寫入都要維護它，查詢卻不會用。
 
 ### 查詢版本 / 手動退版
 
@@ -433,11 +475,37 @@ docker exec -i danmaku-db psql -U danmaku -c "UPDATE schema_migrations SET versi
 
 `000001` 的 down 會 `DROP TABLE`，刪除所有訊息，只在本機重建 DB 時使用。
 
-如果 migration 執行到一半失敗，`dirty` 會變成 `true`，之後每次啟動都會報錯。先確認 DB 實際停在哪個狀態並手動修好，再把版本設成「確實已完成」的那一版：
+#### migration 失敗後（`dirty = true`）
+
+golang-migrate 看到 `dirty = true` 就拒絕再跑任何 migration，server 每次啟動都會在這步報錯，直到有人手動處理。
+
+**「退版」和「改版本號」是兩件事**：
+
+| | 版本號 | schema | 什麼時候用 |
+|---|---|---|---|
+| 退版（跑 down） | N → N-1 | 執行 N 的 `.down.sql`，**真的撤銷** N 做的改動 | N 已經成功套用，想把它撤掉 |
+| 改版本號（相當於 `migrate force N-1`） | 直接改成 N-1、清掉 dirty | **完全不動** | N 失敗了，要讓紀錄跟 DB 的實際狀態一致 |
+
+這個專案沒有引入 migrate CLI，「改版本號」就是一句 SQL：
 
 ```sql
-UPDATE schema_migrations SET version = <已完成的版本>, dirty = false;
+UPDATE schema_migrations SET version = <N-1>, dirty = false;
 ```
+
+這句 SQL 等於宣告「DB 現在就是 N-1 的樣子」，**這句話必須是真的**。所以要先讓 DB 回到 N-1，再改紀錄，順序不能反過來：
+
+1. **修好失敗的原因**：例如資料有重複值、或檔案裡放了兩句 `CONCURRENTLY`。已經部署過的檔案不能改（見上方），但失敗的版本沒有被記成完成，可以修正那份檔案後重新部署
+2. **把 DB 恢復成 N-1 的樣子**：
+   - 一般的 migration：整份已經 rollback，什麼都不用做
+   - `CONCURRENTLY`：刪掉半成品，`DROP INDEX CONCURRENTLY <index 名稱>;`（不能和其他 statement 一起送）
+3. **改版本號**：`UPDATE schema_migrations SET version = <N-1>, dirty = false;`
+4. **重新啟動 server**：`m.Up()` 看到版本是 N-1，會重新跑一次 N
+
+常見的錯：
+
+- **改成 N 而不是 N-1**：等於宣告 N 已經完成，下次啟動直接跳過，index 永遠不會建
+- **沒做第 2 步就改版本號**：重跑 N 時撞到 `relation "..." already exists`，又變回 dirty
+- **為了跳過第 2 步在 up 加 `IF NOT EXISTS`**：重跑「成功」，但留下來的是那個 INVALID 的 index
 
 ## Local Dev vs Production
 
