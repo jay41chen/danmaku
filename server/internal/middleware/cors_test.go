@@ -18,8 +18,8 @@ func TestCORS(t *testing.T) {
 	}{
 		{"no origin", []string{"https://a.com"}, "", "", false, ""},
 		{"empty list", []string{}, "https://a.com", "", true, ""},
-		{"allow all", []string{"*"}, "https://a.com", "*", false, "Retry-After"},
-		{"in list", []string{"https://a.com", "https://b.com"}, "https://b.com", "https://b.com", true, "Retry-After"},
+		{"allow all", []string{"*"}, "https://a.com", "*", false, "Retry-After, Has-More"},
+		{"in list", []string{"https://a.com", "https://b.com"}, "https://b.com", "https://b.com", true, "Retry-After, Has-More"},
 		{"not in list", []string{"https://a.com"}, "https://evil.com", "", true, ""},
 		{"trailing slash mismatch", []string{"https://a.com/"}, "https://a.com", "", true, ""},
 	}
@@ -72,9 +72,9 @@ func TestCORSPreflight(t *testing.T) {
 		wantExpose    string // 預期的 Access-Control-Expose-Headers；preflight 一律 ""，只有放行的實際 request 且 origin 被允許才有
 	}{
 		{"valid preflight", allowed, http.MethodOptions, "https://a.com", "POST", http.StatusNoContent, false, "https://a.com", ""},
-		{"not OPTIONS", allowed, http.MethodGet, "https://a.com", "POST", http.StatusOK, true, "https://a.com", "Retry-After"},
+		{"not OPTIONS", allowed, http.MethodGet, "https://a.com", "POST", http.StatusOK, true, "https://a.com", "Retry-After, Has-More"},
 		{"no origin", allowed, http.MethodOptions, "", "POST", http.StatusOK, true, "", ""},
-		{"no request method", allowed, http.MethodOptions, "https://a.com", "", http.StatusOK, true, "https://a.com", "Retry-After"},
+		{"no request method", allowed, http.MethodOptions, "https://a.com", "", http.StatusOK, true, "https://a.com", "Retry-After, Has-More"},
 		// 仍然攔下回 204，但沒有 Allow-Origin → 瀏覽器不會送出真正的 request
 		{"origin not in list", allowed, http.MethodOptions, "https://evil.com", "POST", http.StatusNoContent, false, "", ""},
 		{"allow all", []string{"*"}, http.MethodOptions, "https://a.com", "POST", http.StatusNoContent, false, "*", ""},

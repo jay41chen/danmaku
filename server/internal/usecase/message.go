@@ -35,9 +35,9 @@ type messageStore interface {
 	CreateMessageWithKey(ctx context.Context, roomPublicID string, userID int64, content, key string) (msg model.Message, banned bool, replayed bool, err error)
 	// 用 (userID, key) 找之前存過的訊息；found = false 表示沒有
 	FindMessageByKey(ctx context.Context, userID int64, key string) (msg model.Message, found bool, err error)
-	QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error)
-	QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, error)
-	QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, error)
+	QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, bool, error)
+	QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, bool, error)
+	QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, bool, error)
 	MessageInRoom(ctx context.Context, roomID, messageID int64) (bool, error)
 	GetRoomByPublicID(ctx context.Context, publicID string) (model.Room, error)
 }
@@ -149,19 +149,20 @@ func (u *MessageUseCase) Post(ctx context.Context, roomPublicID string, userID i
 }
 
 // 讀房間的歷史訊息（舊到新，最多 HistoryLimit 則）；公開，不用登入
+// hasMore：查詢方向上還有沒有看得到的訊息（沒游標 / before = 更舊的，after = 更新的）
 // viewerID 是看的人：0 = 訪客（user id 從 1 開始）；被 ban 的作者自己看得到自己的訊息，其他人看不到
 // cursor：HistoryNewest（零值）= 最新的一段；HistoryAfter = 緊接在該則之後的一段；HistoryBefore = 緊接在該則之前的一段
 // error 帶步驟名稱（get room / check cursor / query messages），房間不存在時 errors.Is(err, model.ErrRoomNotFound) 仍成立；
 // cursor 的訊息不在這間房時 errors.Is(err, model.ErrCursorNotInRoom) 成立
 // 用途：GET /rooms/{public_id}/messages
-func (u *MessageUseCase) History(ctx context.Context, roomPublicID string, viewerID int64, cursor model.HistoryCursor) ([]model.Message, error) {
+func (u *MessageUseCase) History(ctx context.Context, roomPublicID string, viewerID int64, cursor model.HistoryCursor) (msgs []model.Message, hasMore bool, err error) {
 	// GET 分兩步：先用 public id 查房間拿內部 id，再查訊息（POST 則是 CreateMessage 內一次做完）
 	// 因為這個 API 每次進房才打一次；兩步之間房間剛好被刪的 race，
 	// 只會多回一次剛刪房間的歷史訊息，無害
 	// 房間查詢在游標檢查之前：房間不存在要回 404，不能被游標的 400 蓋掉
 	room, err := u.store.GetRoomByPublicID(ctx, roomPublicID)
 	if err != nil {
-		return nil, fmt.Errorf("get room: %w", err)
+		return nil, false, fmt.Errorf("get room: %w", err)
 	}
 
 	if cursor.HasCursor() {
@@ -169,29 +170,28 @@ func (u *MessageUseCase) History(ctx context.Context, roomPublicID string, viewe
 		// 沒有 race，因為 production 不會刪訊息（存在過就一直存在）
 		ok, err := u.store.MessageInRoom(ctx, room.ID, cursor.ID)
 		if err != nil {
-			return nil, fmt.Errorf("check cursor: %w", err)
+			return nil, false, fmt.Errorf("check cursor: %w", err)
 		}
 		if !ok {
-			return nil, fmt.Errorf("check cursor: %w", model.ErrCursorNotInRoom)
+			return nil, false, fmt.Errorf("check cursor: %w", model.ErrCursorNotInRoom)
 		}
 	}
 
-	var msgs []model.Message
 	switch cursor.Direction {
 	case model.HistoryAfter:
 		// ASC 查出來就是舊到新，不用反轉
-		msgs, err = u.store.QueryMessagesAfter(ctx, room.ID, viewerID, cursor.ID, HistoryLimit)
+		msgs, hasMore, err = u.store.QueryMessagesAfter(ctx, room.ID, viewerID, cursor.ID, HistoryLimit)
 	case model.HistoryBefore:
-		msgs, err = u.store.QueryMessagesBefore(ctx, room.ID, viewerID, cursor.ID, HistoryLimit)
+		msgs, hasMore, err = u.store.QueryMessagesBefore(ctx, room.ID, viewerID, cursor.ID, HistoryLimit)
 		// DESC 才拿得到緊鄰的那一段；DB 出來是新到舊
 		slices.Reverse(msgs)
 	default:
-		msgs, err = u.store.QueryMessage(ctx, room.ID, viewerID, HistoryLimit)
+		msgs, hasMore, err = u.store.QueryMessage(ctx, room.ID, viewerID, HistoryLimit)
 		// DB query出來的是新到舊
 		slices.Reverse(msgs)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("query messages: %w", err)
+		return nil, false, fmt.Errorf("query messages: %w", err)
 	}
-	return msgs, nil
+	return msgs, hasMore, nil
 }

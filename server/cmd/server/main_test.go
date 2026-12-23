@@ -502,8 +502,8 @@ func TestServiceHandlerRateLimitsPerIP(t *testing.T) {
 		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
 			t.Errorf("Access-Control-Allow-Origin = %q, want %q", got, origin)
 		}
-		if got := rec.Header().Get("Access-Control-Expose-Headers"); got != "Retry-After" {
-			t.Errorf("Access-Control-Expose-Headers = %q, want Retry-After", got)
+		if got := rec.Header().Get("Access-Control-Expose-Headers"); got != "Retry-After, Has-More" {
+			t.Errorf("Access-Control-Expose-Headers = %q, want Retry-After, Has-More", got)
 		}
 		var resp struct {
 			Error struct{ Code string } `json:"error"`

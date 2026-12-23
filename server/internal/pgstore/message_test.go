@@ -34,7 +34,7 @@ func TestQueryMessage(t *testing.T) {
 				}
 			}
 
-			msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 0, tc.limit)
+			msgs, _, err := s.QueryMessage(t.Context(), legacyRoomID, 0, tc.limit)
 
 			if err != nil {
 				t.Fatalf("QueryMessage(%d) error = %v, want nil", tc.limit, err)
@@ -213,7 +213,7 @@ func TestQueryMessageRooms(t *testing.T) {
 			}
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), roomA.ID, 0, 50)
+		msgs, _, err := s.QueryMessage(t.Context(), roomA.ID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -235,7 +235,7 @@ func TestQueryMessageRooms(t *testing.T) {
 			t.Fatalf("setup CreateRoom: %v", err)
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), room.ID, 0, 50)
+		msgs, _, err := s.QueryMessage(t.Context(), room.ID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -254,7 +254,7 @@ func TestQueryMessageUserColumns(t *testing.T) {
 			t.Fatalf("setup insert: %v", err)
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
+		msgs, _, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -279,7 +279,7 @@ func TestQueryMessageUserColumns(t *testing.T) {
 			t.Fatalf("delete user: %v", err)
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
+		msgs, _, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -300,7 +300,7 @@ func TestQueryMessageUserColumns(t *testing.T) {
 			t.Fatalf("setup insert: %v", err)
 		}
 
-		msgs, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
+		msgs, _, err := s.QueryMessage(t.Context(), legacyRoomID, 0, 50)
 
 		if err != nil {
 			t.Fatalf("QueryMessage error = %v", err)
@@ -315,11 +315,17 @@ func TestQueryMessageUserColumns(t *testing.T) {
 // 在新房間依序存 n 則訊息（內容 "m1".."mn"），回傳房間 id 和每則的 id（ids[0] 是第 1 則）
 func seedMessages(t *testing.T, s *DBStore, owner int64, n int) (int64, []int64) {
 	t.Helper()
-	_, roomID := createRoleTestRoom(t, s, owner, "paging")
+	return seedRoomMessages(t, s, owner, "paging", n)
+}
+
+// 同 seedMessages，可指定房名（一個 test 要多間房時用）
+func seedRoomMessages(t *testing.T, s *DBStore, owner int64, roomName string, n int) (int64, []int64) {
+	t.Helper()
+	_, roomID := createRoleTestRoom(t, s, owner, roomName)
 	for i := 1; i <= n; i++ {
 		insertRawMessage(t, s, roomID, &owner, fmt.Sprintf("m%d", i))
 	}
-	msgs, err := s.QueryMessage(t.Context(), roomID, 0, n)
+	msgs, _, err := s.QueryMessage(t.Context(), roomID, 0, n)
 	if err != nil {
 		t.Fatalf("setup QueryMessage: %v", err)
 	}
@@ -344,7 +350,7 @@ func TestQueryMessagesAfterBefore(t *testing.T) {
 	roomID, ids := seedMessages(t, s, owner, 150)
 
 	t.Run("after returns the 100 immediately after, ascending", func(t *testing.T) {
-		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[9], 100)
+		msgs, _, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[9], 100)
 		if err != nil {
 			t.Fatalf("error = %v", err)
 		}
@@ -353,7 +359,7 @@ func TestQueryMessagesAfterBefore(t *testing.T) {
 		}
 	})
 	t.Run("after near the end returns the remainder", func(t *testing.T) {
-		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[139], 100)
+		msgs, _, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[139], 100)
 		if err != nil {
 			t.Fatalf("error = %v", err)
 		}
@@ -362,7 +368,7 @@ func TestQueryMessagesAfterBefore(t *testing.T) {
 		}
 	})
 	t.Run("before returns the 100 immediately before, descending", func(t *testing.T) {
-		msgs, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[139], 100)
+		msgs, _, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[139], 100)
 		if err != nil {
 			t.Fatalf("error = %v", err)
 		}
@@ -373,7 +379,7 @@ func TestQueryMessagesAfterBefore(t *testing.T) {
 		}
 	})
 	t.Run("before near the start returns the remainder", func(t *testing.T) {
-		msgs, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[4], 100)
+		msgs, _, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[4], 100)
 		if err != nil {
 			t.Fatalf("error = %v", err)
 		}
@@ -382,13 +388,13 @@ func TestQueryMessagesAfterBefore(t *testing.T) {
 		}
 	})
 	t.Run("after newest is empty non-nil", func(t *testing.T) {
-		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[149], 100)
+		msgs, _, err := s.QueryMessagesAfter(t.Context(), roomID, 0, ids[149], 100)
 		if err != nil || msgs == nil || len(msgs) != 0 {
 			t.Errorf("msgs = %#v err = %v, want empty non-nil", msgs, err)
 		}
 	})
 	t.Run("before first is empty non-nil", func(t *testing.T) {
-		msgs, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[0], 100)
+		msgs, _, err := s.QueryMessagesBefore(t.Context(), roomID, 0, ids[0], 100)
 		if err != nil || msgs == nil || len(msgs) != 0 {
 			t.Errorf("msgs = %#v err = %v, want empty non-nil", msgs, err)
 		}
@@ -410,7 +416,7 @@ func TestQueryMessagesAfterBeforeShadowBan(t *testing.T) {
 	insertRawMessage(t, s, roomID, &troll, "t3")
 	insertRawMessage(t, s, roomID, &fan, "f4")
 	mustChange(t, s, room, owner, troll, model.RoomRoleBanned)
-	all, err := s.QueryMessage(t.Context(), roomID, troll, 50) // troll 看得到全部（新 → 舊）
+	all, _, err := s.QueryMessage(t.Context(), roomID, troll, 50) // troll 看得到全部（新 → 舊）
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +426,7 @@ func TestQueryMessagesAfterBeforeShadowBan(t *testing.T) {
 	}
 
 	t.Run("after hides banned and fills the limit", func(t *testing.T) {
-		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, 0, id["f1"], 2)
+		msgs, _, err := s.QueryMessagesAfter(t.Context(), roomID, 0, id["f1"], 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +435,7 @@ func TestQueryMessagesAfterBeforeShadowBan(t *testing.T) {
 		}
 	})
 	t.Run("before hides banned and fills the limit", func(t *testing.T) {
-		msgs, err := s.QueryMessagesBefore(t.Context(), roomID, 0, id["f4"], 2)
+		msgs, _, err := s.QueryMessagesBefore(t.Context(), roomID, 0, id["f4"], 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -438,14 +444,14 @@ func TestQueryMessagesAfterBeforeShadowBan(t *testing.T) {
 		}
 	})
 	t.Run("banned viewer sees own messages in both directions", func(t *testing.T) {
-		msgs, err := s.QueryMessagesAfter(t.Context(), roomID, troll, id["f1"], 100)
+		msgs, _, err := s.QueryMessagesAfter(t.Context(), roomID, troll, id["f1"], 100)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := contents(msgs); !slices.Equal(got, []string{"t1", "f2", "t2", "f3", "t3", "f4"}) {
 			t.Errorf("after = %q", got)
 		}
-		msgs, err = s.QueryMessagesBefore(t.Context(), roomID, troll, id["f4"], 100)
+		msgs, _, err = s.QueryMessagesBefore(t.Context(), roomID, troll, id["f4"], 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -486,9 +492,115 @@ func TestQueryMessageCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err := s.QueryMessage(ctx, legacyRoomID, 0, 50)
+	_, _, err := s.QueryMessage(ctx, legacyRoomID, 0, 50)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("QueryMessage with canceled ctx error = %T %v, want errors.Is context.Canceled", err, err)
+	}
+}
+
+// hasMore = 查詢方向上還有沒有看得到的訊息；limit 用 100 測剛好 100 / 101
+func TestQueryMessagesHasMore(t *testing.T) {
+	s := newTestDBStore(t)
+	owner := createTestUser(t, s, "owner")
+	roomID, ids := seedMessages(t, s, owner, 102)
+	exactRoom, _ := seedRoomMessages(t, s, createTestUser(t, s, "exactowner"), "exact", 100)
+	overRoom, _ := seedRoomMessages(t, s, createTestUser(t, s, "overowner"), "over", 101)
+	_, emptyRoom := createRoleTestRoom(t, s, owner, "empty")
+
+	newest := func(room int64) func() ([]model.Message, bool, error) {
+		return func() ([]model.Message, bool, error) { return s.QueryMessage(t.Context(), room, 0, 100) }
+	}
+	before := func(id int64) func() ([]model.Message, bool, error) {
+		return func() ([]model.Message, bool, error) { return s.QueryMessagesBefore(t.Context(), roomID, 0, id, 100) }
+	}
+	after := func(id int64) func() ([]model.Message, bool, error) {
+		return func() ([]model.Message, bool, error) { return s.QueryMessagesAfter(t.Context(), roomID, 0, id, 100) }
+	}
+	desc := func(from, to int) []string {
+		out := rangeContents(from, to)
+		slices.Reverse(out)
+		return out
+	}
+
+	cases := []struct {
+		name    string
+		query   func() ([]model.Message, bool, error)
+		want    []string // SQL 順序
+		hasMore bool
+	}{
+		{"newest exactly 100", newest(exactRoom), desc(1, 100), false},
+		{"newest 101 drops the oldest", newest(overRoom), desc(2, 101), true},
+		{"newest empty room", newest(emptyRoom), []string{}, false},
+		{"before exactly 100", before(ids[100]), desc(1, 100), false},
+		{"before 101 drops the oldest", before(ids[101]), desc(2, 101), true},
+		{"before last page", before(ids[2]), desc(1, 2), false},
+		{"after exactly 100", after(ids[1]), rangeContents(3, 102), false},
+		{"after 101 drops the newest", after(ids[0]), rangeContents(2, 101), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msgs, hasMore, err := tc.query()
+			if err != nil {
+				t.Fatalf("error = %v", err)
+			}
+			if got := contents(msgs); msgs == nil || !slices.Equal(got, tc.want) {
+				t.Errorf("got %d msgs %q, want %q", len(got), got, tc.want)
+			}
+			if hasMore != tc.hasMore {
+				t.Errorf("hasMore = %v, want %v", hasMore, tc.hasMore)
+			}
+		})
+	}
+}
+
+// 頁面外只剩被 ban 的訊息：訪客沒有下一段，作者本人有
+func TestQueryMessagesHasMoreShadowBan(t *testing.T) {
+	s := newTestDBStore(t)
+	owner := createTestUser(t, s, "owner")
+	troll := createTestUser(t, s, "troll")
+	room, roomID := createRoleTestRoom(t, s, owner, "r")
+	// 舊 → 新：t1 f1 f2 t2
+	insertRawMessage(t, s, roomID, &troll, "t1")
+	insertRawMessage(t, s, roomID, &owner, "f1")
+	insertRawMessage(t, s, roomID, &owner, "f2")
+	insertRawMessage(t, s, roomID, &troll, "t2")
+	mustChange(t, s, room, owner, troll, model.RoomRoleBanned)
+	all, _, err := s.QueryMessage(t.Context(), roomID, troll, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := map[string]int64{}
+	for _, m := range all {
+		id[m.Content] = m.ID
+	}
+
+	for _, viewer := range []struct {
+		name string
+		id   int64
+		// 作者看得到自己的訊息，所以三個查詢都還有下一段
+		hasMore                     bool
+		newest, before, afterResult []string
+	}{
+		{"guest", 0, false, []string{"f2", "f1"}, []string{"f2", "f1"}, []string{"f1", "f2"}},
+		{"author", troll, true, []string{"t2", "f2"}, []string{"f2", "f1"}, []string{"f1", "f2"}},
+	} {
+		t.Run(viewer.name, func(t *testing.T) {
+			check := func(name string, want []string, msgs []model.Message, hasMore bool, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("%s error = %v", name, err)
+				}
+				if got := contents(msgs); !slices.Equal(got, want) || hasMore != viewer.hasMore {
+					t.Errorf("%s = %q hasMore %v, want %q %v", name, got, hasMore, want, viewer.hasMore)
+				}
+			}
+			msgs, hasMore, err := s.QueryMessage(t.Context(), roomID, viewer.id, 2)
+			check("newest", viewer.newest, msgs, hasMore, err)
+			msgs, hasMore, err = s.QueryMessagesBefore(t.Context(), roomID, viewer.id, id["t2"], 2)
+			check("before", viewer.before, msgs, hasMore, err)
+			msgs, hasMore, err = s.QueryMessagesAfter(t.Context(), roomID, viewer.id, id["t1"], 2)
+			check("after", viewer.afterResult, msgs, hasMore, err)
+		})
 	}
 }

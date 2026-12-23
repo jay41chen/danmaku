@@ -31,7 +31,7 @@ type messagePublisher interface {
 // 這個 handler 需要的 use case 方法（為什麼定義在這裡見 ADR 0009）
 type messageUseCase interface {
 	Post(ctx context.Context, roomPublicID string, userID int64, content, key string) (model.Message, error)
-	History(ctx context.Context, roomPublicID string, viewerID int64, cursor model.HistoryCursor) ([]model.Message, error)
+	History(ctx context.Context, roomPublicID string, viewerID int64, cursor model.HistoryCursor) (msgs []model.Message, hasMore bool, err error)
 }
 
 // 訊息 handler：只處理 HTTP，業務規則在 use case
@@ -100,7 +100,7 @@ func (h *MessageHandler) getMessages(w http.ResponseWriter, r *http.Request, roo
 		httpx.WriteCodedError(w, r, h.logger, http.StatusBadRequest, errMalformedHistoryCursor)
 		return
 	}
-	msgs, err := h.messages.History(r.Context(), roomPublicID, viewerID, cursor)
+	msgs, hasMore, err := h.messages.History(r.Context(), roomPublicID, viewerID, cursor)
 	if errors.Is(err, model.ErrCursorNotInRoom) {
 		httpx.WriteCodedError(w, r, h.logger, http.StatusBadRequest, errHistoryCursorNotInRoom)
 		return
@@ -133,6 +133,9 @@ func (h *MessageHandler) getMessages(w http.ResponseWriter, r *http.Request, roo
 	} else {
 		w.Header().Set("Cache-Control", "public, s-maxage=1")
 	}
+	// 查詢方向上還有沒有訊息；放 header 是為了不改 body（已安裝的 app 讀的是純陣列）
+	// 一定要在 WriteJSON 之前：body 寫出去後 header 就改不了
+	w.Header().Set("Has-More", strconv.FormatBool(hasMore))
 	httpx.WriteJSON(w, r, h.logger, http.StatusOK, msgs)
 }
 

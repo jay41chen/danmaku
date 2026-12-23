@@ -18,7 +18,7 @@ const (
 	headerAllowHeaders  = "Access-Control-Allow-Headers"
 	corsAllowHeaders    = "Content-Type, Authorization, Idempotency-Key"
 	headerExposeHeaders = "Access-Control-Expose-Headers"
-	corsExposeHeaders   = "Retry-After"
+	corsExposeHeaders   = "Retry-After, Has-More"
 	headerMaxAge        = "Access-Control-Max-Age"
 	corsMaxAge          = "600"
 )
@@ -87,9 +87,9 @@ func cors(next http.Handler, allowOrigins []string) http.Handler {
 			return
 		}
 		if allowed {
-			// Retry-After 不在瀏覽器預設讓 JS 讀的 header 清單（CORS-safelisted response headers：
+			// Retry-After、Has-More 不在瀏覽器預設讓 JS 讀的 header 清單（CORS-safelisted response headers：
 			// Cache-Control、Content-Language、Content-Length、Content-Type、Expires、Last-Modified、Pragma），
-			// 跨 origin 的前端要讀 429 的 Retry-After 必須 expose；只對實際 response 有意義，preflight 不用
+			// 跨 origin 的前端要讀 429 的 Retry-After 和歷史訊息的 Has-More 必須 expose；只對實際 response 有意義，preflight 不用
 			w.Header().Set(headerExposeHeaders, corsExposeHeaders)
 		}
 		next.ServeHTTP(w, r)

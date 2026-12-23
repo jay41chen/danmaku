@@ -75,7 +75,7 @@ func TestQueryMessageKeepsNullUserWhenSomeoneIsBanned(t *testing.T) {
 
 	mustChange(t, s, room, owner, troll, model.RoomRoleBanned)
 
-	msgs, err := s.QueryMessage(t.Context(), roomID, 0, 50)
+	msgs, _, err := s.QueryMessage(t.Context(), roomID, 0, 50)
 	if err != nil {
 		t.Fatalf("QueryMessage error = %v", err)
 	}
@@ -104,7 +104,7 @@ func TestQueryMessageHidesBannedAndFillsLimit(t *testing.T) {
 	mustChange(t, s, room, owner, troll, model.RoomRoleBanned)
 
 	// limit 2：最新的 2 則「看得到的」，不是最新 2 列再過濾
-	msgs, err := s.QueryMessage(t.Context(), roomID, 0, 2)
+	msgs, _, err := s.QueryMessage(t.Context(), roomID, 0, 2)
 	if err != nil {
 		t.Fatalf("QueryMessage error = %v", err)
 	}
@@ -112,7 +112,7 @@ func TestQueryMessageHidesBannedAndFillsLimit(t *testing.T) {
 		t.Errorf("limit 2 = %q, want %q", got, want)
 	}
 	// limit 10：全部看得到的
-	msgs, _ = s.QueryMessage(t.Context(), roomID, 0, 10)
+	msgs, _, _ = s.QueryMessage(t.Context(), roomID, 0, 10)
 	if got, want := contents(msgs), []string{"fan-3", "fan-2", "fan-1", "mod-1"}; !slices.Equal(got, want) {
 		t.Errorf("limit 10 = %q, want %q", got, want)
 	}
@@ -122,7 +122,7 @@ func TestQueryMessageHidesBannedAndFillsLimit(t *testing.T) {
 		t.Fatalf("CreateMessage during ban = banned %v, err %v, want banned true", banned, err)
 	}
 	mustChange(t, s, room, owner, troll, model.RoomRoleViewer)
-	msgs, _ = s.QueryMessage(t.Context(), roomID, 0, 50)
+	msgs, _, _ = s.QueryMessage(t.Context(), roomID, 0, 50)
 	want := []string{"troll-during-ban", "fan-3", "troll-3", "troll-2", "fan-2", "troll-1", "fan-1", "mod-1"}
 	if got := contents(msgs); !slices.Equal(got, want) {
 		t.Errorf("after unban = %q, want %q", got, want)
@@ -141,8 +141,8 @@ func TestBanInOneRoomDoesNotHideInAnother(t *testing.T) {
 
 	mustChange(t, s, roomA, ownerA, troll, model.RoomRoleBanned)
 
-	a, _ := s.QueryMessage(t.Context(), roomAID, 0, 50)
-	b, _ := s.QueryMessage(t.Context(), roomBID, 0, 50)
+	a, _, _ := s.QueryMessage(t.Context(), roomAID, 0, 50)
+	b, _, _ := s.QueryMessage(t.Context(), roomBID, 0, 50)
 	if len(a) != 0 {
 		t.Errorf("room A visible = %q, want none", contents(a))
 	}
@@ -531,7 +531,7 @@ func TestQueryMessageViewerSeesOwnBannedMessages(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			msgs, err := s.QueryMessage(t.Context(), roomXID, tc.viewer, 50)
+			msgs, _, err := s.QueryMessage(t.Context(), roomXID, tc.viewer, 50)
 			if err != nil {
 				t.Fatalf("QueryMessage error = %v", err)
 			}

@@ -902,3 +902,52 @@ func TestMessageJSONIdempotencyKey(t *testing.T) {
 		t.Errorf("envelope = %s, want no idempotency_key", without)
 	}
 }
+
+func TestGetRoomMessagesHasMoreHeader(t *testing.T) {
+	serve := func(db *fakeDBStore, query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/rooms/abcDEF12345/messages?"+query, nil)
+		req.SetPathValue("public_id", "abcDEF12345")
+		rec := httptest.NewRecorder()
+		newTestMessageHandler(db, &fakeRedis{}, &fakeRateLimiter{}).HandleGetRoomMessages(rec, req)
+		return rec
+	}
+
+	for _, query := range []string{"", "after=5", "before=5"} {
+		for _, hasMore := range []bool{true, false} {
+			rec := serve(&fakeDBStore{room: model.Room{ID: 9}, cursorInRoom: true, msgs: []model.Message{}, hasMore: hasMore}, query)
+
+			// Result() 是寫出 body 那一刻的 header：之後才 Set 的不會出現
+			want := strconv.FormatBool(hasMore)
+			if got := rec.Result().Header.Get("Has-More"); rec.Code != http.StatusOK || got != want {
+				t.Errorf("?%s: status %d Has-More %q, want 200 %q", query, rec.Code, got, want)
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != "[]" {
+				t.Errorf("?%s: body = %q, want []", query, got)
+			}
+		}
+	}
+
+	errorCases := []struct {
+		name   string
+		db     *fakeDBStore
+		query  string
+		status int
+	}{
+		{"malformed cursor", &fakeDBStore{}, "after=x", http.StatusBadRequest},
+		{"cursor not in room", &fakeDBStore{room: model.Room{ID: 9}}, "after=5", http.StatusBadRequest},
+		{"room not found", &fakeDBStore{getRoomErr: model.ErrRoomNotFound}, "", http.StatusNotFound},
+		{"query error", &fakeDBStore{room: model.Room{ID: 9}, err: errors.New("db down")}, "", http.StatusInternalServerError},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := serve(tc.db, tc.query)
+
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+			}
+			if got, ok := rec.Result().Header["Has-More"]; ok {
+				t.Errorf("Has-More = %q, want absent", got)
+			}
+		})
+	}
+}

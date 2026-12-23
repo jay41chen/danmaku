@@ -21,8 +21,9 @@ import (
 // handler test 共用的假 DB：auth / room / message handler 的 store interface 都靠它實作
 // 沒有 embed 任何 interface：少實作 handler 需要的方法會直接 compile 不過，不用等到 runtime nil panic
 type fakeDBStore struct {
-	msgs []model.Message
-	err  error
+	msgs    []model.Message
+	hasMore bool // 歷史查詢回傳的 hasMore
+	err     error
 
 	// CreateMessage 用
 	createdMsg       model.Message
@@ -104,27 +105,27 @@ type fakeDBStore struct {
 	gotListLimit   int
 }
 
-func (f *fakeDBStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error) {
+func (f *fakeDBStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, bool, error) {
 	f.queryMsgCalled = true
 	f.gotQueryRoomID = roomID
 	f.gotQueryLimit = limit
 	f.gotQueryViewer = viewerID
 	f.gotQueryKind = "newest"
-	return f.msgs, f.err
+	return f.msgs, f.hasMore, f.err
 }
 
-func (f *fakeDBStore) QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, error) {
+func (f *fakeDBStore) QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, bool, error) {
 	f.queryMsgCalled = true
 	f.gotQueryRoomID, f.gotQueryViewer, f.gotQueryLimit = roomID, viewerID, limit
 	f.gotQueryKind, f.gotQueryCursorID = "before", beforeID
-	return f.msgs, f.err
+	return f.msgs, f.hasMore, f.err
 }
 
-func (f *fakeDBStore) QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, error) {
+func (f *fakeDBStore) QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, bool, error) {
 	f.queryMsgCalled = true
 	f.gotQueryRoomID, f.gotQueryViewer, f.gotQueryLimit = roomID, viewerID, limit
 	f.gotQueryKind, f.gotQueryCursorID = "after", afterID
-	return f.msgs, f.err
+	return f.msgs, f.hasMore, f.err
 }
 
 func (f *fakeDBStore) MessageInRoom(ctx context.Context, roomID, messageID int64) (bool, error) {

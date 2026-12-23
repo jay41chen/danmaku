@@ -93,29 +93,29 @@ const (
 	queryMessageAfterSQL  = queryMessageBase + `AND m.id > $3 ORDER BY m.id ASC LIMIT $4`
 )
 
-// 查最新的 limit 則訊息，新到舊
+// 查最新的 limit 則訊息，新到舊；第二個回傳值 = 還有沒有更舊的
 // roomID 是房間的內部 id：handler 先用 GetRoomByPublicID 換到 id（同時負責回 404），這裡不再檢查房間狀態
 // viewerID 是看的人：0 = 訪客；viewerID 自己的訊息就算他在這間房被 ban 也不過濾
 // 被 ban 的作者的訊息不回傳（viewerID 本人除外）（NOT EXISTS 在讀取時過濾，訊息本身不標記；解除 ban 後全部回來）
 // 一定要 NOT EXISTS：NOT IN / <> ALL 遇到 NULL（user_id 為 NULL 的舊訊息、已刪除的發送者）會變成 unknown，整批訊息消失
-// 過濾在 LIMIT 之前，所以仍會回傳最多 limit 則「看得到的」訊息
+// 過濾在 LIMIT 之前，所以仍會回傳最多 limit 則「看得到的」訊息，第二個回傳值也不會算到看不到的
 // 索引 (room_id, id) 讓 WHERE room_id ... ORDER BY id DESC LIMIT 直接走索引
-func (s *DBStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, error) {
-	return s.queryMessages(ctx, queryMessageNewestSQL, roomID, viewerID, limit)
+func (s *DBStore) QueryMessage(ctx context.Context, roomID, viewerID int64, limit int) ([]model.Message, bool, error) {
+	return s.queryMessages(ctx, limit, queryMessageNewestSQL, roomID, viewerID)
 }
 
-// 查 id 小於 beforeID 的訊息中「緊鄰 beforeID 前面」的 limit 則，新到舊（呼叫端自己反轉成舊到新）
+// 查 id 小於 beforeID 的訊息中「緊鄰 beforeID 前面」的 limit 則，新到舊（呼叫端自己反轉成舊到新）；第二個回傳值 = 這一段前面還有沒有更舊的
 // 其他參數與過濾規則同 QueryMessage；beforeID 存不存在由呼叫端用 MessageInRoom 先確認
-func (s *DBStore) QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, error) {
+func (s *DBStore) QueryMessagesBefore(ctx context.Context, roomID, viewerID, beforeID int64, limit int) ([]model.Message, bool, error) {
 	// 往前翻要拿「緊鄰」的那一段，所以 DESC 取最接近 beforeID 的 limit 則（ASC 會拿到房間最舊的）
-	return s.queryMessages(ctx, queryMessageBeforeSQL, roomID, viewerID, beforeID, limit)
+	return s.queryMessages(ctx, limit, queryMessageBeforeSQL, roomID, viewerID, beforeID)
 }
 
-// 查 id 大於 afterID 的訊息中「緊鄰 afterID 後面」的 limit 則，舊到新（不用反轉）
+// 查 id 大於 afterID 的訊息中「緊鄰 afterID 後面」的 limit 則，舊到新（不用反轉）；第二個回傳值 = 這一段後面還有沒有更新的
 // 其他參數與過濾規則同 QueryMessage；afterID 存不存在由呼叫端用 MessageInRoom 先確認
-func (s *DBStore) QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, error) {
+func (s *DBStore) QueryMessagesAfter(ctx context.Context, roomID, viewerID, afterID int64, limit int) ([]model.Message, bool, error) {
 	// 往後翻直接 ASC 取最接近 afterID 的 limit 則，結果本來就是舊到新，不用反轉
-	return s.queryMessages(ctx, queryMessageAfterSQL, roomID, viewerID, afterID, limit)
+	return s.queryMessages(ctx, limit, queryMessageAfterSQL, roomID, viewerID, afterID)
 }
 
 // messageID 這則訊息是否存在且屬於 roomID（不看 shadow ban：只用來驗證游標）
@@ -127,11 +127,13 @@ func (s *DBStore) MessageInRoom(ctx context.Context, roomID, messageID int64) (b
 	return ok, err
 }
 
-// 三個歷史查詢共用的執行與掃描：sql 是上面的固定常數，args 是它的參數；回傳順序就是 SQL 的 ORDER BY
-func (s *DBStore) queryMessages(ctx context.Context, sql string, args ...any) ([]model.Message, error) {
-	rows, err := s.dbPool.Query(ctx, sql, args...)
+// 三個歷史查詢共用的執行與掃描：sql 是上面的固定常數，args 是它除了 LIMIT 以外的參數；回傳順序就是 SQL 的 ORDER BY
+// 多撈 1 筆（同 GetRoomLists）確定還有沒有下一段，回傳前丟掉
+// 三個 SQL 都從靠近游標（沒游標 = 最新）的那端開始排，所以多的那筆一定在最後面（反轉前）
+func (s *DBStore) queryMessages(ctx context.Context, limit int, sql string, args ...any) ([]model.Message, bool, error) {
+	rows, err := s.dbPool.Query(ctx, sql, append(args, limit+1)...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 
@@ -139,7 +141,7 @@ func (s *DBStore) queryMessages(ctx context.Context, sql string, args ...any) ([
 	for rows.Next() {
 		var msg model.Message
 		if err := rows.Scan(&msg.ID, &msg.UserID, &msg.Username, &msg.Content, &msg.CreatedAt); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		msgs = append(msgs, msg)
 	}
@@ -147,8 +149,11 @@ func (s *DBStore) queryMessages(ctx context.Context, sql string, args ...any) ([
 	// rows.Next() 讀完跟讀到一半出錯（例如連線斷掉）都回 false，迴圈分不出來
 	// pgx 把中途的錯誤存在 rows 裡，只能在迴圈結束後用 rows.Err() 問；放在迴圈前一定是 nil
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	return msgs, nil
+	if len(msgs) > limit {
+		return msgs[:limit], true, nil
+	}
+	return msgs, false, nil
 }
