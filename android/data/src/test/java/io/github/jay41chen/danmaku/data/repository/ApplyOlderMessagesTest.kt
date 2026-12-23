@@ -1,5 +1,6 @@
 package io.github.jay41chen.danmaku.data.repository
 
+import io.github.jay41chen.danmaku.domain.model.OlderLoadStatus
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
@@ -26,7 +27,7 @@ class ApplyOlderMessagesTest {
         hasOlder: Boolean = true,
         hiddenUserIds: Set<Long> = emptySet(),
     ) = MessageListState(
-        result = RoomMessagesState.Loaded(msgs(ids), hasOlder = hasOlder),
+        result = RoomMessagesState.Loaded(msgs(ids), canLoadOlder = hasOlder),
         hiddenUserIds = hiddenUserIds,
         buffered = emptyList(),
         limit = limit,
@@ -40,10 +41,10 @@ class ApplyOlderMessagesTest {
 
     private fun idsOf(state: MessageListState) = loadedOf(state).messages.map { it.id }
 
-    // state 和畫面上的 Loaded 兩邊的 hasOlder 都要對
+    // state 的 hasOlder 和畫面上 Loaded 的 canLoadOlder 兩邊都要對（list 沒滿時兩者相同）
     private fun assertHasOlder(expected: Boolean, state: MessageListState) {
         assertEquals(expected, state.hasOlder)
-        assertEquals(expected, loadedOf(state).hasOlder)
+        assertEquals(expected, loadedOf(state).canLoadOlder)
     }
 
     // 更舊的一頁接在下面，上限變成 2000
@@ -218,5 +219,81 @@ class ApplyOlderMessagesTest {
 
         assertEquals((2L..501L).toList(), idsOf(state))
         assertHasOlder(true, state)
+    }
+
+    private fun statusOf(state: MessageListState) = loadedOf(state).olderLoadStatus
+
+    // 開始抓：Loading、上限放寬，list 不變
+    @Test
+    fun olderLoadStarted_loadingAndLimitRaised() {
+        val state = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+
+        assertEquals(OlderLoadStatus.Loading, statusOf(state))
+        assertEquals(MAX_MESSAGES_WITH_OLDER, state.limit)
+        assertEquals((1001L..1500L).toList(), idsOf(state))
+    }
+
+    // 抓的期間來了新訊息：游標那則不能被擠掉，舊頁回來後中間沒有缺
+    @Test
+    fun receivedDuringOlderLoad_noGapAfterPageArrives() {
+        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+        val received = apply(loading, MessageEvent.Received(msg(1501)))
+
+        val state = apply(received, olderLoaded(901L..1000L))
+
+        assertEquals((901L..1501L).toList(), idsOf(state))
+        assertEquals(OlderLoadStatus.Idle, statusOf(state))
+    }
+
+    @Test
+    fun olderLoadFailed_statusFailed_listUntouched() {
+        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+
+        val state = apply(loading, MessageEvent.OlderLoadFailed)
+
+        assertEquals(OlderLoadStatus.Failed, statusOf(state))
+        assertEquals((1001L..1500L).toList(), idsOf(state))
+        assertHasOlder(true, state)
+    }
+
+    @Test
+    fun returnedToNewest_statusIdle() {
+        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+
+        val state = apply(loading, MessageEvent.ReturnedToNewest)
+
+        assertEquals(OlderLoadStatus.Idle, statusOf(state))
+        assertEquals(MAX_MESSAGES, state.limit)
+    }
+
+    // 其他事件不動 olderLoadStatus
+    @Test
+    fun olderLoadStatus_survivesLiveHiddenAndRefetch() {
+        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+
+        listOf(
+            MessageEvent.Received(msg(1501)),
+            MessageEvent.Received(msg(1500)),
+            MessageEvent.UserHidden(42),
+            historyLoaded(1401L..1500L),
+        ).forEach { event ->
+            assertEquals("after $event", OlderLoadStatus.Loading, statusOf(apply(loading, event)))
+        }
+    }
+
+    @Test
+    fun olderLoadStartedAndFailed_beforeAnyList_unchanged() {
+        assertEquals(MessageListState.Initial, apply(MessageListState.Initial, MessageEvent.OlderLoadStarted))
+        assertEquals(MessageListState.Initial, apply(MessageListState.Initial, MessageEvent.OlderLoadFailed))
+    }
+
+    // list 滿到 MAX_MESSAGES_WITH_OLDER：server 還有，但不能再載入
+    @Test
+    fun atCap_cannotLoadOlder_butStateKeepsHasOlder() {
+        val state = apply(stateOf(1001L..2900L), olderLoaded(901L..1000L))
+
+        assertEquals(MAX_MESSAGES_WITH_OLDER, idsOf(state).size)
+        assertEquals(false, loadedOf(state).canLoadOlder)
+        assertEquals(true, state.hasOlder)
     }
 }

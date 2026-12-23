@@ -1,5 +1,6 @@
 package io.github.jay41chen.danmaku.data.remote.adapter
 
+import retrofit2.Response
 import io.github.jay41chen.danmaku.data.remote.dto.ErrorResponse
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
@@ -41,6 +42,9 @@ private interface ResultTestApi {
 
     @GET("empty")
     suspend fun empty(): ApiResult<Unit>
+
+    @GET("with-response")
+    suspend fun withResponse(): ApiResult<Response<SomeDto>>
 
     @GET("plain")
     suspend fun plain(): SomeDto
@@ -201,5 +205,41 @@ class ApiResultCallTest {
         server.enqueue(json(200, """{"name":"p"}"""))
 
         assertEquals(SomeDto("p"), api.plain())
+    }
+
+    // ApiResult<Response<T>>：body 照樣解析成 T，header 讀得到
+    @Test
+    fun withResponse_200_keepsHeaderAndBody() = runTest {
+        server.enqueue(
+            MockResponse.Builder().code(200).addHeader("Has-More", "true").body("""{"name":"a"}""").build()
+        )
+
+        val response = (api.withResponse() as ApiResult.Success).value
+
+        assertEquals(SomeDto("a"), response.body())
+        assertEquals("true", response.headers()["Has-More"])
+    }
+
+    @Test
+    fun withResponse_missingHeader_isNull() = runTest {
+        server.enqueue(json(200, """{"name":"a"}"""))
+
+        val response = (api.withResponse() as ApiResult.Success).value
+
+        assertNull(response.headers()["Has-More"])
+    }
+
+    @Test
+    fun withResponse_4xx_isFailure() = runTest {
+        server.enqueue(json(404, """{"error":{"code":"room_not_found","message":"no"}}"""))
+
+        assertEquals(ApiResult.Failure(ApiError.Other("room_not_found")), api.withResponse())
+    }
+
+    @Test
+    fun withResponse_204_isOtherFailure() = runTest {
+        server.enqueue(MockResponse.Builder().code(204).build())
+
+        assertEquals(ApiResult.Failure(ApiError.Other(null)), api.withResponse())
     }
 }

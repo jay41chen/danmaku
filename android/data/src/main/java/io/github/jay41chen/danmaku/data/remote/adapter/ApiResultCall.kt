@@ -12,22 +12,24 @@ import retrofit2.Converter
 import retrofit2.Response
 import java.lang.reflect.Type
 
-// 把 Call<T> 包成 Call<ApiResult<T>>：結果（成功或各種失敗）一律放進 ApiResult，不讓 suspend 呼叫 throw。
+// 把 Call<T> 包成 Call<ApiResult<V>>（V 是 T，或要保留 header 時的 Response<T>）：結果（成功或各種失敗）一律放進 ApiResult，不讓 suspend 呼叫 throw。
 // 除了 enqueue 的轉換邏輯，其他方法都只是轉給 delegate
 // 流程：await() → enqueue(callback) → delegate 發請求 → 結果翻成 ApiResult → callback.onResponse(this, Response.success(result)) 叫醒 await
-internal class ApiResultCall<T>(
+internal class ApiResultCall<T, V>(
     private val delegate: Call<T>,
     private val bodyType: Type,
     private val errorConverter: Converter<ResponseBody, ErrorResponse>,
-) : Call<ApiResult<T>> {
+    // 成功時放進 ApiResult.Success 的值
+    private val successValue: (response: Response<T?>, body: T) -> V,
+) : Call<ApiResult<V>> {
 
     // 把 delegate 的結果一律轉成 ApiResult，再用「成功的 Response」交給 callback：
     // 下游是 Retrofit 的 await()，只有 onResponse + 2xx 才不會 throw；成功或失敗寫在 ApiResult 裡
-    override fun enqueue(callback: Callback<ApiResult<T>>) {
+    override fun enqueue(callback: Callback<ApiResult<V>>) {
         delegate.enqueue(object : Callback<T> {
             override fun onResponse(call: Call<T?>, response: Response<T?>) {
                 val body = response.body()
-                val result: ApiResult<T> = try {
+                val result: ApiResult<V> = try {
                     when {
                         !response.isSuccessful -> ApiResult.Failure(
                             response.toApiError(
@@ -35,11 +37,11 @@ internal class ApiResultCall<T>(
                             )
                         )
 
-                        body != null -> ApiResult.Success(body)
+                        body != null -> ApiResult.Success(successValue(response, body))
 
                         bodyType == Unit::class.java -> {
                             @Suppress("UNCHECKED_CAST")
-                            ApiResult.Success(Unit as T)
+                            ApiResult.Success(successValue(response, Unit as T))
                         }
 
                         else -> ApiResult.Failure(ApiError.Other(null))
@@ -55,19 +57,19 @@ internal class ApiResultCall<T>(
             }
 
             override fun onFailure(call: Call<T?>, t: Throwable) {
-                val result: ApiResult<T> = ApiResult.Failure(t.toApiError())
+                val result: ApiResult<V> = ApiResult.Failure(t.toApiError())
                 callback.onResponse(this@ApiResultCall, Response.success(result))
             }
         })
     }
 
     // 只支援 suspend（走 enqueue）；同步 execute 沒有使用情境，明確拒絕比默默回傳錯的結果好
-    override fun execute(): Response<ApiResult<T>> =
+    override fun execute(): Response<ApiResult<V>> =
         throw UnsupportedOperationException("只支援 suspend（enqueue）")
 
     // clone 也要包同一層，否則 retry 時會拿到沒轉換的 Call
-    override fun clone(): Call<ApiResult<T>> =
-        ApiResultCall(delegate.clone(), bodyType, errorConverter)
+    override fun clone(): Call<ApiResult<V>> =
+        ApiResultCall(delegate.clone(), bodyType, errorConverter, successValue)
 
     override fun isExecuted(): Boolean = delegate.isExecuted
 

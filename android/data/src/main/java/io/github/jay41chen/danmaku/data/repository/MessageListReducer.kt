@@ -2,6 +2,7 @@ package io.github.jay41chen.danmaku.data.repository
 
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
+import io.github.jay41chen.danmaku.domain.model.OlderLoadStatus
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 
 // 會改變房間訊息 list 的事件（roomMessages 管線的輸入），用「發生了什麼事」命名
@@ -21,6 +22,12 @@ internal sealed interface MessageEvent {
 
     // 這個使用者在這間房被封鎖了：要把他的訊息從 list 移除
     data class UserHidden(val userId: Long) : MessageEvent
+
+    // 開始抓更舊的一頁（request 還沒回來）
+    data object OlderLoadStarted : MessageEvent
+
+    // 抓更舊的一頁失敗（重試用完或不重試的失敗）
+    data object OlderLoadFailed : MessageEvent
 
     // 往上捲抓到了更舊的一頁；messages 是 server 回傳的原始內容（新的在前，還沒濾掉被隱藏者）
     // hasOlder：server 上有沒有比這一頁更舊的訊息
@@ -42,6 +49,8 @@ internal data class MessageListState(
     val limit: Int = MAX_MESSAGES,
     // server 可能還有比 list 最舊那則更舊的訊息
     val hasOlder: Boolean = true,
+    // 「抓更舊一頁」的 request 目前的狀態
+    val olderLoadStatus: OlderLoadStatus = OlderLoadStatus.Idle,
 ) {
     companion object {
         val Initial = MessageListState(null, emptySet(), emptyList())
@@ -134,14 +143,34 @@ internal fun applyMessageEvent(
             )
         }
 
+        // 上限在 request 發出時就放寬：抓的期間來的新訊息若把最舊那則（游標）擠掉，回來的舊頁和 list 之間會少一則
+        MessageEvent.OlderLoadStarted -> if (displayedMessages == null) {
+            MessageUpdate(previous, emptyList())
+        } else {
+            val loading = previous.copy(olderLoadStatus = OlderLoadStatus.Loading)
+            val newState = withTrimmedMessages(loading, displayedMessages, MAX_MESSAGES_WITH_OLDER, previous.hasOlder)
+            MessageUpdate(newState, emptyList())
+        }
+
+        MessageEvent.OlderLoadFailed -> if (displayedMessages == null) {
+            MessageUpdate(previous, emptyList())
+        } else {
+            val failed = previous.copy(olderLoadStatus = OlderLoadStatus.Failed)
+            val newState = withTrimmedMessages(failed, displayedMessages, previous.limit, previous.hasOlder)
+            MessageUpdate(newState, emptyList())
+        }
+
         is MessageEvent.OlderLoaded -> addOlderMessages(
-            previous,
+            previous.copy(olderLoadStatus = OlderLoadStatus.Idle),
             displayedMessages,
             event.messages,
             event.hasOlder
         )
 
-        MessageEvent.ReturnedToNewest -> returnToNewest(previous, displayedMessages)
+        MessageEvent.ReturnedToNewest -> returnToNewest(
+            previous.copy(olderLoadStatus = OlderLoadStatus.Idle),
+            displayedMessages,
+        )
     }
 }
 
@@ -200,7 +229,7 @@ private fun addLiveMessage(
  * @param untrimmedMessages 要放進去的訊息，由舊到新；可能超過 [limit] 則。
  * @param limit list 最多保留幾則。
  * @param hasOlderBeforeTrim 丟掉之前，server 上有沒有比 [untrimmedMessages] 更舊的訊息。
- * @return 新的狀態：result 是 Loaded，並帶著 limit 和 hasOlder。
+ * @return 新的狀態：result 是 Loaded（帶 [previous] 的 olderLoadStatus），state 記著 limit 和 hasOlder。
  */
 private fun withTrimmedMessages(
     previous: MessageListState,
@@ -213,7 +242,9 @@ private fun withTrimmedMessages(
     return previous.copy(
         result = RoomMessagesState.Loaded(
             messages = untrimmedMessages.takeLast(limit),
-            hasOlder = hasOlderAfterTrim,
+            // 滿到上限就不能再往上接：抓回來的舊頁會立刻被丟掉，然後一直重抓
+            canLoadOlder = hasOlderAfterTrim && untrimmedMessages.size < MAX_MESSAGES_WITH_OLDER,
+            olderLoadStatus = previous.olderLoadStatus,
         ),
         limit = limit,
         hasOlder = hasOlderAfterTrim,

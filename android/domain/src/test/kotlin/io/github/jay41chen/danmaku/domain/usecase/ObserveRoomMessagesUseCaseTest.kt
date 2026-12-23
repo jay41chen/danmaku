@@ -1,5 +1,8 @@
 package io.github.jay41chen.danmaku.domain.usecase
 
+import org.junit.Assert.assertSame
+import kotlinx.coroutines.flow.emptyFlow
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesCommand
 import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
@@ -37,8 +40,15 @@ class ObserveRoomMessagesUseCaseTest {
         val calls = mutableListOf<Pair<String, Long?>>()
         val flows = mutableListOf<MutableSharedFlow<RoomMessagesState>>()
 
-        override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesState> {
+        val commandFlows = mutableListOf<Flow<RoomMessagesCommand>>()
+
+        override fun roomMessages(
+            publicId: String,
+            selfId: Long?,
+            commands: Flow<RoomMessagesCommand>,
+        ): Flow<RoomMessagesState> {
             calls += publicId to selfId
+            commandFlows += commands
             val flow = MutableSharedFlow<RoomMessagesState>()
             flows += flow
             return flow
@@ -67,7 +77,7 @@ class ObserveRoomMessagesUseCaseTest {
     @Test
     fun loaded_callsWithUserIdAndForwardsEmissions() = runTest {
         val received = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { useCase(user(7)).run("p1").collect { received += it } }
+        backgroundScope.launch { useCase(user(7)).run("p1", emptyFlow()).collect { received += it } }
         runCurrent()
 
         assertEquals(listOf<Pair<String, Long?>>("p1" to 7L), messageRepo.calls)
@@ -78,7 +88,7 @@ class ObserveRoomMessagesUseCaseTest {
 
     @Test
     fun guest_callsWithNull() = runTest {
-        backgroundScope.launch { useCase(AccountState.Guest).run("p1").collect { } }
+        backgroundScope.launch { useCase(AccountState.Guest).run("p1", emptyFlow()).collect { } }
         runCurrent()
 
         assertEquals(listOf<Pair<String, Long?>>("p1" to null), messageRepo.calls)
@@ -87,7 +97,7 @@ class ObserveRoomMessagesUseCaseTest {
     @Test
     fun identityChange_resubscribesAndOldFlowNoLongerForwarded() = runTest {
         val received = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { useCase(user(7)).run("p1").collect { received += it } }
+        backgroundScope.launch { useCase(user(7)).run("p1", emptyFlow()).collect { received += it } }
         runCurrent()
 
         userRepo.current.value = AccountState.Guest
@@ -105,12 +115,22 @@ class ObserveRoomMessagesUseCaseTest {
 
     @Test
     fun sameIdDifferentUsername_calledOnce() = runTest {
-        backgroundScope.launch { useCase(user(7, "a")).run("p1").collect { } }
+        backgroundScope.launch { useCase(user(7, "a")).run("p1", emptyFlow()).collect { } }
         runCurrent()
 
         userRepo.current.value = user(7, "b")
         runCurrent()
 
         assertEquals(listOf<Pair<String, Long?>>("p1" to 7L), messageRepo.calls)
+    }
+
+    // commands 原樣交給 repository
+    @Test
+    fun commands_passedThrough() = runTest {
+        val commands = MutableSharedFlow<RoomMessagesCommand>()
+        backgroundScope.launch { useCase(user(7)).run("p1", commands).collect { } }
+        runCurrent()
+
+        assertSame(commands, messageRepo.commandFlows.single())
     }
 }

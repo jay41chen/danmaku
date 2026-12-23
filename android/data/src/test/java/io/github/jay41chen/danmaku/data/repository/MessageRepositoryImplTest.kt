@@ -1,5 +1,13 @@
 package io.github.jay41chen.danmaku.data.repository
 
+import retrofit2.Response
+import okhttp3.Headers.Companion.headersOf
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.Job
+import io.github.jay41chen.danmaku.domain.model.map
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesCommand
+import io.github.jay41chen.danmaku.domain.model.OlderLoadStatus
 import io.github.jay41chen.danmaku.data.di.IdempotencyKeyGenerator
 import io.github.jay41chen.danmaku.data.local.InMemoryPendingSendLocalDataSource
 import io.github.jay41chen.danmaku.data.local.PendingSendLocalDataSource
@@ -90,7 +98,21 @@ class MessageRepositoryImplTest {
         // 第 N 次（從 1 起算）history() 專用的行為：有設就整個取代那次的 gate 與結果（lambda 可以 suspend，回傳那次的結果）
         val historyCallOverrides = mutableMapOf<Int, suspend () -> ApiResult<List<MessageDto>>>()
 
-        override suspend fun history(publicId: String): ApiResult<List<MessageDto>> {
+        // 每次 history() 收到的 beforeId（依呼叫順序）；null = 抓最新一頁
+        val beforeIds = mutableListOf<Long?>()
+
+        // 回應的 Has-More header；null = 不帶（舊版 server）
+        var hasMoreHeader: String? = null
+
+        override suspend fun history(publicId: String, beforeId: Long?): ApiResult<Response<List<MessageDto>>> {
+            beforeIds += beforeId
+            return historyResultOfThisCall(publicId).map { page ->
+                val headers = hasMoreHeader?.let { headersOf("Has-More", it) } ?: headersOf()
+                Response.success(page, headers)
+            }
+        }
+
+        private suspend fun historyResultOfThisCall(publicId: String): ApiResult<List<MessageDto>> {
             historyCalls++
             historyCallOverrides[historyCalls]?.let { return it() }
             historyGate?.await()
@@ -328,7 +350,7 @@ class MessageRepositoryImplTest {
             store = store,
         )
         // Unconfined：emit 一發出 collector 就在同一個呼叫裡收下，才能比較先後
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
         val before = results.size
 
@@ -393,7 +415,7 @@ class MessageRepositoryImplTest {
     fun deliver_failure_emitsNoSent() = runTest {
         val repo = repo(FakeMessageApi(sendResult = ApiResult.Failure(ApiError.NetworkError)))
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
         val countBefore = results.size
 
@@ -537,7 +559,7 @@ class MessageRepositoryImplTest {
         // server 回新的在前
         val repo = repo(FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(2), dto(1)))))
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         assertEquals(success(1, 2).messages, messagesOf(results.last()))
@@ -547,7 +569,7 @@ class MessageRepositoryImplTest {
     fun roomMessages_historyNotFound_emitsNotFound() = runTest {
         val repo = repo(FakeMessageApi(historyResult = ApiResult.Failure(ApiError.Other("room_not_found"))))
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         assertEquals(listOf<RoomMessagesState>(RoomMessagesState.NotFound), results)
@@ -558,7 +580,7 @@ class MessageRepositoryImplTest {
     fun roomMessages_historyFailure_emitsFailed() = runTest {
         val repo = repo(FakeMessageApi(historyResult = ApiResult.Failure(ApiError.Other("boom"))))
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         assertEquals(listOf<RoomMessagesState>(RoomMessagesState.Failed(ApiError.Other("boom"))), results)
@@ -573,7 +595,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         launch { repo.send("p1", "x", 7) }
@@ -591,7 +613,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
         val countBefore = results.size
 
@@ -611,7 +633,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
         val countBefore = results.size
 
@@ -630,7 +652,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         launch { repo.send("p1", "x", 7) }
@@ -652,7 +674,7 @@ class MessageRepositoryImplTest {
             )
         )
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         // send 會卡在 emit，直到 collector 接收；這是預期的
@@ -703,7 +725,7 @@ class MessageRepositoryImplTest {
         val source = FakeRoomEventSource()
         val repo = repo(api, source)
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages(publicId, selfId).toList(results) }
+        backgroundScope.launch { repo.roomMessages(publicId, selfId, emptyFlow()).toList(results) }
         runCurrent()
         return WsSetup(repo, source, api, results)
     }
@@ -726,7 +748,7 @@ class MessageRepositoryImplTest {
             ApiResult.Success(emptyList())
         }
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo(api, source).roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo(api, source).roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         assertEquals(true, subscribedAtFirstHistory)
@@ -868,7 +890,7 @@ class MessageRepositoryImplTest {
         )
         val repo = repo(api, source)
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         source.emit(ServerFrame.UserHidden(42))
@@ -887,7 +909,7 @@ class MessageRepositoryImplTest {
         val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))), historyGate = gate)
         val repo = repo(api, source)
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
 
         source.emit(ServerFrame.NewMessage(msg(2)))
@@ -1003,7 +1025,7 @@ class MessageRepositoryImplTest {
         val api = FakeMessageApi(historyResult = ApiResult.Success(listOf(dto(1))))
         val source = FakeRoomEventSource()
         val repo = repo(api, source)
-        val job = launch { repo.roomMessages("p1", null).toList(mutableListOf()) }
+        val job = launch { repo.roomMessages("p1", null, emptyFlow()).toList(mutableListOf()) }
         runCurrent()
 
         source.emit(ServerFrame.Resync("p1"))
@@ -1089,7 +1111,7 @@ class MessageRepositoryImplTest {
 
     private fun kotlinx.coroutines.test.TestScope.collectRoom(repo: MessageRepositoryImpl): MutableList<RoomMessagesState> {
         val results = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { repo.roomMessages("p1", null).toList(results) }
+        backgroundScope.launch { repo.roomMessages("p1", null, emptyFlow()).toList(results) }
         runCurrent()
         return results
     }
@@ -1326,5 +1348,276 @@ class MessageRepositoryImplTest {
 
         assertEquals(2, api.historyCalls)
         assertEquals(listOf(success(1).messages), results.map(::messagesOf))
+    }
+
+    // ---- 抓更舊的一頁（commands）----
+
+    // server 的一頁：新的在前
+    private fun page(ids: LongRange): ApiResult<List<MessageDto>> = ApiResult.Success(ids.reversed().map { dto(it) })
+
+    // 只記最後一次的 Loaded；測試看它的 ids / 狀態
+    private class OlderSetup(
+        val api: FakeMessageApi,
+        val source: FakeRoomEventSource,
+        val commands: MutableSharedFlow<RoomMessagesCommand>,
+        val results: MutableList<RoomMessagesState>,
+        val job: Job,
+    ) {
+        val last get() = results.last() as RoomMessagesState.Loaded
+        val ids get() = last.messages.map { it.id }
+        val statuses get() = results.map { (it as RoomMessagesState.Loaded).olderLoadStatus }
+    }
+
+    // 開始 collect，第一次 GET 回傳 initialIds 那一頁
+    private fun TestScope.startOlder(initialIds: LongRange = 901L..1000L): OlderSetup {
+        val api = FakeMessageApi(historyResult = page(initialIds))
+        val source = FakeRoomEventSource()
+        val commands = MutableSharedFlow<RoomMessagesCommand>()
+        val results = mutableListOf<RoomMessagesState>()
+        val repo = repo(api, source)
+        val job = backgroundScope.launch { repo.roomMessages("p1", null, commands).toList(results) }
+        runCurrent()
+        return OlderSetup(api, source, commands, results, job)
+    }
+
+    private fun TestScope.send(setup: OlderSetup, command: RoomMessagesCommand) {
+        backgroundScope.launch { setup.commands.emit(command) }
+        runCurrent()
+    }
+
+    // 讓第 call 次 history() 停住，直到 gate 完成才回傳 result
+    private fun gated(api: FakeMessageApi, call: Int, result: ApiResult<List<MessageDto>>): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        api.historyCallOverrides[call] = {
+            gate.await()
+            result
+        }
+        return gate
+    }
+
+    @Test
+    fun loadOlder_fetchesBeforeIdOnce_listGrows_statusLoadingThenIdle() = runTest {
+        val setup = startOlder()
+        val gate = gated(setup.api, 2, page(801L..900L))
+
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+
+        assertEquals(listOf(null, 901L), setup.api.beforeIds)
+        assertEquals(OlderLoadStatus.Loading, setup.last.olderLoadStatus)
+        assertEquals((901L..1000L).toList(), setup.ids)
+
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals((801L..1000L).toList(), setup.ids)
+        assertEquals(
+            listOf(OlderLoadStatus.Idle, OlderLoadStatus.Loading, OlderLoadStatus.Idle),
+            setup.statuses,
+        )
+        assertEquals(listOf(null, 901L), setup.api.beforeIds)
+    }
+
+    @Test
+    fun loadOlder_threeTimesDuringOneRequest_oneGet() = runTest {
+        val setup = startOlder()
+        val gate = gated(setup.api, 2, page(801L..900L))
+
+        repeat(3) { send(setup, RoomMessagesCommand.LoadOlder(901)) }
+        assertEquals(2, setup.api.historyCalls)
+
+        gate.complete(Unit)
+        runCurrent()
+
+        // 被忽略的指令不能排隊、等第一個做完才補發
+        assertEquals(2, setup.api.historyCalls)
+        assertEquals((801L..1000L).toList(), setup.ids)
+    }
+
+    @Test
+    fun loadOlder_afterPreviousFinished_secondGet() = runTest {
+        val setup = startOlder()
+        setup.api.historyCallOverrides[2] = { page(801L..900L) }
+        setup.api.historyCallOverrides[3] = { page(701L..800L) }
+
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder(801))
+
+        assertEquals(listOf(null, 901L, 801L), setup.api.beforeIds)
+        assertEquals((701L..1000L).toList(), setup.ids)
+    }
+
+    @Test
+    fun loadOlder_joinOkRefetchDuringRequest_bothApplied() = runTest {
+        val setup = startOlder()
+        val gate = gated(setup.api, 2, page(801L..900L))
+        setup.api.historyCallOverrides[3] = { page(902L..1001L) }
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+
+        backgroundScope.launch { setup.source.emit(ServerFrame.JoinOk("p1")) }
+        runCurrent()
+        assertEquals((901L..1001L).toList(), setup.ids)
+        assertEquals(OlderLoadStatus.Loading, setup.last.olderLoadStatus)
+
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals((801L..1001L).toList(), setup.ids)
+        assertEquals(OlderLoadStatus.Idle, setup.last.olderLoadStatus)
+    }
+
+    @Test
+    fun loadOlder_duringRefetch_bothApplied() = runTest {
+        val setup = startOlder()
+        val refetchGate = gated(setup.api, 2, page(902L..1001L))
+        setup.api.historyCallOverrides[3] = { page(801L..900L) }
+        backgroundScope.launch { setup.source.emit(ServerFrame.JoinOk("p1")) }
+        runCurrent()
+
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+        assertEquals((801L..1000L).toList(), setup.ids)
+
+        refetchGate.complete(Unit)
+        runCurrent()
+
+        assertEquals((801L..1001L).toList(), setup.ids)
+    }
+
+    @Test
+    fun loadOlder_failsAfterRetries_listKept_thenWorksAgain() = runTest {
+        val setup = startOlder()
+        (2..5).forEach { setup.api.historyCallOverrides[it] = netFail() }
+        setup.api.historyCallOverrides[6] = { page(801L..900L) }
+
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+        advanceTimeBy(3_000)
+        runCurrent()
+
+        assertEquals(5, setup.api.historyCalls)
+        assertEquals(OlderLoadStatus.Failed, setup.last.olderLoadStatus)
+        assertEquals((901L..1000L).toList(), setup.ids)
+
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+
+        assertEquals((801L..1000L).toList(), setup.ids)
+        assertEquals(OlderLoadStatus.Idle, setup.last.olderLoadStatus)
+    }
+
+    @Test
+    fun loadOlder_roomNotFound_failedWithoutRetry_listKept() = runTest {
+        val setup = startOlder()
+        setup.api.historyCallOverrides[2] = { ApiResult.Failure(ApiError.Other("room_not_found")) }
+
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+        advanceTimeBy(10_000)
+        runCurrent()
+
+        assertEquals(2, setup.api.historyCalls)
+        assertEquals(OlderLoadStatus.Failed, setup.last.olderLoadStatus)
+        assertEquals((901L..1000L).toList(), setup.ids)
+    }
+
+    @Test
+    fun loadOlder_rateLimited_waitsRetryAfterPlusJitter() = runTest {
+        val setup = startOlder()
+        setup.api.historyCallOverrides[2] = rateLimited(5)
+        setup.api.historyCallOverrides[3] = { page(801L..900L) }
+
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+        advanceTimeBy(5_000 + RATE_LIMIT_JITTER_MS - 1)
+        runCurrent()
+        assertEquals(2, setup.api.historyCalls)
+        assertEquals(OlderLoadStatus.Loading, setup.last.olderLoadStatus)
+
+        advanceTimeBy(1)
+        runCurrent()
+
+        assertEquals(listOf(null, 901L, 901L), setup.api.beforeIds)
+        assertEquals((801L..1000L).toList(), setup.ids)
+    }
+
+    @Test
+    fun returnToNewest_duringRequest_cancelsIt_statusIdle_limitBackTo500() = runTest {
+        // list 一開始就有 500 則：上限放寬後能長到 501，回到 500 才看得出上限改回來了
+        val setup = startOlder(501L..1000L)
+        var cancelled = false
+        val gate = CompletableDeferred<Unit>()
+        setup.api.historyCallOverrides[2] = {
+            try {
+                gate.await()
+            } finally {
+                cancelled = !gate.isCompleted
+            }
+            page(401L..500L)
+        }
+        send(setup, RoomMessagesCommand.LoadOlder(501))
+        backgroundScope.launch { setup.source.emit(ServerFrame.NewMessage(msg(1001))) }
+        runCurrent()
+        assertEquals((501L..1001L).toList(), setup.ids)
+
+        send(setup, RoomMessagesCommand.ReturnToNewest)
+
+        assertTrue(cancelled)
+        assertEquals(OlderLoadStatus.Idle, setup.last.olderLoadStatus)
+        assertEquals((502L..1001L).toList(), setup.ids)
+
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals((502L..1001L).toList(), setup.ids)
+    }
+
+    @Test
+    fun loadOlder_collectorCancelled_requestCancelled() = runTest {
+        val setup = startOlder()
+        var cancelled = false
+        setup.api.historyCallOverrides[2] = {
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled = true
+            }
+        }
+        send(setup, RoomMessagesCommand.LoadOlder(901))
+        assertEquals(2, setup.api.historyCalls)
+
+        setup.job.cancel()
+        runCurrent()
+
+        assertTrue(cancelled)
+    }
+
+    // ---- Has-More header ----
+
+    private suspend fun TestScope.canLoadOlderWith(header: String?, result: ApiResult<List<MessageDto>>): Boolean {
+        val api = FakeMessageApi(historyResult = result)
+        api.hasMoreHeader = header
+        return (repo(api).history("p1") as RoomMessagesState.Loaded).canLoadOlder
+    }
+
+    @Test
+    fun history_hasMoreHeader_decidesCanLoadOlder() = runTest {
+        assertEquals(false, canLoadOlderWith("false", page(1L..3L)))
+        assertEquals(true, canLoadOlderWith("true", ApiResult.Success(emptyList())))
+    }
+
+    // 沒有 header（舊版 server）或值不是剛好 true / false：看這一頁是不是空的
+    @Test
+    fun history_hasMoreHeaderMissingOrOdd_fallsBackToPageNotEmpty() = runTest {
+        listOf(null, "TRUE", "1", "").forEach { header ->
+            assertEquals("header $header", true, canLoadOlderWith(header, page(1L..3L)))
+            assertEquals("header $header", false, canLoadOlderWith(header, ApiResult.Success(emptyList())))
+        }
+    }
+
+    // 進房的第一頁也照 header
+    @Test
+    fun roomMessages_firstPageHeaderFalse_cannotLoadOlder() = runTest {
+        val api = FakeMessageApi(historyResult = page(1L..3L))
+        api.hasMoreHeader = "false"
+
+        val results = collectRoom(repo(api))
+        runCurrent()
+
+        assertEquals(false, (results.single() as RoomMessagesState.Loaded).canLoadOlder)
     }
 }

@@ -14,12 +14,16 @@ import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesCommand
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.model.SendError
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -65,12 +69,17 @@ internal class MessageRepositoryImpl @Inject constructor(
      *
      * @param publicId 房間的 public id；只收這間房的送出事件與 WebSocket 事件。
      * @param selfId 目前使用者的 user id；null = 訪客或還不知道。用來忽略「關於自己」的 user_hidden（見 [realtimeEvents]），也用來在重抓時保留自己的訊息。
+     * @param commands 畫面下的指令（[RoomMessagesCommand]）；和歷史的抓取請求各走各的，互不取消。
      * @return Loaded(依 id 由小到大的完整 list，每次變動 emit 一次) / NotFound（房間不存在）/ Failed（抓歷史失敗）。
      * 實作用 channelFlow：每個 collector 各自一份 historyRequests 和處理迴圈（cold flow），而且可以在裡面 launch 子 coroutine 與主流程同時跑。
      *
      * @see MessageRepositoryImplTest roomMessages_* 的情境
      */
-    override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesState> =
+    override fun roomMessages(
+        publicId: String,
+        selfId: Long?,
+        commands: Flow<RoomMessagesCommand>,
+    ): Flow<RoomMessagesState> =
         channelFlow {
             // 「要抓歷史」的請求管道；用 Channel 不用 MutableSharedFlow(replay = 0)：
             // Initial 可能在下面的處理迴圈開始 collect 之前就送出，SharedFlow 會直接丟掉，Channel 會先存著（UNLIMITED 所以 send 不會卡住）
@@ -87,6 +96,11 @@ internal class MessageRepositoryImpl @Inject constructor(
                     // 這裡的 send 是 channelFlow 的（放進這個 Flow 的輸出），不是 repository 的 send()（那個是 POST 發彈幕）
                     send(historyEvent(publicId))
                 }
+            }
+
+            // 畫面的指令（抓更舊一頁、回到最新一則）；不經 historyRequests：那邊的 collectLatest 會讓重抓歷史和抓舊頁互相取消
+            launch {
+                handleRoomMessagesCommands(publicId, commands, messageEvents = this@channelFlow)
             }
 
             // 自己送出成功的事件（整個 app 共用一條 sentEvents）
@@ -161,33 +175,96 @@ internal class MessageRepositoryImpl @Inject constructor(
         }
 
     /**
-     * 抓歷史並包成事件；暫時性的失敗（含 429）會自動重試，只有最後一次的結果會變成事件（中間失敗的不會往外傳）。
-     * 重試寫在這裡而不是 OkHttp interceptor：interceptor 會套在每個 request 上（send 的 POST 不能重送）、
-     * 只能用 Thread.sleep 擋住（collectLatest 取消不了）、也沒辦法用 virtual time 測。
+     * 收畫面的指令，決定要不要發「抓更舊一頁」的 request，把過程和結果變成事件送出。
      *
      * @param publicId 房間的 public id。
-     * @return 最後一次 [history] 成功 → HistoryLoaded；NotFound 或（重試用完／不重試的）Failed → HistoryFailed。
+     * @param commands 畫面下的指令。
+     * @param messageEvents 事件的出口；送進去的事件會套用到這間房的訊息 list 上。
      */
-    private suspend fun historyEvent(publicId: String): MessageEvent {
-        var result = history(publicId)
-        // retry 是 0、1、2，就是 config.backoff 要的「第幾次（從 0 起算）」；迴圈跑完代表重試用完，最後一次 GET 後不再等，失敗直接往外傳
-        // 上限 GET_MAX_RETRIES 是含第一次共 4 次；web client/src/realtime/connection.ts 的 HISTORY_MAX_ATTEMPTS = 3 是含第一次的總次數，這裡刻意多一次
-        for (retry in 0 until GET_MAX_RETRIES) {
-            // 成功／NotFound／不會好轉的失敗直接離開；中間的失敗不往外傳，只有最後的 result 會在下面轉成事件
-            val waitMillis = historyRetryDelayMillis(result, retry) ?: break
-            // 等待用 delay 所以可取消：roomMessages 的 collectLatest 來了新的歷史請求時，會取消正在等的重試
-            delay(waitMillis.milliseconds)
-            result = history(publicId)
+    private suspend fun handleRoomMessagesCommands(
+        publicId: String,
+        commands: Flow<RoomMessagesCommand>,
+        messageEvents: SendChannel<MessageEvent>,
+    ): Unit = coroutineScope {
+        // 區域變數：每個 collector（進一次房間）各有一份；放在 class 上的話，一間房的 request 會擋住另一間房。
+        var loadOlderJob: Job? = null
+        commands.collect { command ->
+            when (command) {
+                is RoomMessagesCommand.LoadOlder -> {
+                    // 上一頁還在抓就忽略：捲動時同一個 beforeId 會連續送來很多次（RxJava 的 exhaustMap）。
+                    if (loadOlderJob?.isActive == true) {
+                        return@collect
+                    }
+                    // 開子 coroutine，request 期間才能繼續收指令。
+                    loadOlderJob = launch {
+                        messageEvents.send(element = MessageEvent.OlderLoadStarted)
+                        val result = olderEvent(publicId = publicId, beforeId = command.beforeId)
+                        messageEvents.send(element = result)
+                    }
+                }
+
+                RoomMessagesCommand.ReturnToNewest -> {
+                    // 要 cancelAndJoin 不能只 cancel：等它真的停了，舊頁才不會排在 ReturnedToNewest 後面又被加回去。
+                    loadOlderJob?.cancelAndJoin()
+                    messageEvents.send(element = MessageEvent.ReturnedToNewest)
+                }
+            }
+        }
+    }
+
+
+    /**
+     * 抓更舊的一頁並包成事件；暫時性的失敗會自動重試（同 [historyWithRetry]）。
+     *
+     * @param publicId 房間的 public id。
+     * @param beforeId 只抓 id 比它小的訊息。
+     * @return 成功 → OlderLoaded；其他（含房間不存在）→ OlderLoadFailed。
+     */
+    private suspend fun olderEvent(publicId: String, beforeId: Long): MessageEvent =
+        when (val result = historyWithRetry(publicId, beforeId)) {
+            is RoomMessagesState.Loaded ->
+                MessageEvent.OlderLoaded(result.messages, hasOlder = result.canLoadOlder)
+
+            is RoomMessagesState.Failed,
+            RoomMessagesState.NotFound -> MessageEvent.OlderLoadFailed
         }
 
-        return when (result) {
+    /**
+     * 抓最新一頁歷史並包成事件。
+     *
+     * @param publicId 房間的 public id。
+     * @return 成功 → HistoryLoaded；NotFound 或 Failed → HistoryFailed。
+     */
+    private suspend fun historyEvent(publicId: String): MessageEvent =
+        when (val result = historyWithRetry(publicId, beforeId = null)) {
             is RoomMessagesState.Failed,
             RoomMessagesState.NotFound -> MessageEvent.HistoryFailed(result)
 
-            // 暫時用「這一頁不是空的」當作還有更舊的；之後讀 server 的 response header，沒有 header 時仍用這個值
             is RoomMessagesState.Loaded ->
-                MessageEvent.HistoryLoaded(result.messages, hasOlder = result.messages.isNotEmpty())
+                MessageEvent.HistoryLoaded(result.messages, hasOlder = result.canLoadOlder)
         }
+
+    /**
+     * 抓一頁歷史；暫時性的失敗（含 429）會自動重試，只回傳最後一次的結果（中間失敗的不會往外傳）。
+     * 重試寫在這裡而不是 OkHttp interceptor：interceptor 會套在每個 request 上（send 的 POST 不能重送）、
+     * 只能用 Thread.sleep 擋住（coroutine 取消不了）、也沒辦法用 virtual time 測。
+     *
+     * @param publicId 房間的 public id。
+     * @param beforeId 傳給 [history]。
+     * @return 最後一次 [history] 的結果。
+     */
+    private suspend fun historyWithRetry(publicId: String, beforeId: Long?): RoomMessagesState {
+        var result = history(publicId, beforeId)
+        // retry 是 0、1、2，就是 config.backoff 要的「第幾次（從 0 起算）」；迴圈跑完代表重試用完，最後一次 GET 後不再等，失敗直接往外傳
+        // 上限 GET_MAX_RETRIES 是含第一次共 4 次；web client/src/realtime/connection.ts 的 HISTORY_MAX_ATTEMPTS = 3 是含第一次的總次數，這裡刻意多一次
+        for (retry in 0 until GET_MAX_RETRIES) {
+            // 成功／NotFound／不會好轉的失敗直接離開
+            val waitMillis = historyRetryDelayMillis(result, retry) ?: break
+            // 等待用 delay 所以可取消：呼叫端的 coroutine 被取消（例如新的歷史請求取代舊的）時，正在等的重試也停
+            delay(waitMillis.milliseconds)
+            result = history(publicId, beforeId)
+        }
+        return result
     }
 
     /**
@@ -210,9 +287,17 @@ internal class MessageRepositoryImpl @Inject constructor(
     }
 
     // 歷史訊息（只給 roomMessages 與測試用，不是 domain 介面的一部分）：保留 server 的順序（新的在前）；404 room_not_found 轉成 NotFound，其他失敗原樣帶上去
-    internal suspend fun history(publicId: String): RoomMessagesState {
-        return when (val result = remoteSource.history(publicId)) {
-            is ApiResult.Success -> RoomMessagesState.Loaded(result.value.map { it.toMessage() })
+    // beforeId 不是 null 時只抓比它舊的那一頁；回傳的 canLoadOlder = server 說有沒有比這一頁更舊的
+    internal suspend fun history(publicId: String, beforeId: Long? = null): RoomMessagesState {
+        return when (val result = remoteSource.history(publicId, beforeId)) {
+            is ApiResult.Success -> {
+                val page = result.value.body().orEmpty().map { it.toMessage() }
+                // header 不是剛好 "true" / "false"（舊版 server 沒有）時，用「這一頁不是空的」代替
+                val hasOlder = result.value.headers()["Has-More"]?.toBooleanStrictOrNull()
+                    ?: page.isNotEmpty()
+                RoomMessagesState.Loaded(page, canLoadOlder = hasOlder)
+            }
+
             is ApiResult.Failure -> {
                 val error = result.error
                 if (error is ApiError.Other && error.code == "room_not_found") {
@@ -303,7 +388,7 @@ internal class MessageRepositoryImpl @Inject constructor(
     }
 
     override fun pendingSends(publicId: String, userId: Long?): Flow<List<PendingSend>> =
-        // 只留這個帳號送的：換帳號後看不到前一個帳號失敗的列，也就按不到重送；訪客（null）一律空
+    // 只留這個帳號送的：換帳號後看不到前一個帳號失敗的列，也就按不到重送；訪客（null）一律空
         // （之後換 Room 可改成 DAO 的 WHERE publicId = ? AND ownerUserId = ?）
         pendingStore.observe(publicId).map { list -> list.filter { it.ownerUserId == userId } }
 

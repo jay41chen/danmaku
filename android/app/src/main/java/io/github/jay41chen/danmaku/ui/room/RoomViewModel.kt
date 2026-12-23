@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -209,7 +210,8 @@ class RoomViewModel @AssistedInject constructor(
         combine(
             flow { emit(getRoom.run(publicId)) },
             // 放在 combine 之前：combine 在房間資料回來前只留最新一次 emission，放後面會漏掉中間的 Launch
-            flow2 = observeRoomMessages.run(publicId)
+            // commands 暫時是空的：「往上捲載入更舊訊息」的 UI 還沒做
+            flow2 = observeRoomMessages.run(publicId, commands = emptyFlow())
                 .onEach { result ->
                     // effects 是 List，整包一次交給 reducer（它會逐個處理）
                     if (result is RoomMessagesState.Loaded && result.effects.isNotEmpty()) {

@@ -83,9 +83,29 @@ class MessageApiTest {
     fun history_withoutIdempotencyKey_isNull() = runTest {
         server.enqueue(MockResponse.Builder().code(200).body("""[{"id":5,"content":"hi"}]""").build())
 
-        val result = api.history("abc")
+        val result = api.history("abc", null)
 
-        val dto: MessageDto = (result as ApiResult.Success).value.single()
+        val dto: MessageDto = (result as ApiResult.Success).value.body()!!.single()
         assertNull(dto.idempotencyKey)
+    }
+
+    // beforeId 放在 ?before=；Has-More header 讀得到
+    @Test
+    fun history_withBeforeId_addsQueryAndKeepsHeader() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).addHeader("Has-More", "false").body("[]").build())
+
+        val result = api.history("abc", 901)
+
+        assertEquals("/rooms/abc/messages?before=901", server.takeRequest().target)
+        assertEquals("false", (result as ApiResult.Success).value.headers()["Has-More"])
+    }
+
+    @Test
+    fun history_withoutBeforeId_noQuery() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).body("[]").build())
+
+        api.history("abc", null)
+
+        assertEquals("/rooms/abc/messages", server.takeRequest().target)
     }
 }

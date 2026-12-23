@@ -1,5 +1,6 @@
 package io.github.jay41chen.danmaku
 
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesCommand
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
@@ -21,7 +22,11 @@ class FakeMessageRepository : MessageRepository {
     private var latestFlow = MutableSharedFlow<RoomMessagesState>(replay = 1, extraBufferCapacity = 16)
 
     // 記錄 publicId，回傳這次 call 專屬的 flow（和真的一樣不會結束）
-    override fun roomMessages(publicId: String, selfId: Long?): Flow<RoomMessagesState> {
+    override fun roomMessages(
+        publicId: String,
+        selfId: Long?,
+        commands: Flow<RoomMessagesCommand>,
+    ): Flow<RoomMessagesState> {
         roomMessagesCalls += publicId
         latestFlow = MutableSharedFlow(replay = 1, extraBufferCapacity = 16)
         return latestFlow
