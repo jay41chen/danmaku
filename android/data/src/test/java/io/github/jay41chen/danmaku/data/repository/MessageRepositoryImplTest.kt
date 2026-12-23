@@ -54,6 +54,7 @@ class MessageRepositoryImplTest {
 
     private companion object {
         const val RESYNC_DELAY_MS = 3_000L
+        const val RATE_LIMIT_JITTER_MS = 300L
     }
 
     // 固定回傳指定結果，並記錄收到的 publicId 與 request body；
@@ -140,6 +141,7 @@ class MessageRepositoryImplTest {
         backgroundGraceMillis = 5_000L,
         roomSwitchGraceMillis = 0L,
         resyncDelayMillis = { RESYNC_DELAY_MS },
+        rateLimitJitterMillis = { RATE_LIMIT_JITTER_MS },
         joinTimeoutMillis = 5_000L,
     )
 
@@ -1080,7 +1082,8 @@ class MessageRepositoryImplTest {
         assertEquals(2, api.historyCalls)
     }
 
-    // --- 抓歷史的重試：NetworkError / Unavailable 才重試，第一次之後最多重試 3 次（最多 4 次 GET），每次之間等 config.backoff(第幾次) ---
+    // --- 抓歷史的重試：NetworkError / Unavailable / RateLimited 才重試，第一次之後最多重試 3 次（最多 4 次 GET）；
+    // RateLimited 等 Retry-After＋jitter，其他兩種等 config.backoff(第幾次) ---
 
     private fun netFail(): suspend () -> ApiResult<List<MessageDto>> = { ApiResult.Failure(ApiError.NetworkError) }
 
@@ -1168,10 +1171,10 @@ class MessageRepositoryImplTest {
         assertEquals(listOf<RoomMessagesState>(RoomMessagesState.NotFound), results)
     }
 
-    // 其他失敗（Unauthorized、RateLimited、Other）不重試：馬上 emit Failed，只抓一次
+    // 其他失敗（Unauthorized、Other）不重試：馬上 emit Failed，只抓一次
     @Test
     fun roomMessages_historyNonRetryableFailure_notRetried() = runTest {
-        listOf(ApiError.Unauthorized, ApiError.RateLimited(5), ApiError.Other("boom")).forEach { error ->
+        listOf(ApiError.Unauthorized, ApiError.Other("boom")).forEach { error ->
             val api = FakeMessageApi(historyResult = ApiResult.Failure(error))
             val results = collectRoom(repo(api))
             assertEquals(listOf<RoomMessagesState>(RoomMessagesState.Failed(error)), results)
@@ -1181,6 +1184,94 @@ class MessageRepositoryImplTest {
 
             assertEquals("calls for $error", 1, api.historyCalls)
         }
+    }
+
+    private fun rateLimited(seconds: Int): suspend () -> ApiResult<List<MessageDto>> =
+        { ApiResult.Failure(ApiError.RateLimited(seconds)) }
+
+    // 429 後等滿 Retry-After＋jitter 才重抓，中間不 emit Failed
+    @Test
+    fun roomMessages_historyRateLimitedThenSuccess_waitsRetryAfterPlusJitter() = runTest {
+        val api = FakeMessageApi()
+        api.historyCallOverrides[1] = rateLimited(5)
+        api.historyCallOverrides[2] = { ApiResult.Success(listOf(dto(1))) }
+        val results = collectRoom(repo(api))
+
+        advanceTimeBy(5_000 + RATE_LIMIT_JITTER_MS - 1)
+        runCurrent()
+        assertEquals(1, api.historyCalls)
+        assertTrue(results.isEmpty())
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, api.historyCalls)
+        assertEquals(listOf(success(1).messages), results.map(::messagesOf))
+    }
+
+    // 每次都 429：同樣最多 4 次 GET，之後 emit Failed(RateLimited)
+    @Test
+    fun roomMessages_historyRateLimitedAllAttempts_emitsFailedAfterMaxRetries() = runTest {
+        val api = FakeMessageApi(historyResult = ApiResult.Failure(ApiError.RateLimited(5)))
+        val results = collectRoom(repo(api))
+
+        advanceTimeBy(3 * (5_000 + RATE_LIMIT_JITTER_MS) - 1)
+        runCurrent()
+        assertEquals(3, api.historyCalls)
+        assertTrue(results.isEmpty())
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(4, api.historyCalls)
+        assertEquals(listOf<RoomMessagesState>(RoomMessagesState.Failed(ApiError.RateLimited(5))), results)
+
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(4, api.historyCalls)
+    }
+
+    // 429 和 NetworkError 交錯：各用各的等待（5 秒＋jitter，然後 backoff 1 秒）
+    @Test
+    fun roomMessages_historyRateLimitedThenNetworkError_usesEachWait() = runTest {
+        val api = FakeMessageApi()
+        api.historyCallOverrides[1] = rateLimited(5)
+        api.historyCallOverrides[2] = netFail()
+        api.historyCallOverrides[3] = { ApiResult.Success(listOf(dto(1))) }
+        val results = collectRoom(repo(api))
+
+        advanceTimeBy(5_000 + RATE_LIMIT_JITTER_MS - 1)
+        runCurrent()
+        assertEquals(1, api.historyCalls)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, api.historyCalls)
+
+        advanceTimeBy(999)
+        runCurrent()
+        assertEquals(2, api.historyCalls)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(3, api.historyCalls)
+        assertEquals(listOf(success(1).messages), results.map(::messagesOf))
+    }
+
+    // 429 等待期間收到 JoinOk：舊的重試被取消，由新請求取代
+    @Test
+    fun roomMessages_joinOkDuringRateLimitWait_cancelsOldRetry() = runTest {
+        val api = FakeMessageApi()
+        api.historyCallOverrides[1] = rateLimited(5)
+        api.historyCallOverrides[2] = { ApiResult.Success(listOf(dto(1))) }
+        val source = FakeRoomEventSource()
+        val results = collectRoom(repo(api, source))
+
+        advanceTimeBy(500)
+        source.emit(ServerFrame.JoinOk("p1"))
+        runCurrent()
+        assertEquals(2, api.historyCalls)
+
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(2, api.historyCalls)
+        assertEquals(listOf(success(1).messages), results.map(::messagesOf))
     }
 
     // JoinOk 觸發的抓取也要重試：第 2 次 GET（JoinOk 的第一次）失敗、第 3 次成功，只 emit 合併後的 list

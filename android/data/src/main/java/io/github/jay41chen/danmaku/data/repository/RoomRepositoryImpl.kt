@@ -7,6 +7,7 @@ import io.github.jay41chen.danmaku.data.remote.RoomApi
 import io.github.jay41chen.danmaku.data.remote.RoomListPagingDataSource
 import io.github.jay41chen.danmaku.data.remote.dto.CreateRoomRequest
 import io.github.jay41chen.danmaku.data.remote.dto.toPopularRoom
+import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeConfig
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.CreateRoomResult
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.flow
 import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 private const val PAGE_SIZE = 20
@@ -34,6 +36,8 @@ private val POPULAR_REFRESH_INTERVAL = 30.seconds
 internal class RoomRepositoryImpl @Inject constructor(
     private val remoteSource: RoomApi,
     private val pagingDataSource: RoomListPagingDataSource,
+    // 名字是 socket 的設定，這裡只用 rateLimitJitterMillis：跟抓歷史共用同一個值，test 也能換掉；為一個值另開型別不划算
+    private val config: RealtimeConfig,
 ) : RoomRepository {
 
     // 房間列表的分頁 Flow，Home 的 ViewModel 訂閱；PagingSource 由 pagingDataSource 提供，建房成功後由 createRoom 呼叫 pagingDataSource.invalidate() 讓 Pager 重新載入
@@ -61,9 +65,23 @@ internal class RoomRepositoryImpl @Inject constructor(
         return flow
     }
 
-    // 取單一房間：404 room_not_found 轉成 NotFound，其他失敗原樣帶上去；
-    // created_at 解析失敗當成 Failure（這裡在 CallAdapter 之後，不能丟例外否則會 crash）
+    // 取單一房間：429 照 Retry-After 等完自動重打，只回傳最後一次的結果。
+    // 要重打是因為進房時這個 GET 和抓歷史同時送出，歷史遇到 429 會等，這邊不等的話整頁還是錯誤畫面。
+    // 其他結果（含 NetworkError / Unavailable）馬上回傳，讓使用者自己按重新載入
     override suspend fun room(publicId: String): RoomResult {
+        var result = fetchRoom(publicId)
+        for (retry in 0 until GET_MAX_RETRIES) {
+            val error = (result as? RoomResult.Failure)?.error as? ApiError.RateLimited ?: break
+            // 用 delay 所以可取消：呼叫端的 coroutine 被取消（離開房間）就不會再打
+            delay(rateLimitWaitMillis(error, config.rateLimitJitterMillis()).milliseconds)
+            result = fetchRoom(publicId)
+        }
+        return result
+    }
+
+    // 打一次 GET：404 room_not_found 轉成 NotFound，其他失敗原樣帶上去；
+    // created_at 解析失敗當成 Failure（這裡在 CallAdapter 之後，不能丟例外否則會 crash）
+    private suspend fun fetchRoom(publicId: String): RoomResult {
         return when (val result = remoteSource.getRoom(publicId)) {
             is ApiResult.Success -> {
                 val dto = result.value

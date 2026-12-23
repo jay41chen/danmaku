@@ -39,9 +39,6 @@ import kotlin.time.Duration.Companion.milliseconds
 // 「要抓歷史」的原因：Initial = 剛開始 collect；JoinOk = 收到 join_ok；Resync = 收到 resync（要先延遲再抓）
 private enum class HistoryRequest { Initial, JoinOk, Resync }
 
-// 抓歷史失敗時，第一次之後最多再重試幾次（總共最多 4 次 GET）；web client/src/realtime/connection.ts 的 HISTORY_MAX_ATTEMPTS = 3 是含第一次的總次數，這裡刻意多一次
-private const val HISTORY_MAX_RETRIES = 3
-
 internal class MessageRepositoryImpl @Inject constructor(
     private val remoteSource: MessageApi,
     private val roomEventSource: RoomEventSource,
@@ -164,7 +161,7 @@ internal class MessageRepositoryImpl @Inject constructor(
         }
 
     /**
-     * 抓歷史並包成事件；暫時性的失敗會自動重試，只有最後一次的結果會變成事件（中間失敗的不會往外傳）。
+     * 抓歷史並包成事件；暫時性的失敗（含 429）會自動重試，只有最後一次的結果會變成事件（中間失敗的不會往外傳）。
      * 重試寫在這裡而不是 OkHttp interceptor：interceptor 會套在每個 request 上（send 的 POST 不能重送）、
      * 只能用 Thread.sleep 擋住（collectLatest 取消不了）、也沒辦法用 virtual time 測。
      *
@@ -174,11 +171,12 @@ internal class MessageRepositoryImpl @Inject constructor(
     private suspend fun historyEvent(publicId: String): MessageEvent {
         var result = history(publicId)
         // retry 是 0、1、2，就是 config.backoff 要的「第幾次（從 0 起算）」；迴圈跑完代表重試用完，最後一次 GET 後不再等，失敗直接往外傳
-        for (retry in 0 until HISTORY_MAX_RETRIES) {
+        // 上限 GET_MAX_RETRIES 是含第一次共 4 次；web client/src/realtime/connection.ts 的 HISTORY_MAX_ATTEMPTS = 3 是含第一次的總次數，這裡刻意多一次
+        for (retry in 0 until GET_MAX_RETRIES) {
             // 成功／NotFound／不會好轉的失敗直接離開；中間的失敗不往外傳，只有最後的 result 會在下面轉成事件
-            if (!isRetryable(result)) break
+            val waitMillis = historyRetryDelayMillis(result, retry) ?: break
             // 等待用 delay 所以可取消：roomMessages 的 collectLatest 來了新的歷史請求時，會取消正在等的重試
-            delay(config.backoff(retry).milliseconds)
+            delay(waitMillis.milliseconds)
             result = history(publicId)
         }
 
@@ -191,13 +189,23 @@ internal class MessageRepositoryImpl @Inject constructor(
     }
 
     /**
-     * 這次 [history] 的結果值不值得再打一次。
-     * 只有 NetworkError / Unavailable（503）是暫時性的；4xx 重試也不會變：401 已由 UnauthorizedRetryInterceptor 刷新並重試過一次，
-     * RateLimited 是 server 要我們等得比這個 backoff 更久，room_not_found 在 [history] 已轉成 NotFound（不是 Failed）。
+     * 這次 [history] 失敗後，隔多久再打一次。
+     * 只有 NetworkError / Unavailable（503）/ RateLimited（429）是暫時性的；其他 4xx 重試也不會變：
+     * 401 已由 UnauthorizedRetryInterceptor 刷新並重試過一次，room_not_found 在 [history] 已轉成 NotFound（不是 Failed）。
+     *
+     * @param result 這次 [history] 的結果。
+     * @param retry 第幾次重試（從 0 起算）。
+     * @return 要等的毫秒數；null = 不重試。
      */
-    private fun isRetryable(result: RoomMessagesState): Boolean =
-        result is RoomMessagesState.Failed &&
-                (result.error is ApiError.NetworkError || result.error is ApiError.Unavailable)
+    private fun historyRetryDelayMillis(result: RoomMessagesState, retry: Int): Long? {
+        if (result !is RoomMessagesState.Failed) return null
+        return when (val error = result.error) {
+            // 429 不用 backoff，照 Retry-After 等（見 rateLimitWaitMillis）
+            is ApiError.RateLimited -> rateLimitWaitMillis(error, config.rateLimitJitterMillis())
+            ApiError.NetworkError, ApiError.Unavailable -> config.backoff(retry)
+            else -> null
+        }
+    }
 
     // 歷史訊息（只給 roomMessages 與測試用，不是 domain 介面的一部分）：保留 server 的順序（新的在前）；404 room_not_found 轉成 NotFound，其他失敗原樣帶上去
     internal suspend fun history(publicId: String): RoomMessagesState {

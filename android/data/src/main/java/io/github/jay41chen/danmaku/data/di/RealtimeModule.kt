@@ -23,6 +23,8 @@ internal object RealtimeModule {
         // 隨機 0–2 秒讓同一間房的 viewer 不要同時打 GET
         // 取捨：如果 resync 持續比固定延遲更密（例如 Redis 一直抖動），抓取會一直被往後延（已知問題）
         resyncDelayMillis = { 2_500L + Random.nextLong(2_000) },
+        // 429 重抓歷史、房間資料時，Retry-After 之外再隨機多等 0–1 秒：Retry-After 是進位後的整數秒，不加的話同一個 IP 後面的人會同時重打
+        rateLimitJitterMillis = { Random.nextLong(1_001) },
         joinTimeoutMillis = 5_000,
     )
 }

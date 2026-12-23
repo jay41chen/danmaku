@@ -183,6 +183,7 @@ class RealtimeManagerTest {
             backgroundGraceMillis = GRACE_MS,
             roomSwitchGraceMillis = roomSwitchGraceMillis,
             resyncDelayMillis = { 0L },
+            rateLimitJitterMillis = { 0L },
             joinTimeoutMillis = joinTimeoutMillis,
         ),
     )

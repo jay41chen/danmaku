@@ -7,6 +7,7 @@ import io.github.jay41chen.danmaku.data.remote.dto.PopularRoomDto
 import io.github.jay41chen.danmaku.data.remote.dto.PopularRoomListResponse
 import io.github.jay41chen.danmaku.data.remote.dto.RoomDetailDto
 import io.github.jay41chen.danmaku.data.remote.dto.RoomListResponse
+import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeConfig
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.CreateRoomResult
@@ -22,6 +23,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -35,6 +37,10 @@ import java.time.Instant
 //   失敗一律不 invalidate。request body 的 room_name 是傳入的 name。
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoomRepositoryImplTest {
+
+    private companion object {
+        const val RATE_LIMIT_JITTER_MS = 300L
+    }
 
     // 每次呼叫依序取一個腳本：回 Success(list) 或 Failure；同時記錄收到的參數與呼叫次數
     private class FakeRoomApi(private val script: List<() -> ApiResult<List<PopularRoomDto>>>) : RoomApi {
@@ -59,9 +65,11 @@ class RoomRepositoryImplTest {
         override suspend fun createRoom(body: CreateRoomRequest): ApiResult<RoomDetailDto> = error("not used")
     }
 
-    // getRoom 專用的 fake：固定回傳指定結果，並記錄收到的 publicId
-    private class FakeDetailApi(private val result: ApiResult<RoomDetailDto>) : RoomApi {
+    // getRoom 專用的 fake：依序回傳指定結果（用完後一直回最後一個），並記錄收到的 publicId 與呼叫次數
+    private class FakeDetailApi(private vararg val results: ApiResult<RoomDetailDto>) : RoomApi {
         var lastPublicId: String? = null
+        var calls = 0
+            private set
 
         override suspend fun listRooms(limit: Int, pageToken: String?): ApiResult<RoomListResponse> =
             error("not used")
@@ -71,6 +79,8 @@ class RoomRepositoryImplTest {
 
         override suspend fun getRoom(publicId: String): ApiResult<RoomDetailDto> {
             lastPublicId = publicId
+            val result = results[minOf(calls, results.lastIndex)]
+            calls++
             return result
         }
 
@@ -107,7 +117,16 @@ class RoomRepositoryImplTest {
     private val fail: () -> ApiResult<List<PopularRoomDto>> = { ApiResult.Failure(ApiError.NetworkError) }
 
     private fun repo(api: RoomApi, dataSource: RoomListPagingDataSource = RoomListPagingDataSource(api)) =
-        RoomRepositoryImpl(remoteSource = api, pagingDataSource = dataSource)
+        RoomRepositoryImpl(remoteSource = api, pagingDataSource = dataSource, config = testConfig)
+
+    private val testConfig = RealtimeConfig(
+        backoff = { 1_000L },
+        backgroundGraceMillis = 5_000L,
+        roomSwitchGraceMillis = 0L,
+        resyncDelayMillis = { 0L },
+        rateLimitJitterMillis = { RATE_LIMIT_JITTER_MS },
+        joinTimeoutMillis = 5_000L,
+    )
 
     // 訂閱就立刻打一次，帶 sort=viewers、limit=10，並把 DTO 轉成 domain
     @Test
@@ -260,6 +279,84 @@ class RoomRepositoryImplTest {
         val api = FakeDetailApi(ApiResult.Failure(ApiError.NetworkError))
 
         assertEquals(RoomResult.Failure(ApiError.NetworkError), repo(api).room("p1"))
+    }
+
+    // --- 429 的重試：只有 RateLimited 重打，第一次之後最多 3 次，每次等 Retry-After＋jitter ---
+
+    // 等滿 Retry-After＋jitter 才打第 2 次，只回傳最後的 Success
+    @Test
+    fun room_rateLimitedThenSuccess_waitsRetryAfterPlusJitter() = runTest {
+        val api = FakeDetailApi(
+            ApiResult.Failure(ApiError.RateLimited(5)),
+            ApiResult.Success(detailDto("2026-12-04T01:02:03Z")),
+        )
+        var result: RoomResult? = null
+        backgroundScope.launch { result = repo(api).room("p1") }
+
+        advanceTimeBy(5_000 + RATE_LIMIT_JITTER_MS - 1)
+        runCurrent()
+        assertEquals(1, api.calls)
+        assertNull(result)
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, api.calls)
+        assertTrue(result is RoomResult.Success)
+    }
+
+    // 每次都 429：1 + 3 次後回 Failure(RateLimited)，之後不再打
+    @Test
+    fun room_rateLimitedAllAttempts_returnsFailureAfterMaxRetries() = runTest {
+        val api = FakeDetailApi(ApiResult.Failure(ApiError.RateLimited(5)))
+        var result: RoomResult? = null
+        backgroundScope.launch { result = repo(api).room("p1") }
+
+        advanceTimeBy(3 * (5_000 + RATE_LIMIT_JITTER_MS) - 1)
+        runCurrent()
+        assertEquals(3, api.calls)
+        assertNull(result)
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(4, api.calls)
+        assertEquals(RoomResult.Failure(ApiError.RateLimited(5)), result)
+
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(4, api.calls)
+    }
+
+    // NetworkError / Unavailable 不重打：只打一次、不用等就回傳
+    @Test
+    fun room_networkErrorOrUnavailable_notRetried() = runTest {
+        listOf(ApiError.NetworkError, ApiError.Unavailable).forEach { error ->
+            val api = FakeDetailApi(ApiResult.Failure(error))
+            var result: RoomResult? = null
+            backgroundScope.launch { result = repo(api).room("p1") }
+
+            runCurrent()
+            assertEquals(RoomResult.Failure(error), result)
+
+            advanceTimeBy(60_000)
+            runCurrent()
+            assertEquals(1, api.calls)
+        }
+    }
+
+    // 等待期間取消（離開房間）：不再打
+    @Test
+    fun room_cancelledDuringRateLimitWait_stopsRetrying() = runTest {
+        val api = FakeDetailApi(ApiResult.Failure(ApiError.RateLimited(5)))
+        val job = backgroundScope.launch { repo(api).room("p1") }
+
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(1, api.calls)
+
+        job.cancel()
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(1, api.calls)
     }
 
     // created_at 格式錯誤 → 不丟例外，回 Failure(Other(null))
