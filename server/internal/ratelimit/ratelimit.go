@@ -14,6 +14,7 @@ import (
 )
 
 // 限流的時間預算：Redis 不回應時要在這段時間內放棄（依規則 fail open 或 fail closed），不能讓 request 卡住
+// Allow 超時只是呼叫端不等了，指令本身可能在背景繼續做完（見 redisstore 的 finishInBackground）
 // 本機 Redis 一次呼叫遠低於 1ms、M6 POST p99 約 6ms，200ms 很寬鬆
 const checkTimeout = 200 * time.Millisecond
 

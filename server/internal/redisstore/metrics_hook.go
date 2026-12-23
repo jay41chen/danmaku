@@ -38,7 +38,8 @@ func (metricsHook) DialHook(next redis.DialHook) redis.DialHook {
 func (metricsHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
 		start := time.Now()
-		// 重試發生在 next 裡面：一筆時間 = 呼叫端總共等了多久（含重試）
+		// 重試發生在 next 裡面：一筆時間 = 指令總共花多久（含重試）
+		// Allow 和 Publish 走 finishInBackground：呼叫端可能更早就走了，這裡記的是指令實際的時間，不是呼叫端等的時間
 		err := next(ctx, cmd)
 		recordRedisCommand(ctx, cmd.Name(), start, err)
 		return err

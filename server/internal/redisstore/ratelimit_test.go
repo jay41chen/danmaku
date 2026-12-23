@@ -2,6 +2,7 @@ package redisstore
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -83,6 +84,76 @@ func TestAllow(t *testing.T) {
 			t.Errorf("Allow after window = (%v, %v), want (true, nil)", allowed, err)
 		}
 	})
+}
+
+// Redis 回得比呼叫端的期限慢：呼叫端準時離開，指令在背景做完，同一條連線接著用
+func TestAllowSlowRedisKeepsConnection(t *testing.T) {
+	// Given：第一次 Allow 把連線建好、script 載進 Redis
+	s, proxy := newSlowRedisStore(t)
+	key := "rl:test:" + t.Name()
+	s.client.Del(t.Context(), key)
+	t.Cleanup(func() { s.client.Del(context.Background(), key) })
+	if _, _, err := s.Allow(t.Context(), key, 10, time.Minute); err != nil {
+		t.Fatalf("warm-up Allow: %v", err)
+	}
+	connsBefore := proxy.accepted.Load()
+	proxy.setDelay(slowReplyDelay)
+
+	// When
+	ctx, cancel := context.WithTimeout(t.Context(), slowCallerTimeout)
+	defer cancel()
+	start := time.Now()
+	_, _, err := s.Allow(ctx, key, 10, time.Minute)
+	elapsed := time.Since(start)
+
+	// Then
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("slow Allow err = %v, want %v", err, context.DeadlineExceeded)
+	}
+	if elapsed >= slowReplyDelay {
+		t.Errorf("slow Allow took %v, want about %v (before the %v reply)", elapsed, slowCallerTimeout, slowReplyDelay)
+	}
+	waitPoolIdle(t, s)
+	proxy.setDelay(0)
+	if _, _, err := s.Allow(t.Context(), key, 10, time.Minute); err != nil {
+		t.Fatalf("Allow after slow reply: %v", err)
+	}
+	if got := proxy.accepted.Load(); got != connsBefore {
+		t.Errorf("connections accepted = %d, want %d (the slow command's connection is reused)", got, connsBefore)
+	}
+	// 三次都有算到
+	if count, err := s.client.Get(t.Context(), key).Int(); err != nil || count != 3 {
+		t.Errorf("count = (%d, %v), want (3, nil)", count, err)
+	}
+}
+
+// Redis 回得比 ReadTimeout 慢：script 只能跑一次，計數不能多算
+func TestAllowReplySlowerThanReadTimeoutCountsOnce(t *testing.T) {
+	t.Parallel()
+	// Given：script 先載進 Redis（不佔計數）；連線池裡有多條 idle 連線
+	s, proxy := newSlowRedisStore(t)
+	direct := newDirectClient(t)
+	key := "rl:test:" + t.Name()
+	direct.Del(t.Context(), key)
+	t.Cleanup(func() { direct.Del(context.Background(), key) })
+	if err := allowScript.Load(t.Context(), direct).Err(); err != nil {
+		t.Fatalf("SCRIPT LOAD: %v", err)
+	}
+	warmPool(t, s, proxy)
+	proxy.setDelay(overReadTimeoutReplyDelay)
+
+	// When
+	ctx, cancel := context.WithTimeout(t.Context(), slowCallerTimeout)
+	defer cancel()
+	if _, _, err := s.Allow(ctx, key, 10, time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("slow Allow err = %v, want %v", err, context.DeadlineExceeded)
+	}
+
+	// Then
+	time.Sleep(resendWindow)
+	if count, err := direct.Get(t.Context(), key).Int(); err != nil || count != 1 {
+		t.Errorf("count = (%d, %v), want (1, nil)", count, err)
+	}
 }
 
 func TestReset(t *testing.T) {

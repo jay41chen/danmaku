@@ -86,6 +86,81 @@ func TestRoomPubSub(t *testing.T) {
 	}
 }
 
+// 需要真的 Redis：沒設 TEST_REDIS_URL 就 skip
+// Redis 回得比呼叫端的期限慢：呼叫端準時離開，PUBLISH 在背景做完，同一條連線接著用
+func TestPublishSlowRedisKeepsConnection(t *testing.T) {
+	// Given：第一次 Publish 把連線建好
+	s, proxy := newSlowRedisStore(t)
+	room := "test-" + t.Name()
+	if err := s.Publish(t.Context(), room, "warm-up"); err != nil {
+		t.Fatalf("warm-up Publish: %v", err)
+	}
+	connsBefore := proxy.accepted.Load()
+	proxy.setDelay(slowReplyDelay)
+
+	// When
+	ctx, cancel := context.WithTimeout(t.Context(), slowCallerTimeout)
+	defer cancel()
+	start := time.Now()
+	err := s.Publish(ctx, room, "slow")
+	elapsed := time.Since(start)
+
+	// Then
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("slow Publish err = %v, want %v", err, context.DeadlineExceeded)
+	}
+	if elapsed >= slowReplyDelay {
+		t.Errorf("slow Publish took %v, want about %v (before the %v reply)", elapsed, slowCallerTimeout, slowReplyDelay)
+	}
+	waitPoolIdle(t, s)
+	proxy.setDelay(0)
+	if err := s.Publish(t.Context(), room, "after"); err != nil {
+		t.Fatalf("Publish after slow reply: %v", err)
+	}
+	if got := proxy.accepted.Load(); got != connsBefore {
+		t.Errorf("connections accepted = %d, want %d (the slow command's connection is reused)", got, connsBefore)
+	}
+}
+
+// 需要真的 Redis：沒設 TEST_REDIS_URL 就 skip
+// Redis 回得比 ReadTimeout 慢：PUBLISH 只能送一次，訂閱者不能收到兩則
+func TestPublishReplySlowerThanReadTimeoutSendsOnce(t *testing.T) {
+	t.Parallel()
+	// Given：訂閱者直接連 Redis；連線池裡有多條 idle 連線
+	s, proxy := newSlowRedisStore(t)
+	room := "test-" + t.Name()
+	sub := newDirectClient(t).Subscribe(t.Context(), roomChannel(room))
+	t.Cleanup(func() { sub.Close() })
+	if _, err := sub.Receive(t.Context()); err != nil {
+		t.Fatalf("SUBSCRIBE: %v", err)
+	}
+	messages := sub.Channel()
+	warmPool(t, s, proxy)
+	proxy.setDelay(overReadTimeoutReplyDelay)
+
+	// When
+	ctx, cancel := context.WithTimeout(t.Context(), slowCallerTimeout)
+	defer cancel()
+	if err := s.Publish(ctx, room, "once"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("slow Publish err = %v, want %v", err, context.DeadlineExceeded)
+	}
+
+	// Then
+	received := 0
+	window := time.After(resendWindow)
+	for done := false; !done; {
+		select {
+		case <-messages:
+			received++
+		case <-window:
+			done = true
+		}
+	}
+	if received != 1 {
+		t.Errorf("subscriber received %d messages, want 1", received)
+	}
+}
+
 func numSub(t *testing.T, s *RedisStore, room string) int64 {
 	t.Helper()
 	counts, err := s.client.PubSubNumSub(t.Context(), roomChannel(room)).Result()

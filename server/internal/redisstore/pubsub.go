@@ -22,8 +22,13 @@ func heartbeatChannel(id string) string {
 }
 
 // 發到 roomChannel(roomID)
+// ctx 結束就回 ctx.Err()，但 PUBLISH 可能已經送出、稍後仍然成功（finishInBackground）
 func (s *RedisStore) Publish(ctx context.Context, roomID, msg string) error {
-	return s.client.Publish(ctx, roomChannel(roomID), msg).Err()
+	// 這裡只看 error，struct{} 只是填 finishInBackground 的型別參數
+	_, err := finishInBackground(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, s.client.Publish(ctx, roomChannel(roomID), msg).Err()
+	})
+	return err
 }
 
 // 委派給 roomSubscriptions.Join

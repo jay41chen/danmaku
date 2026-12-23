@@ -43,6 +43,8 @@ const (
 // 行為改變：我們沒設 PoolTimeout，它由 ReadTimeout 推導（ReadTimeout + 1s，options.go），所以從 6s 變成 2s：
 // 連線池被占滿（Redis 正常、負載很高）時，沒期限的呼叫等不到連線會在 2 秒（原本 6 秒）後得到 ErrPoolTimeout，而 ErrPoolTimeout 會被重試（最多 4 次）
 // 要更快的呼叫仍然自己傳 ctx 期限：ctx 期限和 socket 逾時取較早的（go-redis internal/pool/conn.go 的 deadline）
+// 例外：Allow 和 Publish 的呼叫端期限只決定「呼叫端等多久」，不套到 socket 上；指令用 finishInBackground 的 context
+// （backgroundCommandTimeout = defaultReadTimeout 1s），在第一次嘗試逾時的同時到期，所以不會重送（URL 把 read_timeout 設得更小時除外）
 // PubSub 的 Receive 沒有 socket 逾時（timeout 0、ctx 是 TODO），不受 ReadTimeout 影響；
 // 健康檢查的 ping 只寫不讀，寫入期限 = min(5s 的 ping ctx, WriteTimeout = 現在的 1s)；重連用新的 dial 設定（1s、只撥一次）
 // DialerRetries=1 也降低了啟動時對「Redis 還沒好」的容忍：Redis 拒絕連線時，啟動的 Ping（cmd/server/main.go initRedis）

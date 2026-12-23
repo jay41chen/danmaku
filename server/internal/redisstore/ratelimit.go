@@ -27,7 +27,10 @@ return {count, redis.call('PTTL', KEYS[1])}
 // allowed=false 時，retryAfter 是這個窗口還剩多久
 func (s *RedisStore) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, time.Duration, error) {
 	// Run 先送 EVALSHA（只送 script 的 hash），Redis 沒快取過才退回 EVAL 送整段
-	result, err := allowScript.Run(ctx, s.client, []string{key}, window.Milliseconds()).Int64Slice()
+	// finishInBackground：呼叫端的期限到了就先走，指令在背景做完，連線才能繼續用（計數照樣會 +1）
+	result, err := finishInBackground(ctx, func(ctx context.Context) ([]int64, error) {
+		return allowScript.Run(ctx, s.client, []string{key}, window.Milliseconds()).Int64Slice()
+	})
 	if err != nil {
 		return false, 0, err
 	}
