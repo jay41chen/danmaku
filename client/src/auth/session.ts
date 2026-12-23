@@ -3,6 +3,7 @@
 // 注意：這裡所有 log / error 都不可以帶 access token / refresh token。
 import { API_URL } from "../config";
 import { readError } from "../api/errors";
+import { retryAfterWait } from "../lib/backoff";
 
 export type SessionStatus = "anonymous" | "authenticated" | "refreshing";
 export interface User {
@@ -17,6 +18,10 @@ export interface SessionSnapshot {
 const REFRESH_KEY = "danmaku.refreshToken";
 const REFRESH_LEEWAY_SEC = 300; // 到期前 5 分鐘主動 refresh
 const REFRESH_DEADLINE_MS = 10_000; // 總重試期限，見 withDeadline
+// 429 後剩餘期限不到這麼久就不再送：被自己的期限 abort 會當成非 429 失敗而登出，server 也可能已 rotate
+const MIN_ATTEMPT_MS = 3000;
+// refresh 整輪都被 429 擋掉（token 沒用到、保留著）後，隔多久再試一輪：太短只會繼續撞限流
+const REFRESH_RATE_LIMITED_RETRY_MS = 30_000;
 
 // ---- localStorage（隱私模式可能 throw，失敗一律當作沒有）----
 function readRefreshToken(): string | null {
@@ -65,6 +70,8 @@ let snapshot: SessionSnapshot = {
 };
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | null = null;
+// 因 429 而暫時換不了、只好繼續留著的 access token；它被 401 時不能登出（refresh token 還是好的）
+let refreshDeferredToken: string | null = null;
 // inflight 記住所屬 epoch：清除 session（epoch +1）後，舊的 inflight 不再被共用
 let inflight: { epoch: number; promise: Promise<boolean> } | null = null;
 let bootstrapPromise: Promise<void> | null = null;
@@ -81,6 +88,9 @@ export function getSnapshot(): SessionSnapshot {
 }
 export function getAccessToken(): string | null {
   return accessToken;
+}
+export function isRefreshDeferred(token: string): boolean {
+  return token === refreshDeferredToken;
 }
 
 function setSnapshot(status: SessionStatus, user: User | null) {
@@ -101,13 +111,19 @@ function clearTimer() {
   }
 }
 
-function clearAll() {
+// 只丟掉 memory 裡的 session、顯示未登入；localStorage 的 refresh token 留著，重新整理會再試
+function dropMemorySession() {
   epoch++;
   accessToken = null;
   acceptedToken = null;
+  refreshDeferredToken = null;
   clearTimer();
-  removeRefreshToken();
   setSnapshot("anonymous", null);
+}
+
+function clearAll() {
+  removeRefreshToken(); // 先刪：dropMemorySession 會通知 listeners
+  dropMemorySession();
 }
 
 interface TokenPair {
@@ -116,44 +132,80 @@ interface TokenPair {
   expires_in: number;
 }
 
+// 唯一的 timer：重設成 delayMs 後 refresh
+function scheduleRefresh(delayMs: number) {
+  clearTimer();
+  timer = setTimeout(() => {
+    timer = null;
+    void refresh();
+  }, delayMs);
+}
+
 // 拿到新 token：存起來並重設唯一的 timer
 function applyTokens(t: TokenPair) {
   accessToken = t.access_token;
   acceptedToken = null;
+  refreshDeferredToken = null;
   writeRefreshToken(t.refresh_token);
-  clearTimer();
-  const delaySec = Math.max(0, t.expires_in - REFRESH_LEEWAY_SEC);
-  timer = setTimeout(() => {
-    timer = null;
-    void refresh();
-  }, delaySec * 1000);
+  scheduleRefresh(Math.max(0, t.expires_in - REFRESH_LEEWAY_SEC) * 1000);
 }
 
 function sleep(ms: number) {
   return new Promise<void>((r) => setTimeout(r, ms));
 }
 
-// 在總 deadline 內重試 fn。fn 回傳 undefined 或 throw 代表「可重試的失敗」，
+// 這次嘗試收到 429：request 在進 handler 前就被擋掉，token 一定沒被用到
+class RateLimited {
+  readonly retryAfterSec: number | null; // Retry-After；沒給為 null
+  constructor(retryAfterSec: number | null) {
+    this.retryAfterSec = retryAfterSec;
+  }
+}
+
+async function toRateLimited(res: Response): Promise<RateLimited> {
+  return new RateLimited((await readError(res)).retryAfter);
+}
+
+// 在總 deadline 內重試 fn。fn 回傳 undefined、RateLimited 或 throw 代表「可重試的失敗」，
 // 回傳其他值代表定案。每次 fetch 的 AbortController 不會超過剩餘 deadline。
+// 失敗時：每一次嘗試都是 429 才回 "rate_limited"；只要有一次不是（server 可能收到並處理了）就回 undefined。
 async function withDeadline<T>(
-  fn: (signal: AbortSignal) => Promise<T | undefined>,
-): Promise<T | undefined> {
+  fn: (signal: AbortSignal) => Promise<T | RateLimited | undefined>,
+): Promise<T | "rate_limited" | undefined> {
   const deadline = Date.now() + REFRESH_DEADLINE_MS;
+  let onlyRateLimited = true;
+  const failure = () => (onlyRateLimited ? "rate_limited" : undefined);
   for (let attempt = 0; ; attempt++) {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return undefined;
+    if (remaining <= 0) return failure();
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), remaining);
+    let retryAfterSec: number | null = null;
     try {
       const r = await fn(ac.signal);
-      if (r !== undefined) return r;
+      if (r instanceof RateLimited) {
+        retryAfterSec = r.retryAfterSec;
+      } else if (r !== undefined) {
+        return r;
+      } else {
+        onlyRateLimited = false;
+      }
     } catch {
       /* 網路錯誤 / abort / JSON 壞掉：當作可重試 */
+      onlyRateLimited = false;
     } finally {
       clearTimeout(t);
     }
-    const wait = Math.min(1000 * 2 ** attempt, deadline - Date.now());
-    if (wait <= 0) return undefined;
+    const left = deadline - Date.now();
+    let wait: number;
+    if (retryAfterSec !== null) {
+      // server 說了多久後才收：期限內等不到就不要再送，送了也是被擋
+      wait = retryAfterWait(retryAfterSec);
+      if (wait + MIN_ATTEMPT_MS > left) return failure();
+    } else {
+      wait = Math.min(1000 * 2 ** attempt, left);
+      if (wait <= 0) return failure();
+    }
     await sleep(wait);
   }
 }
@@ -161,7 +213,7 @@ async function withDeadline<T>(
 async function tryRefresh(
   rt: string,
   signal: AbortSignal,
-): Promise<TokenPair | "rejected" | undefined> {
+): Promise<TokenPair | "rejected" | RateLimited | undefined> {
   const res = await fetch(`${API_URL}/refresh`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -169,12 +221,14 @@ async function tryRefresh(
     signal,
   });
   if (res.status === 401) return "rejected"; // token 無效 / 已撤銷：重試沒有意義
-  if (!res.ok) return undefined; // 5xx / 429 / 其他：重試
+  if (res.status === 429) return toRateLimited(res);
+  if (!res.ok) return undefined; // 5xx / 其他：重試
   return (await res.json()) as TokenPair;
 }
 
 // single-flight：同時只有一個 /refresh，其他呼叫共用同一個 Promise。
 // 成功回 true。成功時若還沒有 user（bootstrap），維持 refreshing 等 /me。
+// 回 false 不一定已登出：整輪都是 429 時 refresh token 會保留。
 function refresh(): Promise<boolean> {
   const existing = currentInflight();
   if (existing) return existing;
@@ -190,7 +244,7 @@ function refresh(): Promise<boolean> {
     promise: undefined as unknown as Promise<boolean>,
   };
   entry.promise = (async () => {
-    let result: TokenPair | "rejected" | undefined;
+    let result: TokenPair | "rejected" | "rate_limited" | undefined;
     try {
       result = await withDeadline((s) => tryRefresh(rt, s));
     } catch (e) {
@@ -204,8 +258,19 @@ function refresh(): Promise<boolean> {
       if (inflight === entry) inflight = null; // 比對身分，避免清掉新 epoch 的 inflight
     }
     if (myEpoch !== epoch) return false; // 期間已登出
+    if (result === "rate_limited") {
+      // 每次都是 429 = server 沒碰過這顆 token，清掉只會白白登出
+      if (accessToken && snapshot.user) {
+        refreshDeferredToken = accessToken;
+        scheduleRefresh(REFRESH_RATE_LIMITED_RETRY_MS);
+        setSnapshot("authenticated", snapshot.user);
+      } else {
+        dropMemorySession(); // 頁面剛載入，手上沒有可用的 access token
+      }
+      return false;
+    }
     if (result === undefined || result === "rejected") {
-      // 超過 deadline 也清掉：server 可能已 rotate 但回應掉了，
+      // 超過 deadline（且不全是 429）也清掉：server 可能已 rotate 但回應掉了，
       // 拖過 server 的 grace 再拿舊 token 會被判定 duplicate use
       clearAll();
       return false;
@@ -221,12 +286,13 @@ function refresh(): Promise<boolean> {
 async function tryMe(
   token: string,
   signal: AbortSignal,
-): Promise<User | "unauthorized" | undefined> {
+): Promise<User | "unauthorized" | RateLimited | undefined> {
   const res = await fetch(`${API_URL}/me`, {
     headers: { Authorization: `Bearer ${token}` },
     signal,
   });
   if (res.status === 401) return "unauthorized";
+  if (res.status === 429) return toRateLimited(res);
   if (!res.ok) return undefined;
   return (await res.json()) as User;
 }
@@ -247,14 +313,10 @@ export function bootstrap(): Promise<void> {
     if (myEpoch !== epoch) return;
     if (me === "unauthorized") {
       clearAll();
-    } else if (me === undefined) {
-      // /me 一直失敗（5xx / 網路）：不清 localStorage 的 refresh token（問題不在 token），
+    } else if (me === undefined || me === "rate_limited") {
+      // /me 一直失敗（5xx / 網路 / 429）：不清 localStorage 的 refresh token（問題不在 token），
       // 只丟掉 memory 的 access token，這次顯示未登入，之後重新整理會再試
-      epoch++;
-      accessToken = null;
-      acceptedToken = null;
-      clearTimer();
-      setSnapshot("anonymous", null);
+      dropMemorySession();
     } else {
       reportAccepted(token);
       setSnapshot("authenticated", me);
@@ -321,7 +383,8 @@ export async function logout(): Promise<void> {
     }
   }
   const rt = readRefreshToken(); // refresh 成功時這已是 rotate 後的新 token
-  // refresh 失敗（逾時 / 被拒）時這裡是 null → 故意不送 /logout：
+  // 整輪 429 的話 token 沒被用過、還在，照常送 /logout 沒有重複使用的問題。
+  // 其他 refresh 失敗（逾時 / 被拒）時這裡是 null → 故意不送 /logout：
   // 舊 token 的 /refresh 封包可能還在路上，再送 /logout(舊 token) 會讓它被判成 duplicate use、所有裝置登出
   // 代價是舊 token 在 server 留到過期（本機已刪，外洩面不變）
   clearAll(); // 先清本地，不等 server
@@ -350,6 +413,8 @@ export async function reportRejected(token: string): Promise<void> {
     await pending;
     return;
   }
+  // 因 429 暫緩中：等排定的 timer 再試，否則每個 401 都會開一輪 /refresh
+  if (token === refreshDeferredToken) return;
   // 3. 剛拿到、還沒被確認過的 token 被拒：問題不在 token，再換也沒用，
   //    且會造成 retry storm，所以不 refresh
   if (acceptedToken !== token) return;

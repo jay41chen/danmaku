@@ -1,6 +1,6 @@
 // WS 連線管理（純 TS）。level-triggered：只要 WS 連著，它的身分就要和 session 目前狀態一致。
 import { WS_URL, ROOM_MESSAGES_PATH, ROOM_PUBLIC_ID } from "../config";
-import { apiFetch, ApiError } from "../api/client";
+import { apiFetch, ApiError, retryWait } from "../api/client";
 import * as session from "../auth/session";
 import { equalJitter } from "../lib/backoff";
 import * as danmaku from "./danmaku";
@@ -160,13 +160,13 @@ function clearHistoryRetry() {
   }
 }
 
-// 只重試網路錯誤 / timeout / 5xx；4xx（client 端的問題，重送一樣會失敗）和回應解析失敗不重試
+// 只重試網路錯誤 / timeout / 5xx / 429；其他 4xx（client 端的問題，重送一樣會失敗）和回應解析失敗不重試
 function isRetryableFetchError(e: unknown): boolean {
-  if (e instanceof ApiError) return e.status >= 500;
+  if (e instanceof ApiError) return e.status >= 500 || e.status === 429;
   return !(e instanceof SyntaxError);
 }
 
-// 撈最新歷史並 merge。失敗時退避重試，最多 HISTORY_MAX_ATTEMPTS 次（含第一次）。
+// 撈最新歷史並 merge。失敗時等一段時間重試，最多 HISTORY_MAX_ATTEMPTS 次（含第一次）。
 // attempt 只給重試自己用；從外面呼叫（attempt = 0）代表一次新的撈取，會取消等待中的重試並讓進行中那次失敗後不再重試
 async function fetchMessages(attempt = 0) {
   if (attempt === 0) {
@@ -184,7 +184,7 @@ async function fetchMessages(attempt = 0) {
     console.warn(`fetch ${ROOM_MESSAGES_PATH} failed (attempt ${attempt + 1}/${HISTORY_MAX_ATTEMPTS})`, e);
     if (!started || gen !== historyFetchGen) return;
     if (!isRetryableFetchError(e) || attempt + 1 >= HISTORY_MAX_ATTEMPTS) return;
-    const wait = equalJitter(attempt, HISTORY_RETRY_BASE_MS, HISTORY_RETRY_CAP_MS);
+    const wait = retryWait(e, attempt, HISTORY_RETRY_BASE_MS, HISTORY_RETRY_CAP_MS);
     historyRetryTimer = setTimeout(() => {
       historyRetryTimer = null;
       void fetchMessages(attempt + 1);
