@@ -43,6 +43,6 @@ production and `main_test`, plus two kinds of tests:
 
 ## Consequences
 
-- `/metrics` itself is still publicly readable; this is tracked separately.
+- `/metrics` itself was still publicly readable when this was written. Update (2026-12-23): it moved to its own listener on `METRICS_PORT` (default 9091), and the public API port answers 404. Render exposes only `PORT`, so the internet cannot reach it. On the free plan nothing else can either (free web services receive no private traffic), so production metrics are unreadable until M16; before this, nothing collected them.
 - If a future subtree route plus a redirect makes stdlib set `r.Pattern` to the client's path (a CONNECT
   edge case), this needs revisiting.

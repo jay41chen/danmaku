@@ -291,7 +291,7 @@
   - **優先度提高**（2026-10-30 Judge）：prod 的 server 公開，任何人掃隨機 URL 就能讓時間序列無限增加 → 記憶體持續成長、可能 OOM，不只是監控難看；`/metrics` 本身也公開可讀
   - ✅ 2026-11-03：`path` = `r.Pattern` 去掉 method（沒比對到 → `unmatched`，404 / 405 / preflight 靠 `status_code` 區分）；Judge 另外抓到 `method` 也是 client 決定的（`FOOBAR123` 一樣能撐爆）→ 白名單：HTTP 標準九個照原樣，其他 `other`。middleware chain 抽成 `serviceHandler`，`main_test` 走同一條 chain 守住「HttpMetrics 和 mux 中間不能複製 request」
   - Known（info）：stdlib 在 CONNECT + 結尾 `/` 的 route 遇到 redirect 時會把 `r.Pattern` 設成 client 的路徑；目前沒有這種 route，新增 subtree route 時要重看
-  - `/metrics` 本身仍公開可讀（另議）
+  - `/metrics` 本身仍公開可讀 → 2026-12-23 搬到另一個 port（`METRICS_PORT`，預設 9091），公開的 API port 回 404
 
 ## W6 — CI/CD + 進階穩定性
 
@@ -325,7 +325,7 @@
   - SSE 要 flush：用 `http.NewResponseController(w).Flush()`（StatusCodeRecorder 沒實作 `http.Flusher`，靠 `Unwrap` 轉到內層）
 - [ ] **→ M16** Alerts
   - goroutine 洩漏：`go_goroutines` 和 `websocket_connections_active` 一起看，每條 WS 帶 2 個 goroutine（net/http 的 + `pingLoop`），手動驗過 17 → 開 10 條 37 → 關掉回 17。連線數回落但 goroutine 呈階梯狀上升 = 洩漏
-- [ ] **→ M16** 多 replica 時 `/metrics` 只收得到其中一台：從外部打 `/metrics` 會經過 Railway 的 load balancer，每次只落在某一台 replica，看到的是半套數字。Prometheus 要能個別找到每台 replica（內網位址 / service discovery）再加總；連線數這類可相加的數字在監控層 `sum` 即可，不需要另寫 aggregate service（不重複會員數不能相加，見上方「不同會員數」）
+- [ ] **→ M16** 多 replica 時 `/metrics` 只收得到其中一台：從外部打 `/metrics` 會經過 load balancer，每次只落在某一台 replica，看到的是半套數字（2026-12-23 起 `/metrics` 在 `METRICS_PORT`，不經過對外的 load balancer；Render 免費方案不收內網流量，所以 production 目前讀不到，要一起解決）。Prometheus 要能個別找到每台 replica（內網位址 / service discovery）再加總；連線數這類可相加的數字在監控層 `sum` 即可，不需要另寫 aggregate service（不重複會員數不能相加，見上方「不同會員數」）
 - [ ] **→ M18** Goroutine 洩漏的自動化檢查（WS keepalive 的 `pingLoop` 有沒有在 `done` 後結束）：目前只有手動驗證，test 沒涵蓋
   - test：`go.uber.org/goleak`（新套件，引入前先討論）在 test 結束時檢查多出來的 goroutine；`runtime.NumGoroutine` 前後比對太不準
   - production 定位：`net/http/pprof` 的 `/debug/pprof/goroutine?debug=1` 依 stack 分組計數，一眼看出卡在哪一行；**不能對外**，開在只有內網能連的 port

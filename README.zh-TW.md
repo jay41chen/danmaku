@@ -290,12 +290,13 @@ cp server/.env.test.example server/.env.test
 - **延遲：** 以固定速率發送，從排程時間開始算，所以 server 變慢不會讓延遲被低估；timeout 也計入 p99。
 - **有效性：** 機器不夠閒、工具自己來不及、錯誤達 1% 時，那一級會標成無效。要在 Mac 閒置時跑。
 
-先起 2 台 server，都連 `danmaku_test`，並設 `LOADTEST_TIMING_LOG=true`、`WS_MAX_CLIENTS=6000`、`WS_MAX_CLIENTS_PER_IP=6000`（工具的連線都來自同一個 IP）和同一把 `JWT_SECRET`。工具用同樣的 `JWT_SECRET`、`TEST_DATABASE_URL`、`TEST_REDIS_URL`：
+先起 2 台 server，都連 `danmaku_test`，並設 `LOADTEST_TIMING_LOG=true`、`WS_MAX_CLIENTS=6000`、`WS_MAX_CLIENTS_PER_IP=6000`（工具的連線都來自同一個 IP）和同一把 `JWT_SECRET`；兩台的 `METRICS_PORT` 要不同（例如 9091、9092）。工具用同樣的 `JWT_SECRET`、`TEST_DATABASE_URL`、`TEST_REDIS_URL`：
 
 ```bash
 cd server && go build -o /tmp/loadtest ./cmd/loadtest
 /tmp/loadtest -scenario write -write-rate 100 \
   -servers http://127.0.0.1:6388,http://127.0.0.1:6389 \
+  -metrics-servers http://127.0.0.1:9091,http://127.0.0.1:9092 \
   -server-pids "$PID1,$PID2" -server-logs s1.log,s2.log -out write.json
 ```
 
@@ -318,7 +319,8 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 | `POST` | `/register`、`/login` | | 註冊 / 登入，`/login` 回 access token + refresh token |
 | `GET` | `/me` | ✓ | 目前登入的 user `{"id", "username"}`；F5 後 client 用它取得身分。`Cache-Control: no-store` |
 | `POST` | `/refresh`、`/logout` | | 用 refresh token 換新的一組 / 作廢 |
-| `GET` | `/healthcheck`、`/metrics` | | 健康檢查、Prometheus metrics |
+| `GET` | `/healthcheck` | | 健康檢查 |
+| `GET` | `/metrics`（只在 `METRICS_PORT`） | | Prometheus metrics；不在公開的 API port 上 |
 
 - 要登入的 endpoint 帶 `Authorization: Bearer <access token>`。沒帶、token 無效或過期一律回同一個 `401`（`WWW-Authenticate: Bearer`），client 用 refresh token 換新的再重送
 - HTTP 錯誤一律回 `{"error": {"code": "...", "message": "..."}}`，`Cache-Control: no-store`。`code` 給程式判斷、client 用來對應翻譯，`message` 是後備文字。例外：打錯路徑或用錯 method 時，mux 內建的 `404` / `405` 是純文字
@@ -543,19 +545,19 @@ Render 免費方案只能跑一台，所以 production 目前是單台；跨 ins
 
 - server 本身沒有不能重建的狀態（JWT 各台用同一把 `JWT_SECRET` 驗、refresh token 在 PostgreSQL、限流計數在 Redis、彈幕透過 Redis Pub/Sub 廣播），所以**不需要 sticky session**；換成付費方案開多台時不用改程式。
 - 2026-10-29 在舊平台 Railway 用 replicas = 2 驗證過：落在不同台的 A（登入）發彈幕、B（訪客）收得到。
-- 已知限制：多台時從外部打 `/metrics` 只會落在其中一台（見 ROADMAP W6）。
+- `/metrics` 在另一個 port（`METRICS_PORT`），Render 只對外開放 `PORT`，所以從網路上讀不到；免費方案的 web service 也不收內網流量，所以 production 目前沒有地方讀得到 metrics，只能看 log（見 ROADMAP M16）。
 
 ### 換部署平台（backend）
 
 server 只依賴 Dockerfile、env、Postgres / Redis 標準協定，沒有平台專屬設定檔，換平台照下面清單做即可。前端固定在 GitHub Pages，只需要改它指向的 API 位址。
 
-1. **建 service**：從 `server/Dockerfile` build（build context 是 `server/`），image 入口 `/server`、會讀平台給的 `PORT`。平台必須支援 WebSocket；health check 設 `/healthcheck`。
+1. **建 service**：從 `server/Dockerfile` build（build context 是 `server/`），image 入口 `/server`、會讀平台給的 `PORT`。確認平台只對外開放 `PORT`，不會開 `METRICS_PORT`（預設 9091）。平台必須支援 WebSocket；health check 設 `/healthcheck`。
 2. **Postgres**：開新的空 DB 即可，server 啟動時會自動套 migration。要保留資料時用 `pg_dump --no-owner --no-acl` 匯出再匯入。託管服務常要求 TLS，`DATABASE_URL` 加 `sslmode=require`；`pool_max_conns` 在新主機上重新決定（[ADR 0021](docs/design/0021-resync-get-spike-and-pool-size.md)）。
 3. **Redis**：**不用搬資料**（只放 Pub/Sub 和限流計數，都是暫時的），開一個新的即可。
    - 託管的可能是 Redis 也可能是 Valkey（Redis 改授權後的 fork，協定相容，用到的指令兩邊都有），server 不用改；本機 `docker-compose.yml` 和 `deploy/fault/` 的 image 改成跟 prod 同一個，故障實驗的結果才有參考價值。
    - 啟動時 Redis 要已經能連：連不上時 server 幾百 ms 內就放棄並退出（[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md) Fix 4）。確認平台會自動重啟，或 Redis 先起來再起 server。
 4. **env**：照下方 [Environment Variables](#environment-variables) 填 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER`。`JWT_SECRET` 沿用舊值，已登入的使用者就不會被登出；換新值也只是大家要重新登入。
-5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數，**整台也只收得下 `WS_MAX_CLIENTS_PER_IP`（預設 10）條 WS**；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（auth 和 WS 各一次），`/metrics` 的 `client_ip_fallback_total` 也會增加。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
+5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數，**整台也只收得下 `WS_MAX_CLIENTS_PER_IP`（預設 10）條 WS**；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（auth 和 WS 各一次），`client_ip_fallback_total` 也會增加（要讀得到 `METRICS_PORT` 才看得到）。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
 6. **前端**：改 GitHub Secrets 的 `VITE_API_URL`、`VITE_WS_URL`（`wss://`），在 Actions 手動跑 Deploy Frontend（`workflow_dispatch`）。新的 API 位址要在 `CORS_ORIGINS` 允許的前端 origin 下測。
 7. **驗證**：
    - `curl https://<新位址>/healthcheck` 回 200。
@@ -573,6 +575,7 @@ Docker Compose 模式下由 `docker-compose.yml` 的 `environment` 覆蓋，以�
 | `REDIS_URL` | Redis 連線 URL（`redis://` 或 `rediss://`）；密碼有特殊字元時要 percent-encode（如 `@` → `%40`） | `redis://localhost:2907` |
 | `DATABASE_URL` | PostgreSQL 連線字串（URL 或 `host=... user=...` 格式）；URL 的密碼有特殊字元時要 percent-encode（如 `@` → `%40`、`#` → `%23`）。連線池上限用 `pool_max_conns=N` 加在 URL 上；沒設時是 pgx 預設的 max(4, CPU 數)。上線時從 CPU 數 × 2 開始，在目標主機上實測（[ADR 0021](docs/design/0021-resync-get-spike-and-pool-size.md)） | `postgres://danmaku:danmaku@localhost:3192/danmaku` |
 | `PORT` | Server 監聽 port | `8080` |
+| `METRICS_PORT` | `/metrics` 監聽的 port，不能和 `PORT` 相同。**不要對外開放**：它沒有任何驗證。同一台機器直接跑兩個 server 時，兩個要設不同的值 | `9091` |
 | `CLIENT_IP_HEADER` | 限流、每 IP 的 WS 連線上限和 access log 的 `client_ip` 從哪個 header 讀（如 `X-Real-IP`）；只能設成前面那層 proxy 會**覆蓋**的 header，否則 client 可以偽造。沒設時用連線的 RemoteAddr，在 proxy 後面會變成所有人共用同一個計數。有設但 request 沒帶或值不是單一 IP 時也會退回 RemoteAddr，此時 metric `client_ip_fallback_total{reason="missing"\|"unparsable"}` 會增加，auth 和 WS 各在第一次發生時記一筆 warn log | 空（用 RemoteAddr） |
 | `JWT_SECRET` | 簽 access token（JWT，HS256）用的 secret，**至少 32 bytes**，所有 server instance 要用同一把；沒設或太短時拒絕啟動。產生方式：`openssl rand -base64 48` | **必填**，無預設值 |
 | `CORS_ORIGINS` | 允許的 CORS origin，逗號分隔（如 `https://a.com,http://localhost:5173`）；只含 scheme + host + port，不含 path 和結尾 `/`；全小寫、不寫預設 port；不可與 `*` 混用 | `*` |

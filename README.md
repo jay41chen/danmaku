@@ -354,7 +354,8 @@ Usage is in the [Chinese README](README.zh-TW.md).
 | `GET` | `/rooms/{public_id}/messages` | | latest messages |
 | `POST` | `/rooms/{public_id}/messages` | ✓ | post a message (rate limited; optional `Idempotency-Key` makes retries safe) |
 | `GET` | `/ws` | | WebSocket: `join` / `leave` / `auth` / `ping` frames; receives `message` |
-| `GET` | `/healthcheck`, `/metrics` | | health, Prometheus |
+| `GET` | `/healthcheck` | | health |
+| `GET` | `/metrics` (on `METRICS_PORT` only) | | Prometheus; not served on the public API port |
 
 HTTP errors return `{"error": {"code": "...", "message": "..."}}` with `Cache-Control: no-store`. The exception is
 the mux's built-in plain-text `404` and `405` for an unknown path or wrong method.
