@@ -290,7 +290,7 @@ cp server/.env.test.example server/.env.test
 - **延遲：** 以固定速率發送，從排程時間開始算，所以 server 變慢不會讓延遲被低估；timeout 也計入 p99。
 - **有效性：** 機器不夠閒、工具自己來不及、錯誤達 1% 時，那一級會標成無效。要在 Mac 閒置時跑。
 
-先起 2 台 server，都連 `danmaku_test`，並設 `LOADTEST_TIMING_LOG=true`、`WS_MAX_CLIENTS=6000` 和同一把 `JWT_SECRET`。工具用同樣的 `JWT_SECRET`、`TEST_DATABASE_URL`、`TEST_REDIS_URL`：
+先起 2 台 server，都連 `danmaku_test`，並設 `LOADTEST_TIMING_LOG=true`、`WS_MAX_CLIENTS=6000`、`WS_MAX_CLIENTS_PER_IP=6000`（工具的連線都來自同一個 IP）和同一把 `JWT_SECRET`。工具用同樣的 `JWT_SECRET`、`TEST_DATABASE_URL`、`TEST_REDIS_URL`：
 
 ```bash
 cd server && go build -o /tmp/loadtest ./cmd/loadtest
@@ -342,6 +342,7 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 - WS keepalive：client 每 25 秒送 `{"type": "ping"}`，server 回 `{"type": "pong"}`；server 也每 25 秒送 WebSocket protocol ping（瀏覽器自動回 pong），75 秒沒收到任何東西就斷線。目的是讓閒置連線不被 nginx `proxy_read_timeout`（60s）切掉，並偵測半開連線
 - WS 關閉：server 關機（例如部署）時對每條連線送 close code `1001 Going Away`，等 client 回 close frame 再斷（期限內沒回就強制斷）。client 不用特別處理，照一般斷線重連即可（[ADR 0024](docs/design/0024-websocket-graceful-shutdown.md)）
 - 連線數滿了（`WS_MAX_CLIENTS`）：仍然先完成 upgrade，再送 close code `1013 Try Again Later`（reason `server full`），等 client 回 close frame 再斷，總共最多 2 秒。client 一樣退避重連；網路太差時仍可能只看到 `1006`，要確定原因就查 server log 的 `too many connections`，用同一個 `request_id` 可以在 access log 找到 `client_ip`
+- 同一個 IP 開太多條（`WS_MAX_CLIENTS_PER_IP`）：流程同上，close code 是 `1008`（reason `too many connections from this ip`）；兩個上限同時碰到時回 `1008`
 - WS 進房：client 送 `{"type": "join", "payload": {"room": "<public_id>"}}`，收到 `join_ok` 之後才會收到該房間的 `message`。一條連線同時最多在一個房間；換房 = 先送 `{"type": "leave"}` 再 `join`。斷線時 server 自動離房。`join_ok` 之前發出的彈幕不會補送（Redis Pub/Sub 不存訊息），client 收到 `join_ok` 後要再抓一次歷史訊息（server 等 Redis 確認訂閱好了才回 `join_ok`，所以兩者中間不會有漏掉的訊息）
 - WS 登入：client 送 `{"type": "auth", "payload": {"token": "<access token>"}}`。快到期時在同一條連線再送一次新的 token 續期；送別人的 token 會直接換身分
 - WS 限流：每條連線每秒最多 5 個 frame（`auth` / `join` / `leave` / `ping` 都算），超過的**直接丟掉、不回應**（回應本身也要佔 server 資源，所以刻意不回）。client 不能假設送出的 frame 一定有回應：送 `join` 後要自己設 timeout（前端是 5 秒），逾時就用 backoff 重送；重送後收到 `ws_already_in_room` 代表第一次的 `join` 其實成功了
@@ -554,7 +555,7 @@ server 只依賴 Dockerfile、env、Postgres / Redis 標準協定，沒有平台
    - 託管的可能是 Redis 也可能是 Valkey（Redis 改授權後的 fork，協定相容，用到的指令兩邊都有），server 不用改；本機 `docker-compose.yml` 和 `deploy/fault/` 的 image 改成跟 prod 同一個，故障實驗的結果才有參考價值。
    - 啟動時 Redis 要已經能連：連不上時 server 幾百 ms 內就放棄並退出（[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md) Fix 4）。確認平台會自動重啟，或 Redis 先起來再起 server。
 4. **env**：照下方 [Environment Variables](#environment-variables) 填 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER`。`JWT_SECRET` 沿用舊值，已登入的使用者就不會被登出；換新值也只是大家要重新登入。
-5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（每個 process 一次），`/metrics` 的 `client_ip_fallback_total` 也會增加。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
+5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數，**整台也只收得下 `WS_MAX_CLIENTS_PER_IP`（預設 10）條 WS**；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（auth 和 WS 各一次），`/metrics` 的 `client_ip_fallback_total` 也會增加。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
 6. **前端**：改 GitHub Secrets 的 `VITE_API_URL`、`VITE_WS_URL`（`wss://`），在 Actions 手動跑 Deploy Frontend（`workflow_dispatch`）。新的 API 位址要在 `CORS_ORIGINS` 允許的前端 origin 下測。
 7. **驗證**：
    - `curl https://<新位址>/healthcheck` 回 200。
@@ -572,11 +573,12 @@ Docker Compose 模式下由 `docker-compose.yml` 的 `environment` 覆蓋，以�
 | `REDIS_URL` | Redis 連線 URL（`redis://` 或 `rediss://`）；密碼有特殊字元時要 percent-encode（如 `@` → `%40`） | `redis://localhost:2907` |
 | `DATABASE_URL` | PostgreSQL 連線字串（URL 或 `host=... user=...` 格式）；URL 的密碼有特殊字元時要 percent-encode（如 `@` → `%40`、`#` → `%23`）。連線池上限用 `pool_max_conns=N` 加在 URL 上；沒設時是 pgx 預設的 max(4, CPU 數)。上線時從 CPU 數 × 2 開始，在目標主機上實測（[ADR 0021](docs/design/0021-resync-get-spike-and-pool-size.md)） | `postgres://danmaku:danmaku@localhost:3192/danmaku` |
 | `PORT` | Server 監聽 port | `8080` |
-| `CLIENT_IP_HEADER` | 限流和 access log 的 `client_ip` 從哪個 header 讀（如 `X-Real-IP`）；只能設成前面那層 proxy 會**覆蓋**的 header，否則 client 可以偽造。沒設時用連線的 RemoteAddr，在 proxy 後面會變成所有人共用同一個計數。有設但 request 沒帶或值不是單一 IP 時也會退回 RemoteAddr，此時 metric `client_ip_fallback_total{reason="missing"\|"unparsable"}` 會增加，每個 process 第一次發生時記一筆 warn log | 空（用 RemoteAddr） |
+| `CLIENT_IP_HEADER` | 限流、每 IP 的 WS 連線上限和 access log 的 `client_ip` 從哪個 header 讀（如 `X-Real-IP`）；只能設成前面那層 proxy 會**覆蓋**的 header，否則 client 可以偽造。沒設時用連線的 RemoteAddr，在 proxy 後面會變成所有人共用同一個計數。有設但 request 沒帶或值不是單一 IP 時也會退回 RemoteAddr，此時 metric `client_ip_fallback_total{reason="missing"\|"unparsable"}` 會增加，auth 和 WS 各在第一次發生時記一筆 warn log | 空（用 RemoteAddr） |
 | `JWT_SECRET` | 簽 access token（JWT，HS256）用的 secret，**至少 32 bytes**，所有 server instance 要用同一把；沒設或太短時拒絕啟動。產生方式：`openssl rand -base64 48` | **必填**，無預設值 |
 | `CORS_ORIGINS` | 允許的 CORS origin，逗號分隔（如 `https://a.com,http://localhost:5173`）；只含 scheme + host + port，不含 path 和結尾 `/`；全小寫、不寫預設 port；不可與 `*` 混用 | `*` |
 | `LOG_LEVEL` | log 的最低等級：`DEBUG`、`INFO`、`WARN`、`ERROR`（不分大小寫）；寫錯時拒絕啟動 | `INFO` |
 | `WS_MAX_CLIENTS` | 每台 server 的 WS 連線上限，1 到 1,000,000 的整數；壓測時才需要調高。滿了之後新連線會收到 close code `1013` | `100` |
+| `WS_MAX_CLIENTS_PER_IP` | 同一個 IP 在每台 server 最多幾條 WS 連線（IPv6 按 /64 算），1 到 1,000,000 的整數。每台各數各的，2 台就是 2 倍。很多人共用一個 IP（辦公室、學校）或壓測時調高。超過的連線會收到 close code `1008` | `10` |
 | `LOADTEST_TIMING_LOG` | 設成 true 時，每 5 秒輸出一行 `loadtest_timing`（DB 連線池、`CreateMessage`、限流、`PUBLISH` 的耗時）。**只給壓測用**；關閉時沒有額外的 wrapper 和 goroutine | `false` |
 | `VITE_API_URL` | 前端 API 位址 | `http://localhost:8080` |
 | `VITE_WS_URL` | 前端 WebSocket 位址 | `ws://localhost:8080/ws` |

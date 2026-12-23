@@ -339,6 +339,7 @@
   - `/login`、`/register` 的部分提前到 W4-3（部署前就要擋撞庫 / 暴力猜密碼），這裡處理其餘 endpoint
   - Limiter 呼叫加短 timeout（例如 `context.WithTimeout` 100ms）：Redis 網路黑洞時 go-redis 預設 dial timeout 5 秒，一次 login 呼叫 limiter 4 次，fail open 最慢要等約 20 秒
   - 全域基本限制（每 IP 每秒 N 個 request，nginx `limit_req` 或 middleware）：目前只有個別 endpoint 的嚴格限制。依「被濫用的代價」決定而不是 HTTP method：`GET /rooms/{public_id}/messages?limit=10000` 一樣貴
+  - ✅ 2026-12-23 每個 IP 在每台 server 最多 10 條 WS（`WS_MAX_CLIENTS_PER_IP`，IPv6 按 /64），超過回 `1008`；記在 Hub 的記憶體、不放 Redis：要保護的是這台自己的名額，crash 也不會留下幽靈計數；代價是 N 台就是 N 倍。以下是原本的問題：
   - WS 連線數限制：WS 不用登入就能連，現在只有每條連線 5 frame/秒（`listenConnection`），擋不住「開很多條」
     - 開 100 條閒置連線就佔滿 `maxClients`，正常使用者連不上；keepalive 之後閒置連線會回 pong，不會被 read deadline 踢掉
     - 開 100 條、每條每秒送 5 個 → 合計每秒 500 次搶全域鎖回應，廣播變慢
