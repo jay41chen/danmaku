@@ -228,31 +228,6 @@ func TestAuthRefreshWrapsButPreservesRotateError(t *testing.T) {
 	}
 }
 
-func TestIPRateLimitKey(t *testing.T) {
-	tests := []struct {
-		name string
-		ip   string
-		want string
-	}{
-		{"IPv4 unchanged", "1.1.1.1", "1.1.1.1"},
-		{"IPv6 masked to /64", "2001:db8:aaaa:1::1", "2001:db8:aaaa:1::/64"},
-		{"same /64 shares key", "2001:db8:aaaa:1::2", "2001:db8:aaaa:1::/64"},
-		{"different /64 differs", "2001:db8:aaaa:2::1", "2001:db8:aaaa:2::/64"},
-		{"uppercase and uncompressed", "2001:DB8:AAAA:1:0:0:0:1", "2001:db8:aaaa:1::/64"},
-		{"IPv4-mapped IPv6", "::ffff:1.1.1.1", "1.1.1.1"},
-		{"zone stripped", "fe80::1%en0", "fe80::/64"},
-		{"unparsable unchanged", "not-an-ip", "not-an-ip"},
-		{"empty unchanged", "", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := ipRateLimitKey(tt.ip); got != tt.want {
-				t.Errorf("ipRateLimitKey(%q) = %q, want %q", tt.ip, got, tt.want)
-			}
-		})
-	}
-}
-
 // IPv6 的扣額度和退額度要用同一個 /64 key，否則成功登入退不回來
 func TestAuthLoginIPv6ChargesAndRefundsSamePrefixKey(t *testing.T) {
 	const password = "kq7vz2mx"

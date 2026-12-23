@@ -32,7 +32,7 @@ type hubServer struct {
 
 func newHubServer(t *testing.T, room string) *hubServer {
 	t.Helper()
-	s := &hubServer{hub: NewHub(10), opened: make(chan *Client, 8), closed: make(chan closedConn, 8)}
+	s := &hubServer{hub: NewHub(10, 10), opened: make(chan *Client, 8), closed: make(chan closedConn, 8)}
 	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.wg.Add(1)
@@ -47,7 +47,7 @@ func newHubServer(t *testing.T, room string) *hubServer {
 		stopTracking := s.hub.TrackConn()
 		defer stopTracking()
 		defer c.Close()
-		if !s.hub.Register(ctx, c) {
+		if err := s.hub.Register(ctx, c, testIP); err != nil {
 			return
 		}
 		s.hub.Join(ctx, c, room, nil)

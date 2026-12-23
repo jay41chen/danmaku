@@ -12,13 +12,16 @@ import (
 	"github.com/jay41chen/danmaku/server/internal/httpx"
 	"github.com/jay41chen/danmaku/server/internal/model"
 	prom "github.com/jay41chen/danmaku/server/internal/prometheus"
+	"github.com/jay41chen/danmaku/server/internal/ratelimit"
 	"github.com/jay41chen/danmaku/server/internal/ws"
 )
 
 const (
 	// 沒指定 WithMaxClients 時的連線上限；production 由 config 的 WS_MAX_CLIENTS（預設同為 100）傳進來
 	defaultMaxClients = 100
-	rateLimit         = 5
+	// 沒指定 WithMaxClientsPerIP 時每個 IP 的上限；production 由 config 的 WS_MAX_CLIENTS_PER_IP（預設同為 10）傳進來
+	defaultMaxClientsPerIP = 10
+	rateLimit              = 5
 
 	// auth frame 查 user（CurrentUser）的上限，卡住時不能一直佔著這條連線的讀取迴圈
 	wsAuthDBTimeout = 3 * time.Second
@@ -81,6 +84,8 @@ type WebsocketHandler struct {
 	tokens AccessTokenClaimsParser
 	hub    *ws.Hub
 	logger *slog.Logger
+	// 連線數按 IP 限制，跟 auth handler 用同一套取 IP 的邏輯
+	ipResolver clientIPResolver
 	// 預設是 wsPingPeriod / wsPongWait；欄位化只是為了讓 test 注入短時間
 	pingPeriod time.Duration
 	pongWait   time.Duration
@@ -94,7 +99,8 @@ var upgrader = websocket.Upgrader{
 type WebsocketOption func(*websocketOptions)
 
 type websocketOptions struct {
-	maxClients int
+	maxClients      int
+	maxClientsPerIP int
 }
 
 // 設定這台 server 的 WS 連線上限（Hub 的 cap）；n <= 0 視為沒設，沿用預設（config 已經擋掉不合法的值）
@@ -106,9 +112,18 @@ func WithMaxClients(n int) WebsocketOption {
 	}
 }
 
+// 設定每個 client IP 的 WS 連線上限；n <= 0 視為沒設，沿用預設
+func WithMaxClientsPerIP(n int) WebsocketOption {
+	return func(o *websocketOptions) {
+		if n > 0 {
+			o.maxClientsPerIP = n
+		}
+	}
+}
+
 // constructor
 func NewWebsocketHandler(redis wsPubSub, rooms wsRoomUseCase, users wsUserUseCase, tokens AccessTokenClaimsParser, opts ...WebsocketOption) *WebsocketHandler {
-	options := websocketOptions{maxClients: defaultMaxClients}
+	options := websocketOptions{maxClients: defaultMaxClients, maxClientsPerIP: defaultMaxClientsPerIP}
 	for _, opt := range opts {
 		opt(&options)
 	}
@@ -117,7 +132,7 @@ func NewWebsocketHandler(redis wsPubSub, rooms wsRoomUseCase, users wsUserUseCas
 		rooms:  rooms,
 		users:  users,
 		tokens: tokens,
-		hub:    ws.NewHub(options.maxClients),
+		hub:    ws.NewHub(options.maxClients, options.maxClientsPerIP),
 		logger: slog.Default().With("component", "websocket"),
 
 		pingPeriod: wsPingPeriod,
@@ -146,9 +161,15 @@ func (h *WebsocketHandler) HandleWebsocket(w http.ResponseWriter, r *http.Reques
 	//   - 放在 Upgrade 之前：這時還是普通 HTTP request，server.Shutdown 一定會等它；
 	//     Upgrade（hijack）之後 Shutdown 就不管這條連線了，晚一步 +1 的話 CloseAll 可能已經開始、漏等這條
 	//   - 最先 defer → 最後執行：-1 時這條連線的清理（leaveRoom、Close）都已經做完
-	//   - Upgrade 失敗直接 return 時 defer 照樣 -1，不會漏扣
+	//   - 取不到 client IP 或 Upgrade 失敗直接 return 時 defer 照樣 -1，不會漏扣
 	untrack := h.hub.TrackConn() // +1，拿到結束用的函式
 	defer untrack()              // return 時 -1
+
+	// 要在 Upgrade 之前取 client IP：middleware 沒掛是設定錯誤，這時還能回普通的 HTTP 500
+	ip, ok := h.ipResolver.resolve(w, r, h.logger)
+	if !ok {
+		return
+	}
 
 	// 2. HTTP → WebSocket：起點是一個普通的 HTTP request（「我想升級成 WebSocket」），server 同意後才切換協定
 	//
@@ -172,13 +193,18 @@ func (h *WebsocketHandler) HandleWebsocket(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 3. 建 Client，登記關閉：不管從哪裡 return 都要關，close(done) 讓 PingLoop、WriteLoop 結束，再關 conn
-	// 已經被別人 Close 過（被踢、寫入失敗、關機強制關）也沒關係，Close 可以重複呼叫；連線數滿時 RejectFull 自己會關，這裡是第二次
+	// 已經被別人 Close 過（被踢、寫入失敗、關機強制關）也沒關係，Close 可以重複呼叫；連線數超過上限時 Reject 自己會關，這裡是第二次
 	client := ws.NewClient(conn, h.pingPeriod, h.pongWait)
 	defer client.Close()
 
-	// 4. 加進 Hub：連線數滿了就送 1013 拒絕（最多等 2 秒）再結束；沒進 Hub，所以不用 Unregister
-	if !h.hub.Register(r.Context(), client) {
-		client.RejectFull(r.Context())
+	// 4. 加進 Hub：超過上限就送 close code 拒絕（最多等 2 秒）再結束；沒進 Hub，所以不用 Unregister
+	// 1008 = 是你這個 IP 開太多（原樣重連沒用）；1013 = server 滿了（晚點再試）
+	if err := h.hub.Register(r.Context(), client, ratelimit.IPKey(ip)); err != nil {
+		code, reason := websocket.CloseTryAgainLater, "server full"
+		if errors.Is(err, ws.ErrTooManyFromIP) {
+			code, reason = websocket.ClosePolicyViolation, "too many connections from this ip"
+		}
+		client.Reject(r.Context(), code, reason)
 		return
 	}
 
@@ -195,7 +221,7 @@ func (h *WebsocketHandler) listenConnection(ctx context.Context, client *ws.Clie
 	session := newWsSession(h, client)
 	// 清理寫成 defer、而且要在 ReadLoop 之前登記：處理訊息時 panic 也會跑（panic 會跳過後面的程式碼，只有已登記的 defer 會跑）
 	// 不 recover：panic 繼續往外走，由 RecoverPanic 印 stacktrace；這裡只負責「一定要做」的清理
-	// 少了它，連線會變成 Hub 裡的幽靈：一直算在房間人數裡、佔 maxClients 名額、房間沒人也不 UNSUB
+	// 少了它，連線會變成 Hub 裡的幽靈：一直算在房間人數裡、佔 maxClients 和 per-IP 名額、房間沒人也不 UNSUB
 	// （TestWebsocketReadLoopPanicStillCleansUp）
 	defer func() {
 		// ReadMessage 失敗（conn遇到錯誤）或 panic：把該連線從 Hub 移除

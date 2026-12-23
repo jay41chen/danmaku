@@ -51,7 +51,7 @@ func main() {
 	authUseCase := usecase.NewAuthUseCase(db, redis, tokens) // WS auth frame 和 auth handler 共用
 
 	// RedisStore 同時實作 Pub/Sub 和限流器（use case 的 limiter），同一條連線共用
-	wsHandler := handler.NewWebsocketHandler(redis, roomUseCase, authUseCase, tokens, handler.WithMaxClients(cfg.WSMaxClients))
+	wsHandler := handler.NewWebsocketHandler(redis, roomUseCase, authUseCase, tokens, handler.WithMaxClients(cfg.WSMaxClients), handler.WithMaxClientsPerIP(cfg.WSMaxClientsPerIP))
 	msgDeps := messageDepsFor(db, redis, cfg.LoadtestTimingLog)
 	// 訊息和 user_hidden 的廣播共用同一個 ResyncPublisher：每台 server 只有一份 pending map
 	resyncPub := handler.NewResyncPublisher(msgDeps.publisher)
@@ -178,10 +178,11 @@ func (p timedPublisher) Publish(ctx context.Context, roomID, msg string) error {
 	return err
 }
 
-// 壓測用的設定一旦偏離 production 預設就在啟動時 log 出來，免得測完忘了、或拿壓測的 server 當成正常設定
+// WS 連線上限一旦偏離 production 預設就在啟動時 log 出來，免得壓測完忘了改回、或拿壓測的 server 當成正常設定
+// ws_max_clients_per_ip 不只給壓測（共用出口 IP 時可能調高），所以也在這裡提醒
 func logLoadtestSettings(cfg config.Config) {
-	if cfg.WSMaxClients != config.DefaultWSMaxClients {
-		slog.Warn("non-default load test settings", "ws_max_clients", cfg.WSMaxClients)
+	if cfg.WSMaxClients != config.DefaultWSMaxClients || cfg.WSMaxClientsPerIP != config.DefaultWSMaxClientsPerIP {
+		slog.Warn("non-default websocket limits", "ws_max_clients", cfg.WSMaxClients, "ws_max_clients_per_ip", cfg.WSMaxClientsPerIP)
 	}
 }
 
@@ -217,14 +218,14 @@ func initRedis(redisURL string) *redisstore.RedisStore {
 	return redisStore
 }
 
-// 限流和 access log（client_ip）要用的 client IP 從哪裡讀。只能設成「最前面那層 trusted proxy 會覆蓋」的 header，
+// 限流、WS 每 IP 連線上限和 access log（client_ip）要用的 client IP 從哪裡讀。只能設成「最前面那層 trusted proxy 會覆蓋」的 header，
 // 否則 client 可以自己偽造（docker-compose：nginx，用 X-Real-IP；prod 是 Render，用 True-Client-IP）
 // 沒設不算設定錯誤（config 不擋），只在啟動時提醒
 func logClientIPHeader(header string) {
 	if header == "" {
 		// 不 fail fast：本機直接 go run（前面沒有 proxy）時 RemoteAddr 就是對的
 		// 但在 proxy 後面忘了設，RemoteAddr 會是 proxy 的 IP，所有人共用同一個限流計數，access log 的 client_ip 也都是 proxy
-		slog.Warn("CLIENT_IP_HEADER not set, rate limiting and access log client_ip use RemoteAddr; behind a proxy all clients share one limit and are logged with the proxy IP")
+		slog.Warn("CLIENT_IP_HEADER not set, rate limiting, the per-IP WebSocket cap and access log client_ip use RemoteAddr; behind a proxy all clients share one limit and are logged with the proxy IP")
 		return
 	}
 	slog.Info("client ip from header", "header", header)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"time"
 
 	"github.com/jay41chen/danmaku/server/internal/model"
@@ -27,9 +28,25 @@ type Rule struct {
 }
 
 // 限流用的 Redis key：rl:<規則>:<值>，例如 rl:login:username:jay
-// value 決定「按什麼分開數」：傳 IP 就是每個 IP 一個計數器（IPv6 要先縮成 /64，見 usecase 的 ipRateLimitKey），傳 username 就是每個帳號一個
+// value 決定「按什麼分開數」：傳 IP 就是每個 IP 一個計數器（IPv6 要先縮成 /64，見 IPKey），傳 username 就是每個帳號一個
 func (rule Rule) Key(value string) string {
 	return "rl:" + rule.Name + ":" + value
+}
+
+// IPKey：按 IP 限制（限流、WS 連線數）要按什麼分開數：IPv4 是完整位址，IPv6 是 /64 前綴（例如 "2001:db8:aaaa:1::/64"）；解析不了的字串原樣回傳
+func IPKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip // 照樣計數，不因為格式怪就不限制
+	}
+	// 先 Unmap：否則所有 ::ffff:x.x.x.x 都會縮成 ::/64，這些 IPv4 使用者全部共用同一個額度
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	// 取 /64：一個 IPv6 住戶就擁有整個 /64，按完整位址數的話換個位址就繞過限制
+	// 已知限制：拿到 /56 的人仍有 256 份額度
+	return netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
 }
 
 // 限流器：interface 定義在使用方（ADR 0009），由 *redisstore.RedisStore 實作（Redis 計數，多台 server 共用）

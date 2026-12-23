@@ -28,6 +28,7 @@ func TestLoad(t *testing.T) {
 			// 鎖住預設值：不設這些 env 時 production 行為不變
 			LogLevel:          slog.LevelInfo,
 			WSMaxClients:      100,
+			WSMaxClientsPerIP: 10,
 			LoadtestTimingLog: false,
 		}
 		assertConfig(t, cfg, want)
@@ -42,8 +43,9 @@ func TestLoad(t *testing.T) {
 			"CLIENT_IP_HEADER": "X-Real-IP",
 			"JWT_SECRET":       validSecret,
 
-			"WS_MAX_CLIENTS":      "6000",
-			"LOADTEST_TIMING_LOG": "1",
+			"WS_MAX_CLIENTS":        "6000",
+			"WS_MAX_CLIENTS_PER_IP": "500",
+			"LOADTEST_TIMING_LOG":   "1",
 		}))
 
 		if err != nil {
@@ -52,6 +54,7 @@ func TestLoad(t *testing.T) {
 		want := Config{
 			LogLevel:          slog.LevelInfo,
 			WSMaxClients:      6000,
+			WSMaxClientsPerIP: 500,
 			LoadtestTimingLog: true,
 			Port:              "9000",
 			DatabaseURL:       "postgres://u:p@db:5432/x",
@@ -101,6 +104,11 @@ func TestLoadErrors(t *testing.T) {
 		{"ws max clients not a number", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS": "many"}, []string{"WS_MAX_CLIENTS"}},
 		{"ws max clients decimal", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS": "1.5"}, []string{"WS_MAX_CLIENTS"}},
 		{"ws max clients too large", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS": "99999999999"}, []string{"WS_MAX_CLIENTS"}},
+		{"ws max clients per ip zero", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS_PER_IP": "0"}, []string{"WS_MAX_CLIENTS_PER_IP"}},
+		{"ws max clients per ip negative", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS_PER_IP": "-5"}, []string{"WS_MAX_CLIENTS_PER_IP"}},
+		{"ws max clients per ip not a number", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS_PER_IP": "many"}, []string{"WS_MAX_CLIENTS_PER_IP"}},
+		{"ws max clients per ip decimal", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS_PER_IP": "1.5"}, []string{"WS_MAX_CLIENTS_PER_IP"}},
+		{"ws max clients per ip too large", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS_PER_IP": "99999999999"}, []string{"WS_MAX_CLIENTS_PER_IP"}},
 		{"log level invalid", map[string]string{"JWT_SECRET": validSecret, "LOG_LEVEL": "verbose"}, []string{"LOG_LEVEL"}},
 		{"timing log not a bool", map[string]string{"JWT_SECRET": validSecret, "LOADTEST_TIMING_LOG": "maybe"}, []string{"LOADTEST_TIMING_LOG"}},
 		{"reports every invalid load test setting at once", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS": "0", "LOADTEST_TIMING_LOG": "x"},

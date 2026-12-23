@@ -26,11 +26,16 @@ import (
 	"github.com/jay41chen/danmaku/server/internal/ws"
 )
 
+// HandleWebsocket 要從 context 拿 client IP：test 一律經過這裡補上 middleware（不信任任何 header，用 RemoteAddr）
+func serveWS(h *WebsocketHandler) http.Handler {
+	return middleware.ClientIP("")(http.HandlerFunc(h.HandleWebsocket))
+}
+
 // WS 寫入一律被拒絕：回 error envelope 給這條連線，連線保持開著，不 Publish
 func TestWebsocketWriteRejected(t *testing.T) {
 	redis := &fakeRedis{}
 	h := NewWebsocketHandler(redis, nil, nil, nil)
-	srv := httptest.NewServer(http.HandlerFunc(h.HandleWebsocket))
+	srv := httptest.NewServer(serveWS(h))
 	defer srv.Close()
 
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -169,7 +174,7 @@ func newAuthTestServerWithDB(t *testing.T) (*WebsocketHandler, string, *wsFakeDB
 	t.Helper()
 	db := &wsFakeDB{users: map[int64]string{7: "jay", 8: "amy"}}
 	h := NewWebsocketHandler(&fakeRedis{}, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil), fakeClaimsParser{})
-	srv := httptest.NewServer(http.HandlerFunc(h.HandleWebsocket))
+	srv := httptest.NewServer(serveWS(h))
 	t.Cleanup(srv.Close)
 	return h, "ws" + strings.TrimPrefix(srv.URL, "http"), db
 }
@@ -432,7 +437,7 @@ func TestWebsocketReadLoopPanicStillCleansUp(t *testing.T) {
 	db := &wsFakeDB{users: map[int64]string{7: "jay"}, rooms: map[string]bool{"abcDEF12345": true}}
 	h := NewWebsocketHandler(redis, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(panicOnAuthDB{db}, nil, nil), fakeClaimsParser{})
 	// 跟 prod 一樣包 RecoverPanic（沒包的話 net/http 自己也會 recover，但那不是 prod 的路徑）
-	srv := httptest.NewServer(middleware.RecoverPanic(http.HandlerFunc(h.HandleWebsocket)))
+	srv := httptest.NewServer(middleware.RecoverPanic(serveWS(h)))
 	t.Cleanup(srv.Close)
 	conn := dialWS(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
 	joinRoom(t, conn, "abcDEF12345")
@@ -457,7 +462,7 @@ func newKeepaliveTestServer(t *testing.T, pingPeriod, pongWait time.Duration) (*
 	h := NewWebsocketHandler(&fakeRedis{}, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil), fakeClaimsParser{})
 	h.pingPeriod = pingPeriod
 	h.pongWait = pongWait
-	srv := httptest.NewServer(http.HandlerFunc(h.HandleWebsocket))
+	srv := httptest.NewServer(serveWS(h))
 	t.Cleanup(srv.Close)
 	return h, "ws" + strings.TrimPrefix(srv.URL, "http")
 }
@@ -561,7 +566,7 @@ func TestWebsocketMessageExtendsDeadline(t *testing.T) {
 func newRoomTestServer(t *testing.T, redis *fakeRedis, db *wsFakeDB) (*WebsocketHandler, string) {
 	t.Helper()
 	h := NewWebsocketHandler(redis, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil), fakeClaimsParser{})
-	srv := httptest.NewServer(http.HandlerFunc(h.HandleWebsocket))
+	srv := httptest.NewServer(serveWS(h))
 	t.Cleanup(srv.Close)
 	return h, "ws" + strings.TrimPrefix(srv.URL, "http")
 }
@@ -928,13 +933,13 @@ func TestWebsocketMalformedUserHiddenDropped(t *testing.T) {
 func TestWebsocketHandlerMaxClients(t *testing.T) {
 	fill := func(h *WebsocketHandler, n int) (lastOK bool) {
 		for range n {
-			lastOK = h.hub.Register(context.Background(), ws.NewClient(nil, time.Second, time.Second))
+			lastOK = h.hub.Register(context.Background(), ws.NewClient(nil, time.Second, time.Second), "192.0.2.1") == nil
 		}
 		return lastOK
 	}
 
 	t.Run("default is 100", func(t *testing.T) {
-		h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil)
+		h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil, WithMaxClientsPerIP(1000))
 		if !fill(h, 100) {
 			t.Fatal("the 100th Register failed, want default cap 100")
 		}
@@ -954,7 +959,7 @@ func TestWebsocketHandlerMaxClients(t *testing.T) {
 	})
 
 	t.Run("non-positive value keeps the default", func(t *testing.T) {
-		h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil, WithMaxClients(0))
+		h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil, WithMaxClients(0), WithMaxClientsPerIP(1000))
 		if !fill(h, 100) || fill(h, 1) {
 			t.Error("cap is not the default 100")
 		}
@@ -964,7 +969,7 @@ func TestWebsocketHandlerMaxClients(t *testing.T) {
 	// 起一台上限 maxClients 的 server，回傳 ws URL
 	serve := func(t *testing.T, maxClients int) string {
 		h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil, WithMaxClients(maxClients))
-		srv := httptest.NewServer(http.HandlerFunc(h.HandleWebsocket))
+		srv := httptest.NewServer(serveWS(h))
 		t.Cleanup(srv.Close)
 		return "ws" + strings.TrimPrefix(srv.URL, "http")
 	}
@@ -1104,6 +1109,120 @@ func TestWebsocketHandlerMaxClients(t *testing.T) {
 			t.Fatalf("still connected after %v, want closed at about 2s", elapsed)
 		case elapsed < 1500*time.Millisecond:
 			t.Errorf("closed after %v (%v), want the server to wait about 2s", elapsed, err)
+		}
+	})
+}
+
+// ---- 每個 IP 的連線上限 ----
+
+// 起一台每 IP 上限 perIP 的 server；trustedHeader 非空時 client IP 從那個 header 讀
+func newPerIPTestServer(t *testing.T, trustedHeader string, perIP int) string {
+	t.Helper()
+	h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil, WithMaxClientsPerIP(perIP))
+	srv := httptest.NewServer(middleware.ClientIP(trustedHeader)(http.HandlerFunc(h.HandleWebsocket)))
+	t.Cleanup(srv.Close)
+	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+// 送一個 frame 等回覆：nil = 連線開著（已經進了 Hub）；被拒絕的話回 close error
+func wsRoundTrip(t *testing.T, conn *websocket.Conn) error {
+	t.Helper()
+	// 被拒絕的連線可能已經關了，寫失敗沒關係，結果看讀到什麼
+	_ = conn.WriteMessage(websocket.TextMessage, []byte("hello"))
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err := conn.ReadMessage()
+	return err
+}
+
+func assertWSOpen(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	if err := wsRoundTrip(t, conn); err != nil {
+		t.Fatalf("connection is not open: %v", err)
+	}
+}
+
+func assertTooManyFromIP(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err := conn.ReadMessage()
+	var ce *websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.ClosePolicyViolation || ce.Text != "too many connections from this ip" {
+		t.Fatalf("read err = %v, want close 1008 \"too many connections from this ip\"", err)
+	}
+}
+
+func TestWebsocketPerIPLimit(t *testing.T) {
+	// 預設值鎖在 10；0 = 沒設
+	for name, opts := range map[string][]WebsocketOption{
+		"default is 10":                    nil,
+		"non-positive value keeps default": {WithMaxClientsPerIP(0)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil, opts...)
+			srv := httptest.NewServer(serveWS(h))
+			t.Cleanup(srv.Close)
+			url := "ws" + strings.TrimPrefix(srv.URL, "http")
+			var conns []*websocket.Conn
+			for range 10 {
+				c := dialWS(t, url)
+				assertWSOpen(t, c)
+				conns = append(conns, c)
+			}
+			assertTooManyFromIP(t, dialWS(t, url))
+			for _, c := range conns {
+				assertWSOpen(t, c)
+			}
+		})
+	}
+
+	t.Run("closing a connection frees its slot", func(t *testing.T) {
+		url := newPerIPTestServer(t, "", 1)
+		first := dialWS(t, url)
+		assertWSOpen(t, first)
+		assertTooManyFromIP(t, dialWS(t, url))
+		first.Close()
+
+		// server 端的 Unregister 是非同步的：被拒絕就重連，直到收進去
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			err := wsRoundTrip(t, dialWS(t, url))
+			if err == nil {
+				return
+			}
+			if !websocket.IsCloseError(err, websocket.ClosePolicyViolation) || time.Now().After(deadline) {
+				t.Fatalf("new client was not accepted: %v", err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	t.Run("IPv6 addresses in the same /64 share the limit", func(t *testing.T) {
+		url := newPerIPTestServer(t, "X-Real-IP", 1)
+		dialFrom := func(ip string) *websocket.Conn {
+			t.Helper()
+			conn, _, err := websocket.DefaultDialer.Dial(url, http.Header{"X-Real-IP": []string{ip}})
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			t.Cleanup(func() { conn.Close() })
+			return conn
+		}
+		assertWSOpen(t, dialFrom("2001:db8:aaaa:1::1"))
+		assertTooManyFromIP(t, dialFrom("2001:db8:aaaa:1::2"))
+		assertWSOpen(t, dialFrom("2001:db8:aaaa:2::1"))
+	})
+
+	t.Run("without the ClientIP middleware it is a 500 and no upgrade", func(t *testing.T) {
+		h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil)
+		srv := httptest.NewServer(http.HandlerFunc(h.HandleWebsocket))
+		t.Cleanup(srv.Close)
+		conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err == nil {
+			conn.Close()
+			t.Fatal("dial succeeded, want HTTP 500")
+		}
+		if resp == nil || resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("dial err = %v, response = %v, want HTTP 500", err, resp)
 		}
 	})
 }

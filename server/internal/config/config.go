@@ -20,6 +20,9 @@ const (
 
 	// 預設值 = 沒有壓測時 production 的行為；WS_MAX_CLIENTS 只給壓測調整用
 	DefaultWSMaxClients = 100
+	// 每個 client IP 的 WS 連線上限。這個不只給壓測：很多人共用同一個出口 IP（公司、學校、CGNAT）時可以調高；
+	// 壓測的連線全部來自同一個 IP，一定要調高
+	DefaultWSMaxClientsPerIP = 10
 	// 上限只是擋誤設
 	maxPositiveSetting = 1_000_000
 )
@@ -34,6 +37,7 @@ type Config struct {
 
 	LogLevel          slog.Level // 沒設 = Info
 	WSMaxClients      int        // 這台 server 的 WS 連線上限（Hub）
+	WSMaxClientsPerIP int        // 每個 client IP 的 WS 連線上限（Hub）
 	LoadtestTimingLog bool       // 壓測用：每 5 秒 log 一行 DB 計時（見 internal/loadtiming），預設關
 }
 
@@ -95,6 +99,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	wsMaxClientsPerIP, err := positiveIntEnv(getenv, "WS_MAX_CLIENTS_PER_IP", DefaultWSMaxClientsPerIP)
+	if err != nil {
+		errs = append(errs, err)
+	}
 	timingLog, err := boolEnv(getenv, "LOADTEST_TIMING_LOG")
 	if err != nil {
 		errs = append(errs, err)
@@ -113,6 +121,7 @@ func Load(getenv func(string) string) (Config, error) {
 
 		LogLevel:          logLevel,
 		WSMaxClients:      wsMaxClients,
+		WSMaxClientsPerIP: wsMaxClientsPerIP,
 		LoadtestTimingLog: timingLog,
 	}, nil
 }

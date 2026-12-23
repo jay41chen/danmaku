@@ -5,12 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"sync/atomic"
 
 	"github.com/jay41chen/danmaku/server/internal/httpx"
-	middleware "github.com/jay41chen/danmaku/server/internal/middleware"
 	"github.com/jay41chen/danmaku/server/internal/model"
-	prom "github.com/jay41chen/danmaku/server/internal/prometheus"
 )
 
 const (
@@ -32,9 +29,9 @@ type authUseCase interface {
 }
 
 type AuthHandler struct {
-	auth           authUseCase
-	logger         *slog.Logger
-	clientIPWarned atomic.Bool // client IP header 用不了的 warn log 是否已經印過（每個 process 只印一次）
+	auth       authUseCase
+	logger     *slog.Logger
+	ipResolver clientIPResolver
 }
 
 func NewAuthHandler(auth authUseCase) *AuthHandler {
@@ -44,31 +41,9 @@ func NewAuthHandler(auth authUseCase) *AuthHandler {
 	}
 }
 
-// 取得限流用的 client IP；回傳 false = 已經回了 500，handler 直接 return
-// 有設定 header 卻用不了時留下痕跡：
-// 每次都 +1 metric（label 只有 reason，不會爆）；warn log 每個 process 只印一次，
-// 因為設定錯誤時攻擊者可以一直送壞的 header 來洗 log
-// log 裡的 header 值要截到 64 bytes：server 沒設 MaxHeaderBytes（Go 預設 1 MB），原樣印會被拿來灌 log
+// 取得限流用的 client IP；回傳 false = 已經回了 500（見 clientIPResolver）
 func (h *AuthHandler) clientIP(w http.ResponseWriter, r *http.Request) (string, bool) {
-	resolved, ok := middleware.ClientIPFromContext(r.Context())
-	if !ok {
-		// server 設定錯誤；不能拿空字串繼續，否則所有人共用同一個限流 bucket
-		h.logger.ErrorContext(r.Context(), "no client ip in context, middleware.ClientIP must be in the chain")
-		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return "", false
-	}
-	if resolved.Fallback != "" {
-		prom.ClientIPFallback(resolved.Fallback)
-		if h.clientIPWarned.CompareAndSwap(false, true) {
-			value := r.Header.Get(resolved.HeaderKey)
-			if len(value) > 64 {
-				value = value[:64]
-			}
-			h.logger.WarnContext(r.Context(), "client ip header unusable, falling back to RemoteAddr",
-				"header", resolved.HeaderKey, "reason", resolved.Fallback, "value", value)
-		}
-	}
-	return resolved.IP, true
+	return h.ipResolver.resolve(w, r, h.logger)
 }
 
 // register / login 共用的 request body

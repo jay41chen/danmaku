@@ -52,12 +52,12 @@ var (
 		},
 		[]string{"rule"},
 	)
-	// 只算 login / register / refresh 的 request（auth handler 記的；middleware.ClientIP 刻意不記）
+	// 只算 login / register / refresh 的 request 和 WS 連線（auth、WS handler 記的；middleware.ClientIP 刻意不記）
 	// label 只有 missing / unparsable 兩個值（httpx.ClientIPFallback*），不放 header 的值：值是 client 控制的字串
 	clientIPFallbackTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "client_ip_fallback_total",
-			Help: "Total number of login, register and refresh requests whose configured client IP header was unusable, falling back to RemoteAddr",
+			Help: "Total number of login, register, refresh and WebSocket connect requests whose configured client IP header was unusable, falling back to RemoteAddr",
 		},
 		[]string{"reason"},
 	)

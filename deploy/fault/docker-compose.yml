@@ -50,6 +50,7 @@ services:
       REDIS_URL: redis://redis:6379/15
       JWT_SECRET: ${JWT_SECRET:?run up.sh}
       WS_MAX_CLIENTS: "6000"
+      WS_MAX_CLIENTS_PER_IP: "6000" # 壓測工具的連線都來自同一個 IP，預設 10 條會被擋
       LOADTEST_TIMING_LOG: "true"
       # 不設 CLIENT_IP_HEADER：跟 M6 一樣，工具直連 server
     ports:
@@ -67,6 +68,7 @@ services:
       REDIS_URL: redis://redis:6379/15
       JWT_SECRET: ${JWT_SECRET:?run up.sh}
       WS_MAX_CLIENTS: "6000"
+      WS_MAX_CLIENTS_PER_IP: "6000" # 壓測工具的連線都來自同一個 IP，預設 10 條會被擋
       LOADTEST_TIMING_LOG: "true"
 
   # kill 情境（kill.sh）的入口：負載平衡到 server-1 / server-2。沿用根目錄的 config（不複製），

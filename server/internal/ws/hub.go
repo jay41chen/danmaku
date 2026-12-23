@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -22,6 +23,12 @@ const (
 	reasonExpired = "expired"
 	// 唯一一個由 handler 傳進來的原因（auth frame 驗證失敗），所以匯出
 	ReasonAuthFailed = "auth_failed"
+)
+
+// Register 拒絕的原因
+var (
+	ErrServerFull    = errors.New("ws: server full")
+	ErrTooManyFromIP = errors.New("ws: too many connections from this ip")
 )
 
 // 連線的 registry：這台 server 上有哪些連線、誰是會員（refcount）、誰在哪個房間、token 什麼時候到期
@@ -47,10 +54,13 @@ const (
 type Hub struct {
 	mu         sync.Mutex
 	maxClients int
-	clients    map[*Client]*clientState        // 已註冊的連線
-	rooms      map[string]map[*Client]struct{} // 房間 public_id → 在裡面的連線（廣播用的索引，跟 clientState.room 同步）
-	members    map[int64]int                   // user id → 這個 user 在這台 server 上的連線數（同一個人多分頁只算一個 viewer）
-	logger     *slog.Logger
+	// 每個 IP key 的連線上限和目前數量。刻意只記在記憶體、不放 Redis：要保護的名額屬於這個 process，crash 也不會留下過期的計數
+	maxPerIP int
+	perIP    map[string]int                  // 歸零就刪掉，map 才不會一直長大
+	clients  map[*Client]*clientState        // 已註冊的連線
+	rooms    map[string]map[*Client]struct{} // 房間 public_id → 在裡面的連線（廣播用的索引，跟 clientState.room 同步）
+	members  map[int64]int                   // user id → 這個 user 在這台 server 上的連線數（同一個人多分頁只算一個 viewer）
+	logger   *slog.Logger
 	// presence 快照可能變了的通知（buffer 1，非阻塞送）：worker 醒來後自己呼叫 PresenceSnapshot 取最新的
 	presenceWake chan struct{}
 	wg           sync.WaitGroup
@@ -59,7 +69,9 @@ type Hub struct {
 // 一條連線的狀態，全部由 Hub.mu 保護。userID == 0 代表匿名（users.id 是 IDENTITY，從 1 開始，不會有 0）
 type clientState struct {
 	// 目前所在房間的 public_id，空字串 = 不在任何房間
-	room     string
+	room string
+	// Register 時給的 IP key，移除時靠它扣 perIP
+	ipKey    string
 	userID   int64
 	username string
 	exp      time.Time
@@ -67,9 +79,11 @@ type clientState struct {
 }
 
 // logger 在這裡才取 slog.Default()：main 會在建立 handler 之前 slog.SetDefault，package 初始化時取會拿到舊的
-func NewHub(maxClients int) *Hub {
+func NewHub(maxClients, maxPerIP int) *Hub {
 	return &Hub{
 		maxClients:   maxClients,
+		maxPerIP:     maxPerIP,
+		perIP:        make(map[string]int),
 		clients:      make(map[*Client]*clientState),
 		rooms:        make(map[string]map[*Client]struct{}),
 		members:      make(map[int64]int),
@@ -88,25 +102,32 @@ func (h *Hub) TrackConn() (release func()) {
 }
 
 // 新連線一律是匿名：這裡只加進 clients、總連線數 +1，refcount 不動（Authenticate 成功才 memberJoinedLocked）
-// 回傳 false = 連線數已滿，沒加進去（呼叫端要直接 return）
+// ipKey 由呼叫端正規化好（IPv6 是 /64），Hub 只當不透明的字串
+// 回傳 ErrTooManyFromIP / ErrServerFull = 沒加進去、什麼都沒扣（呼叫端要直接 return）
 //
 // TODO(W6): clients / members 都是這個 process 自己記憶體裡的 map，只算得到「這台 server」的連線
 // 同一個 user 一條連 server-1、一條連 server-2 → 兩台各回報 member=1，Grafana 加總變 2（其實 1 人）
 // 跨 server 去重要放到共用的地方（Redis）+ TTL + heartbeat：server 被 kill -9 時沒機會清，
 // 只能靠「活著的定期續命、死掉的自然過期」，見 ROADMAP W6「跨 server 的不同會員數」
-func (h *Hub) Register(ctx context.Context, c *Client) bool {
+func (h *Hub) Register(ctx context.Context, c *Client, ipKey string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// 先看 per-IP：兩個都超過時，「是你這個 IP 開太多」比「server 滿了」有用
+	if h.perIP[ipKey] >= h.maxPerIP {
+		h.logger.WarnContext(ctx, "too many connections from one ip", "ip_key", ipKey)
+		return ErrTooManyFromIP
+	}
 	if len(h.clients) >= h.maxClients {
 		h.logger.WarnContext(ctx, "too many connections")
-		return false
+		return ErrServerFull
 	}
-	h.clients[c] = &clientState{}
+	h.clients[c] = &clientState{ipKey: ipKey}
+	h.perIP[ipKey]++
 	prom.WSConnected()
 	h.updateViewersGaugeLocked()
 	// request_id 在 upgrade 時產生，同一條連線的所有 log 共用，等同 connection ID
 	h.logger.InfoContext(ctx, "new client connected", "total", len(h.clients))
-	return true
+	return nil
 }
 
 // 斷線：停 timer、是會員就 refcount -1、離開房間索引、總連線數 -1
@@ -144,6 +165,10 @@ func (h *Hub) removeClientLocked(c *Client) string {
 	h.notifyPresenceLocked()
 	prom.WSDisconnected()
 	delete(h.clients, c)
+	h.perIP[st.ipKey]--
+	if h.perIP[st.ipKey] == 0 {
+		delete(h.perIP, st.ipKey)
+	}
 	h.updateViewersGaugeLocked()
 	return room
 }
