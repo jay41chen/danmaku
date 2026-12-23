@@ -16,6 +16,8 @@ import (
 const (
 	maxMessageBytes = 500
 	writeWait       = 10 * time.Second
+	// 拒絕連線時，從送出 close frame 到等到 client 回覆的總上限（RejectFull）
+	rejectWait = 2 * time.Second
 	// 每條連線 outbox（Client.send）的容量：滿了 = 這條連線消化不了 → 踢掉，讓 client 重連後補撈歷史
 	// 不開大：越大代表 client 落後越多才被踢（熱門房每秒 50 則時，256 ≈ 落後 5 秒）
 	SendBuffer = 256
@@ -251,17 +253,44 @@ func (c *Client) Close() {
 	})
 }
 
-// 送 1001 Going Away 的 close frame，只送不關：關閉連線由呼叫端決定（Hub.CloseAll）
+// 拒絕一條沒有進 Hub 的連線（連線數滿）：送 1013 Try Again Later，等 client 回 close frame 再關，最多 rejectWait
+// 只能在 PingLoop / WriteLoop 啟動前呼叫；會卡住到連線關掉
+//
+// 送完不能馬上關：client 在 onopen 就會送 auth / join，socket 裡還有沒讀的資料時 close，
+// kernel 會送 RST 而不是 FIN（實測 nginx 會記 "Connection reset by peer"）
+// read deadline 是總時限、只設一次：收到 frame 就延長的話，一直送資料的 client 可以永遠佔著
+// 收到的內容一律丟掉、不處理也不 log（auth frame 裡有 token）
+func (c *Client) RejectFull(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, rejectWait)
+	defer cancel()
+	defer c.Close()
+
+	c.conn.SetReadLimit(maxMessageBytes)
+	deadline, _ := ctx.Deadline()
+	if err := c.conn.SetReadDeadline(deadline); err != nil {
+		c.logger.WarnContext(ctx, "set read deadline failed", "error", err)
+		return
+	}
+	c.emitCloseSignal(ctx, websocket.CloseTryAgainLater, "server full")
+	// 讀到任何 error 就結束：client 回了 close frame、斷線、或到期
+	for {
+		if _, _, err := c.conn.NextReader(); err != nil {
+			return
+		}
+	}
+}
+
+// 送帶 code / reason 的 close frame，只送不關：關閉連線由呼叫端決定（Hub.CloseAll、RejectFull）
 // gorilla 的 conn.Close() 只關 TCP、不送 close frame，要自己用 WriteControl 送
 // 送失敗（連線本來就壞了、或慢 client 卡到寫入期限）只記 log；ctx 已經到期就不記：
 // 那時每條連線都會失敗、一次噴出 N 行，CloseAll 強制 Close 時會記一行帶剩餘數量的 Warn，夠用
-func (c *Client) emitCloseSignal(ctx context.Context) {
-	// 組 payload：前 2 byte 是 code 1001，後面是原因文字
-	msg := websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down")
+func (c *Client) emitCloseSignal(ctx context.Context, code int, reason string) {
+	// 組 payload：前 2 byte 是 code，後面是原因文字
+	msg := websocket.FormatCloseMessage(code, reason)
 	// 寫入期限：now + writeWait 和 ctx 期限取早的
 	deadline := writeDeadlineWithin(ctx)
 	if err := c.conn.WriteControl(websocket.CloseMessage, msg, deadline); err != nil && ctx.Err() == nil {
-		c.logger.WarnContext(ctx, "send going away failed", "error", err)
+		c.logger.WarnContext(ctx, "send close frame failed", "code", code, "error", err)
 	}
 }
 

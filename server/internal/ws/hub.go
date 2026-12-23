@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/jay41chen/danmaku/server/internal/model"
 	prom "github.com/jay41chen/danmaku/server/internal/prometheus"
 	"github.com/jay41chen/danmaku/server/internal/supervise"
@@ -327,7 +328,7 @@ func (h *Hub) clientsSnapshot() []*Client {
 func (h *Hub) CloseAll(ctx context.Context) {
 	clients := h.clientsSnapshot()
 	for _, c := range clients {
-		go c.emitCloseSignal(ctx)
+		go c.emitCloseSignal(ctx, websocket.CloseGoingAway, "server shutting down")
 	}
 
 	if successfulShutdown := h.waitAllConnectionClosed(ctx); successfulShutdown {

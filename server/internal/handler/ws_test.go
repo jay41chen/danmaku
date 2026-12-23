@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -958,36 +960,150 @@ func TestWebsocketHandlerMaxClients(t *testing.T) {
 		}
 	})
 
-	// 整條路徑：真的 WS 連線，超過上限的那條會被伺服器關掉，沒超過的保持開著
-	t.Run("over the cap is closed over a real connection", func(t *testing.T) {
-		h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil, WithMaxClients(2))
+	// 以下是整條路徑：真的 WS 連線
+	// 起一台上限 maxClients 的 server，回傳 ws URL
+	serve := func(t *testing.T, maxClients int) string {
+		h := NewWebsocketHandler(&fakeRedis{}, nil, nil, nil, WithMaxClients(maxClients))
 		srv := httptest.NewServer(http.HandlerFunc(h.HandleWebsocket))
-		defer srv.Close()
-		url := "ws" + strings.TrimPrefix(srv.URL, "http")
+		t.Cleanup(srv.Close)
+		return "ws" + strings.TrimPrefix(srv.URL, "http")
+	}
+	dial := func(t *testing.T, url string) *websocket.Conn {
+		t.Helper()
+		c, _, err := websocket.DefaultDialer.Dial(url, nil)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	// 送一個 frame、等到回覆 = 連線開著，而且已經進了 Hub（讀取迴圈在跑）
+	roundTrip := func(c *websocket.Conn) error {
+		if err := c.WriteMessage(websocket.TextMessage, []byte("hello")); err != nil {
+			return err
+		}
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, err := c.ReadMessage()
+		return err
+	}
+	assertOpen := func(t *testing.T, c *websocket.Conn) {
+		t.Helper()
+		if err := roundTrip(c); err != nil {
+			t.Fatalf("connection is not open: %v", err)
+		}
+	}
+	// 模擬 client 在 onopen 就送 auth / join
+	sendOnOpen := func(t *testing.T, c *websocket.Conn) {
+		t.Helper()
+		for _, frame := range []string{`{"type":"auth"}`, `{"type":"join"}`} {
+			if err := c.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}
+	}
+	assertServerFull := func(t *testing.T, c *websocket.Conn) {
+		t.Helper()
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, err := c.ReadMessage()
+		var ce *websocket.CloseError
+		if !errors.As(err, &ce) || ce.Code != websocket.CloseTryAgainLater || ce.Text != "server full" {
+			t.Fatalf("read err = %v, want close 1013 \"server full\"", err)
+		}
+	}
 
-		var conns []*websocket.Conn
-		for range 3 {
-			c, _, err := websocket.DefaultDialer.Dial(url, nil)
-			if err != nil {
-				t.Fatalf("dial: %v", err)
+	t.Run("over the cap gets 1013 and the others stay open", func(t *testing.T) {
+		url := serve(t, 2)
+		first, second := dial(t, url), dial(t, url)
+		assertOpen(t, first)
+		assertOpen(t, second)
+
+		over := dial(t, url)
+		sendOnOpen(t, over)
+		assertServerFull(t, over)
+
+		assertOpen(t, first)
+		assertOpen(t, second)
+	})
+
+	t.Run("a new client is accepted after one leaves", func(t *testing.T) {
+		url := serve(t, 1)
+		first := dial(t, url)
+		assertOpen(t, first)
+		first.Close()
+
+		// server 端的 Unregister 是非同步的：被拒絕就重連，直到收進去
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			next := dial(t, url)
+			err := roundTrip(next)
+			if err == nil {
+				assertOpen(t, next)
+				return
 			}
-			defer c.Close()
-			conns = append(conns, c)
-		}
-		// 第 3 條：server 立刻關掉 → 讀取很快就收到 error，而且不是 timeout
-		conns[2].SetReadDeadline(time.Now().Add(2 * time.Second))
-		if _, _, err := conns[2].ReadMessage(); err == nil {
-			t.Error("3rd connection read succeeded, want it closed by the server")
-		} else if ne, ok := err.(interface{ Timeout() bool }); ok && ne.Timeout() {
-			t.Errorf("3rd connection was not closed within 2s: %v", err)
-		}
-		// 前兩條還活著：沒有資料可讀，所以是 timeout
-		for i := range 2 {
-			conns[i].SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-			_, _, err := conns[i].ReadMessage()
-			if ne, ok := err.(interface{ Timeout() bool }); !ok || !ne.Timeout() {
-				t.Errorf("connection %d: read err = %v, want a timeout (still open)", i, err)
+			if !websocket.IsCloseError(err, websocket.CloseTryAgainLater) || time.Now().After(deadline) {
+				t.Fatalf("new client was not accepted: %v", err)
 			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	t.Run("rejection ends with FIN, not RST", func(t *testing.T) {
+		url := serve(t, 1)
+		assertOpen(t, dial(t, url))
+
+		over := dial(t, url)
+		sendOnOpen(t, over)
+		// gorilla 預設的 close handler 讀到 close frame 會自動回一個
+		assertServerFull(t, over)
+
+		raw := over.NetConn()
+		raw.SetReadDeadline(time.Now().Add(4 * time.Second))
+		if _, err := raw.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Errorf("tcp read err = %v, want io.EOF", err)
+		}
+	})
+
+	t.Run("a client that never replies and keeps sending is cut at about 2s", func(t *testing.T) {
+		url := serve(t, 1)
+		assertOpen(t, dial(t, url))
+
+		start := time.Now()
+		over := dial(t, url)
+		over.SetCloseHandler(func(int, string) error { return nil })
+		assertServerFull(t, over)
+
+		stop := make(chan struct{})
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			tick := time.NewTicker(50 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-tick.C:
+					if err := over.WriteMessage(websocket.TextMessage, []byte("still here")); err != nil {
+						return
+					}
+				}
+			}
+		}()
+		defer func() { close(stop); <-stopped }()
+
+		// 直接讀 TCP：EOF 或 reset 都算被 server 斷掉，只有 timeout 代表還沒斷
+		raw := over.NetConn()
+		raw.SetReadDeadline(start.Add(4 * time.Second))
+		_, err := raw.Read(make([]byte, 1))
+		elapsed := time.Since(start)
+		var ne net.Error
+		switch {
+		case err == nil:
+			t.Fatal("tcp read returned data, want the connection closed")
+		case errors.As(err, &ne) && ne.Timeout():
+			t.Fatalf("still connected after %v, want closed at about 2s", elapsed)
+		case elapsed < 1500*time.Millisecond:
+			t.Errorf("closed after %v (%v), want the server to wait about 2s", elapsed, err)
 		}
 	})
 }

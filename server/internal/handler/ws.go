@@ -140,7 +140,7 @@ func NewWebsocketHandler(redis wsPubSub, rooms wsRoomUseCase, users wsUserUseCas
 //   - Hub.CloseAll（關機）：等不到 client 回 close frame、ctx 到期時強制 Close
 //
 // 鎖規則見 ws.Hub：Hub 底下絕不做 I/O —— JoinRoom / LeaveRoom（Redis）、DB 都在 Hub 外做完，再呼叫 Hub 更新狀態、排 frame
-// 在 listenConnection 之前 return 會跳過 Unregister → Hub 裡留一筆，不要這樣寫
+// Register 成功後、在 listenConnection 之前 return 會跳過 Unregister → Hub 裡留一筆，不要這樣寫
 func (h *WebsocketHandler) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 	// 1. 關機追蹤：Hub.CloseAll 要等每條連線的 HandleWebsocket 跑完（含 Unregister 之後的 leaveRoom）
 	//   - 放在 Upgrade 之前：這時還是普通 HTTP request，server.Shutdown 一定會等它；
@@ -172,12 +172,13 @@ func (h *WebsocketHandler) HandleWebsocket(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 3. 建 Client，登記關閉：不管從哪裡 return 都要關，close(done) 讓 PingLoop、WriteLoop 結束，再關 conn
-	// 已經被別人 Close 過（被踢、寫入失敗、關機強制關）也沒關係，Close 可以重複呼叫；早退（連線數滿）時 done 沒人在聽，無所謂
+	// 已經被別人 Close 過（被踢、寫入失敗、關機強制關）也沒關係，Close 可以重複呼叫；連線數滿時 RejectFull 自己會關，這裡是第二次
 	client := ws.NewClient(conn, h.pingPeriod, h.pongWait)
 	defer client.Close()
 
-	// 4. 加進 Hub：連線數滿了就直接結束（defer 會關連線、-1）
+	// 4. 加進 Hub：連線數滿了就送 1013 拒絕（最多等 2 秒）再結束；沒進 Hub，所以不用 Unregister
 	if !h.hub.Register(r.Context(), client) {
+		client.RejectFull(r.Context())
 		return
 	}
 
