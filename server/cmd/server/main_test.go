@@ -12,11 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay41chen/danmaku/server/internal/config"
 	"github.com/jay41chen/danmaku/server/internal/handler"
 	"github.com/jay41chen/danmaku/server/internal/loadtiming"
 	"github.com/jay41chen/danmaku/server/internal/logging"
 	"github.com/jay41chen/danmaku/server/internal/pgstore"
 	"github.com/jay41chen/danmaku/server/internal/prometheus/promtest"
+	"github.com/jay41chen/danmaku/server/internal/ratelimit"
 	"github.com/jay41chen/danmaku/server/internal/redisstore"
 )
 
@@ -276,12 +278,17 @@ func TestMetricsMux(t *testing.T) {
 	}
 }
 
+// 給不測限流的 test 用：預設上限，這些 test 送的 request 遠少於 burst
+func newTestIPLimiter() *ratelimit.IPLimiter {
+	return ratelimit.NewIPLimiter(config.DefaultAPIRatePerIP, config.DefaultAPIBurstPerIP)
+}
+
 // 守「接線」：走 serviceHandler 的真 chain，確認 HttpMetrics 的 path / method label 真的用了轉換後的值
 // internal/middleware 的 table test 只測得到 getRoutePath / getMethod 本身，抓不到
 // 有人在 HttpMetrics 和 mux 之間插了會複製 request 的 middleware（會讓全部變 unmatched）
 // metric 是全域的、跨 test 累加，所以只比 before/after 的差值
 func TestServiceHandlerMetricsUseRoutePattern(t *testing.T) {
-	h := serviceHandler(newTestMux(), nil, "")
+	h := serviceHandler(newTestMux(), nil, "", newTestIPLimiter())
 
 	tests := []struct {
 		name       string
@@ -367,7 +374,7 @@ func TestServiceHandlerAccessLogHasRequestIDAndClientIP(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	// serviceHandler 建立時就抓 slog.Default()，要在 SetDefault 之後呼叫
-	h := serviceHandler(newTestMux(), nil, "X-Real-IP")
+	h := serviceHandler(newTestMux(), nil, "X-Real-IP", newTestIPLimiter())
 	req := httptest.NewRequest(http.MethodGet, "/healthcheck", nil)
 	req.Header.Set("X-Real-IP", "203.0.113.7")
 	req.Header.Set("X-Request-ID", "req-abc")
@@ -456,4 +463,101 @@ func TestMessageDepsForTimingOffIsUnwrapped(t *testing.T) {
 	if _, ok := d.limiter.(*redisstore.RedisStore); !ok {
 		t.Errorf("limiter = %T, want the bare *redisstore.RedisStore", d.limiter)
 	}
+}
+
+// 守「接線」：per-IP 限流在真 chain 裡的位置。每個 subtest 用自己的 limiter；rate 很小，test 期間補不到一個
+func TestServiceHandlerRateLimitsPerIP(t *testing.T) {
+	const origin = "https://a.com"
+	newHandler := func(burst int) http.Handler {
+		return serviceHandler(newTestMux(), []string{origin}, "X-Real-IP", ratelimit.NewIPLimiter(0.001, burst))
+	}
+	send := func(h http.Handler, method, path, ip string, headers ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("X-Real-IP", ip)
+		req.Header.Set("Origin", origin)
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	const ip = "203.0.113.7"
+
+	t.Run("over the limit gets 429 with Retry-After, code and CORS header", func(t *testing.T) {
+		h := newHandler(1)
+		if rec := send(h, http.MethodGet, "/ping", ip); rec.Code != http.StatusNoContent {
+			t.Fatalf("first status = %d, want %d", rec.Code, http.StatusNoContent)
+		}
+		countBefore := promtest.HTTPRequestCount(http.MethodGet, "unmatched", http.StatusTooManyRequests)
+
+		rec := send(h, http.MethodGet, "/ping", ip)
+
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+		}
+		if got := rec.Header().Get("Retry-After"); got != "1000" {
+			t.Errorf("Retry-After = %q, want 1000", got)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Errorf("Access-Control-Allow-Origin = %q, want %q", got, origin)
+		}
+		if got := rec.Header().Get("Access-Control-Expose-Headers"); got != "Retry-After" {
+			t.Errorf("Access-Control-Expose-Headers = %q, want Retry-After", got)
+		}
+		var resp struct {
+			Error struct{ Code string } `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Error.Code != "rate_limited" {
+			t.Errorf("body = %q, want error code rate_limited", rec.Body.String())
+		}
+		if got := promtest.HTTPRequestCount(http.MethodGet, "unmatched", http.StatusTooManyRequests) - countBefore; got != 1 {
+			t.Errorf("request count delta for {GET, unmatched, 429} = %v, want 1", got)
+		}
+	})
+
+	t.Run("healthcheck is never limited", func(t *testing.T) {
+		h := newHandler(1)
+		send(h, http.MethodGet, "/ping", ip) // 把 bucket 用光
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodGet} {
+			if rec := send(h, method, "/healthcheck", ip); rec.Code != http.StatusOK {
+				t.Errorf("%s /healthcheck status = %d, want %d", method, rec.Code, http.StatusOK)
+			}
+		}
+	})
+
+	t.Run("IPv6 addresses share a bucket per /64", func(t *testing.T) {
+		h := newHandler(1)
+		send(h, http.MethodGet, "/ping", "2001:db8:aaaa:1::1")
+		if rec := send(h, http.MethodGet, "/ping", "2001:db8:aaaa:1:ffff::2"); rec.Code != http.StatusTooManyRequests {
+			t.Errorf("same /64 status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+		}
+		if rec := send(h, http.MethodGet, "/ping", "2001:db8:aaaa:2::1"); rec.Code != http.StatusNoContent {
+			t.Errorf("other /64 status = %d, want %d", rec.Code, http.StatusNoContent)
+		}
+	})
+
+	t.Run("preflight costs nothing", func(t *testing.T) {
+		h := newHandler(1)
+		for range 3 {
+			rec := send(h, http.MethodOptions, "/ping", ip, "Access-Control-Request-Method", http.MethodGet)
+			if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Methods") == "" {
+				t.Fatalf("preflight status = %d, headers = %v", rec.Code, rec.Header())
+			}
+		}
+		if rec := send(h, http.MethodGet, "/ping", ip); rec.Code != http.StatusNoContent {
+			t.Errorf("GET after preflights status = %d, want %d", rec.Code, http.StatusNoContent)
+		}
+	})
+
+	// 沒帶 upgrade header：進到 handler 的話會是 upgrade 失敗的 4xx，不是 429
+	t.Run("/ws is limited before upgrade", func(t *testing.T) {
+		h := newHandler(1)
+		send(h, http.MethodGet, "/ping", ip)
+		rec := send(h, http.MethodGet, "/ws", ip,
+			"Connection", "Upgrade", "Upgrade", "websocket", "Sec-WebSocket-Version", "13", "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		if rec.Code != http.StatusTooManyRequests {
+			t.Errorf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+		}
+	})
 }

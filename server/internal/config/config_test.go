@@ -30,6 +30,8 @@ func TestLoad(t *testing.T) {
 			LogLevel:          slog.LevelInfo,
 			WSMaxClients:      100,
 			WSMaxClientsPerIP: 10,
+			APIRatePerIP:      20,
+			APIBurstPerIP:     100,
 			LoadtestTimingLog: false,
 		}
 		assertConfig(t, cfg, want)
@@ -48,6 +50,8 @@ func TestLoad(t *testing.T) {
 			"WS_MAX_CLIENTS":        "6000",
 			"WS_MAX_CLIENTS_PER_IP": "500",
 			"LOADTEST_TIMING_LOG":   "1",
+			"API_RATE_PER_IP":       "5000",
+			"API_BURST_PER_IP":      "9000",
 		}))
 
 		if err != nil {
@@ -57,6 +61,8 @@ func TestLoad(t *testing.T) {
 			LogLevel:          slog.LevelInfo,
 			WSMaxClients:      6000,
 			WSMaxClientsPerIP: 500,
+			APIRatePerIP:      5000,
+			APIBurstPerIP:     9000,
 			LoadtestTimingLog: true,
 			Port:              "9000",
 			MetricsPort:       "9100",
@@ -112,6 +118,16 @@ func TestLoadErrors(t *testing.T) {
 		{"ws max clients per ip not a number", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS_PER_IP": "many"}, []string{"WS_MAX_CLIENTS_PER_IP"}},
 		{"ws max clients per ip decimal", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS_PER_IP": "1.5"}, []string{"WS_MAX_CLIENTS_PER_IP"}},
 		{"ws max clients per ip too large", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS_PER_IP": "99999999999"}, []string{"WS_MAX_CLIENTS_PER_IP"}},
+		{"api rate per ip zero", map[string]string{"JWT_SECRET": validSecret, "API_RATE_PER_IP": "0"}, []string{"API_RATE_PER_IP"}},
+		{"api rate per ip negative", map[string]string{"JWT_SECRET": validSecret, "API_RATE_PER_IP": "-5"}, []string{"API_RATE_PER_IP"}},
+		{"api rate per ip not a number", map[string]string{"JWT_SECRET": validSecret, "API_RATE_PER_IP": "many"}, []string{"API_RATE_PER_IP"}},
+		{"api rate per ip decimal", map[string]string{"JWT_SECRET": validSecret, "API_RATE_PER_IP": "1.5"}, []string{"API_RATE_PER_IP"}},
+		{"api rate per ip too large", map[string]string{"JWT_SECRET": validSecret, "API_RATE_PER_IP": "99999999999"}, []string{"API_RATE_PER_IP"}},
+		{"api burst per ip zero", map[string]string{"JWT_SECRET": validSecret, "API_BURST_PER_IP": "0"}, []string{"API_BURST_PER_IP"}},
+		{"api burst per ip negative", map[string]string{"JWT_SECRET": validSecret, "API_BURST_PER_IP": "-5"}, []string{"API_BURST_PER_IP"}},
+		{"api burst per ip not a number", map[string]string{"JWT_SECRET": validSecret, "API_BURST_PER_IP": "many"}, []string{"API_BURST_PER_IP"}},
+		{"api burst per ip decimal", map[string]string{"JWT_SECRET": validSecret, "API_BURST_PER_IP": "1.5"}, []string{"API_BURST_PER_IP"}},
+		{"api burst per ip too large", map[string]string{"JWT_SECRET": validSecret, "API_BURST_PER_IP": "99999999999"}, []string{"API_BURST_PER_IP"}},
 		{"log level invalid", map[string]string{"JWT_SECRET": validSecret, "LOG_LEVEL": "verbose"}, []string{"LOG_LEVEL"}},
 		{"timing log not a bool", map[string]string{"JWT_SECRET": validSecret, "LOADTEST_TIMING_LOG": "maybe"}, []string{"LOADTEST_TIMING_LOG"}},
 		{"reports every invalid load test setting at once", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS": "0", "LOADTEST_TIMING_LOG": "x"},

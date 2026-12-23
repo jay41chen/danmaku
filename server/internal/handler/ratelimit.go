@@ -2,26 +2,13 @@ package handler
 
 import (
 	"errors"
-	"math"
 	"net/http"
-	"strconv"
-	"time"
 
 	"github.com/jay41chen/danmaku/server/internal/httpx"
 	"github.com/jay41chen/danmaku/server/internal/model"
 )
 
-// 限流的機制（Rule / Check）在 internal/ratelimit，規則由各 use case 擁有；這裡只有 HTTP 層的部分：429 / 503 回應
-
-// 回 429 + Retry-After
-func writeTooManyRequests(w http.ResponseWriter, retryAfter time.Duration) {
-	// 無條件進位到秒，至少 1 秒：剩 0.4 秒不能回 0（client 會以為現在就能再試）
-	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
-
-	// header 要在 WriteError 之前設，WriteError 一寫出 status 就把 header 送出去了
-	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	httpx.WriteError(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
-}
+// 限流的機制（Rule / Check）在 internal/ratelimit，規則由各 use case 擁有；這裡只有 HTTP 層的部分：把 use case 的限流錯誤翻成 429 / 503（429 的寫法在 httpx）
 
 // err 是 *model.RateLimitedError 就回 429 + Retry-After 並回傳 true（handler 直接 return）
 // err 是 model.ErrRateLimiterUnavailable 就回 503 auth_unavailable（不帶 Retry-After：不知道 Redis 何時恢復）並回傳 true
@@ -31,7 +18,7 @@ func writeTooManyRequests(w http.ResponseWriter, retryAfter time.Duration) {
 func writeIfRateLimited(w http.ResponseWriter, err error) bool {
 	var limited *model.RateLimitedError
 	if errors.As(err, &limited) {
-		writeTooManyRequests(w, limited.RetryAfter)
+		httpx.WriteTooManyRequests(w, limited.RetryAfter)
 		return true
 	}
 	if errors.Is(err, model.ErrRateLimiterUnavailable) {

@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/jay41chen/danmaku/server/internal/model"
 )
@@ -119,6 +122,16 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 	b = append(b, '\n')
 	// 寫入失敗通常是 client 已經斷線；status 已經送出，也沒有 logger 可記，只能忽略
 	_, _ = w.Write(b)
+}
+
+// 回 429 + Retry-After；所有限流（use case 的規則、每 IP 的 request 上限）都走這裡
+func WriteTooManyRequests(w http.ResponseWriter, retryAfter time.Duration) {
+	// 無條件進位到秒，至少 1 秒：剩 0.4 秒不能回 0（client 會以為現在就能再試）
+	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
+
+	// header 要在 WriteError 之前設，WriteError 一寫出 status 就把 header 送出去了
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	WriteError(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
 }
 
 // 把驗證函式回傳的 error 寫成錯誤回應，文字來自 CodedError，不會洩漏其他內部錯誤

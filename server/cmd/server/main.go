@@ -19,6 +19,7 @@ import (
 	middleware "github.com/jay41chen/danmaku/server/internal/middleware"
 	"github.com/jay41chen/danmaku/server/internal/model"
 	"github.com/jay41chen/danmaku/server/internal/pgstore"
+	"github.com/jay41chen/danmaku/server/internal/ratelimit"
 	"github.com/jay41chen/danmaku/server/internal/redisstore"
 	"github.com/jay41chen/danmaku/server/internal/supervise"
 	"github.com/jay41chen/danmaku/server/internal/usecase"
@@ -27,6 +28,9 @@ import (
 )
 
 const accessTokenTTL = time.Hour
+
+// 多久清一次 per-IP 限流裡已經補滿的 bucket
+const ipLimiterSweepInterval = time.Minute
 
 // 不讓只送一半 header 的連線一直佔著 metrics listener
 const metricsReadHeaderTimeout = 5 * time.Second
@@ -80,7 +84,14 @@ func main() {
 	go supervise.Restart(context.Background(), slog.Default(), "presence", func(context.Context) { wsHandler.StartPresence(redis) })
 	startCleanupJobs(context.Background(), slog.Default(), db)
 
-	startServer(mux, cfg.Port, cfg.MetricsPort, cfg.CORSOrigins, cfg.ClientIPHeader, wsHandler.CloseAll)
+	// 每 IP 的 request 上限放在 process 記憶體、不放 Redis：要保護的是這個 process，放 Redis 的話每個 request 都要多一次來回
+	ipLimiter := ratelimit.NewIPLimiter(float64(cfg.APIRatePerIP), cfg.APIBurstPerIP)
+	// 可以安全重啟：狀態在 ipLimiter 上，不在 goroutine 裡
+	go supervise.Restart(context.Background(), slog.Default(), "ip_limiter_sweep", func(ctx context.Context) {
+		ipLimiter.SweepEvery(ctx, ipLimiterSweepInterval)
+	})
+
+	startServer(mux, cfg.Port, cfg.MetricsPort, cfg.CORSOrigins, cfg.ClientIPHeader, ipLimiter, wsHandler.CloseAll)
 }
 
 // 訊息 use case / notifier 需要的三個依賴；型別是 usecase 的 messageStore、handler 的 messagePublisher、ratelimit.Limiter 的超集合，
@@ -182,11 +193,14 @@ func (p timedPublisher) Publish(ctx context.Context, roomID, msg string) error {
 	return err
 }
 
-// WS 連線上限一旦偏離 production 預設就在啟動時 log 出來，免得壓測完忘了改回、或拿壓測的 server 當成正常設定
-// ws_max_clients_per_ip 不只給壓測（共用出口 IP 時可能調高），所以也在這裡提醒
+// WS 連線上限或每 IP 的 request 上限一旦偏離 production 預設就在啟動時 log 出來，免得壓測完忘了改回、或拿壓測的 server 當成正常設定
+// 每 IP 的兩種上限不只給壓測（共用出口 IP 時可能調高），所以也在這裡提醒
 func logLoadtestSettings(cfg config.Config) {
-	if cfg.WSMaxClients != config.DefaultWSMaxClients || cfg.WSMaxClientsPerIP != config.DefaultWSMaxClientsPerIP {
-		slog.Warn("non-default websocket limits", "ws_max_clients", cfg.WSMaxClients, "ws_max_clients_per_ip", cfg.WSMaxClientsPerIP)
+	if cfg.WSMaxClients != config.DefaultWSMaxClients || cfg.WSMaxClientsPerIP != config.DefaultWSMaxClientsPerIP ||
+		cfg.APIRatePerIP != config.DefaultAPIRatePerIP || cfg.APIBurstPerIP != config.DefaultAPIBurstPerIP {
+		slog.Warn("non-default connection or request limits",
+			"ws_max_clients", cfg.WSMaxClients, "ws_max_clients_per_ip", cfg.WSMaxClientsPerIP,
+			"api_rate_per_ip", cfg.APIRatePerIP, "api_burst_per_ip", cfg.APIBurstPerIP)
 	}
 }
 
@@ -346,10 +360,12 @@ func registerRoutes(mux *http.ServeMux, tokens middleware.AccessTokenParser, h a
 // 順序限制：HttpMetrics 和 mux 中間不能有會複製 request 的 middleware（r.WithContext，例如 RequestID、ClientIP）
 // mux 是把 r.Pattern 寫進「它拿到的那個 *Request」，中間被複製的話 HttpMetrics 讀到的是 ""，全部變成 unmatched
 // 第一個在最外層（Chain 從後往前包）。位置理由：
-// - RequestID 最外層：後面所有 log（含 RecoverPanic 的 panic log）才帶得到 request_id
-// - ClientIP 在 Logging 外層：Logging 讀的是自己拿到的 request 的 context，放內層就讀不到 client_ip；它也會複製 request，所以一定要在 HttpMetrics 外層
-// - RecoverPanic 在 Logging / HttpMetrics 內層：panic 在這裡被接住（response 還沒送出才寫 500），外層才記得到這個 request 和實際送出的 status；放外層的話 panic 會穿過它們，這個 request 不會被記錄
-func serviceHandler(mux *http.ServeMux, origins []string, trustedHeaderKey string) http.Handler {
+//   - RequestID 最外層：後面所有 log（含 RecoverPanic 的 panic log）才帶得到 request_id
+//   - ClientIP 在 Logging 外層：Logging 讀的是自己拿到的 request 的 context，放內層就讀不到 client_ip；它也會複製 request，所以一定要在 HttpMetrics 外層
+//   - RateLimitPerIP 在最內層（CORS 裡面）：429 帶得到 CORS header（瀏覽器的 JS 才讀得到）、Logging / HttpMetrics 記得到；preflight 在 CORS 就回掉，不花額度
+//     它也不能複製 request。429 到不了 mux，r.Pattern 是空的，所以 HttpMetrics 的 path label 是 unmatched
+//   - RecoverPanic 在 Logging / HttpMetrics 內層：panic 在這裡被接住（response 還沒送出才寫 500），外層才記得到這個 request 和實際送出的 status；放外層的話 panic 會穿過它們，這個 request 不會被記錄
+func serviceHandler(mux *http.ServeMux, origins []string, trustedHeaderKey string, ipLimiter *ratelimit.IPLimiter) http.Handler {
 	return middleware.Chain(
 		mux,
 		middleware.RequestID,
@@ -358,6 +374,7 @@ func serviceHandler(mux *http.ServeMux, origins []string, trustedHeaderKey strin
 		middleware.HttpMetrics,
 		middleware.RecoverPanic,
 		middleware.CORS(origins...),
+		middleware.RateLimitPerIP(ipLimiter),
 	)
 }
 
@@ -390,12 +407,12 @@ func listenInBackground(server *http.Server, name, port string) {
 }
 
 // origins 已經由 config.Load 用 middleware.ParseOrigins 解析、檢查過
-func startServer(mux *http.ServeMux, port, metricsPort string, origins []string, trustedHeaderKey string, onClose func(context.Context)) {
+func startServer(mux *http.ServeMux, port, metricsPort string, origins []string, trustedHeaderKey string, ipLimiter *ratelimit.IPLimiter, onClose func(context.Context)) {
 
 	// 建立SERVER
 	server := http.Server{
 		Addr:     ":" + port,
-		Handler:  serviceHandler(mux, origins, trustedHeaderKey),
+		Handler:  serviceHandler(mux, origins, trustedHeaderKey, ipLimiter),
 		ErrorLog: serverErrorLog("http_server"),
 	}
 	metricsServer := http.Server{
