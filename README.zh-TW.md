@@ -77,6 +77,7 @@
 | client 放棄 request 時（例如 Android 換房間時取消抓歷史的 GET），server 記 ERROR、回 500，限流器還把這次取消算成 Redis 出錯，5xx 和限流器錯誤數都被灌高 | request 的 context 已取消**且**錯誤包著 `context.Canceled`，才算 client 取消（只看其中一個，不是會藏住真的錯誤，就是把我們自己取消的算到 client 頭上）。handler 共用的 helper 這時記 INFO、記成 499（nginx 只用來記 log 的 Client Closed Request），其他錯誤照舊 ERROR＋500。限流器碰到這種取消不計錯誤，不分規則都回錯誤，所以 login 被取消是 499 不是 503。本機用鎖表＋`curl --max-time 1` 實測：INFO＋499，沒有寫入 | [0042](docs/design/0042-client-canceled-requests-499.md) |
 | 註冊、登入、refresh 的每 IP 限流有兩種繞法：直接連 server 偽造 IP header，或一直換自己真的擁有的 IPv6 位址；access log 也看不出 server 把 request 算在哪個 IP 上 | header 要「proxy 會覆蓋」**且**「沒有路能繞過 proxy」才可信，所以 Compose 除了 nginx 都只綁 `127.0.0.1`。IPv6 按 /64 計數，再短會讓一戶人家把別戶鎖在外面。IP 由 middleware 算一次，限流和 access log 共用，log 記完整位址 | [0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md) |
 | 一個 client 就能佔滿一台 server 的 100 條 WebSocket，或狂打沒有限流的 API；而且 server 滿了只會直接斷線，看起來跟網路壞掉一樣（`1006`） | 每台 server 在自己的記憶體裡按 IP 計數：10 條 WebSocket，加上每秒 20 個、可連續 100 個 request 的 token bucket。不放 Redis，因為要保護的是這個 process，而且「現在開著幾條」放 Redis 的話，server 當掉後會留下幽靈計數。被拒絕的 WebSocket 先完成 upgrade，再用 `1013`（滿了）或 `1008`（這個 IP 開太多）關閉，因為瀏覽器會隱藏握手失敗的原因。client 照 `Retry-After` 加隨機時間重試；換 token 全程只收到 `429` 時不再登出 | [0044](docs/design/0044-per-ip-limits-in-server-memory.md) |
+| Android 往上捲載入舊訊息時，新訊息還一直進來：畫面給的 id 可能已經過期（最舊的幾則剛被上限擠掉），中間就永久少一段；整頁的作者都被隱藏時，則會一直拿同一頁 | 從哪一則往前拿，由 list 的 reducer 決定，不由畫面決定：用過濾前收到的最小 id。reducer 也記住正在等哪一頁，所以「載入中」一定會結束；接不上 list 的那一頁就丟掉、重新拿。上限在開始拿的時候就放寬，不等結果回來 | [0045](docs/design/0045-android-list-owns-older-page-cursor.md) |
 
 ## 架構
 
