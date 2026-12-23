@@ -14,5 +14,6 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/server ./cmd/server
 # runtime stage：只有執行檔 + CA 憑證、tzdata，沒有 shell，且以 non-root 執行
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/server /server
-EXPOSE 8080
+# 8080 = 公開 API；9091 = metrics，不要 publish 出去
+EXPOSE 8080 9091
 ENTRYPOINT ["/server"]

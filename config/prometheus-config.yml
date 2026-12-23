@@ -10,6 +10,10 @@ scrape_configs:
       - source_labels: [__meta_docker_container_name]
         regex: '.*danmaku-server.*'
         action: keep
+      # 每個 EXPOSE 的 port 都會變成一個 target；只留 metrics 的 9091（API 的 8080 沒有 /metrics）
+      - source_labels: [__meta_docker_port_private]
+        regex: '9091'
+        action: keep
       # 把 container name 存成 label
       - source_labels: [__meta_docker_container_name]
         target_label: container

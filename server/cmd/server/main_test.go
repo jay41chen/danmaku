@@ -105,14 +105,15 @@ func TestRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("metrics is public", func(t *testing.T) {
+	// /metrics 只在內部 port；公開 port 上跟任何不存在的路徑一樣
+	t.Run("metrics is not on the public mux", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 		rec := httptest.NewRecorder()
 
 		mux.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusOK {
-			t.Errorf("GET /metrics status = %d, want %d", rec.Code, http.StatusOK)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET /metrics status = %d, want %d", rec.Code, http.StatusNotFound)
 		}
 	})
 
@@ -249,6 +250,30 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("GET /me status = %d, want %d", rec.Code, http.StatusUnauthorized)
 		}
 	})
+}
+
+// 內部 port 只開 /metrics，API 的 route 一條都不能出現在這裡
+func TestMetricsMux(t *testing.T) {
+	mux := newMetricsMux()
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	for _, name := range []string{"go_goroutines", "websocket_connections_active"} {
+		if !strings.Contains(rec.Body.String(), name) {
+			t.Errorf("GET /metrics body is missing %q", name)
+		}
+	}
+
+	for _, path := range []string{"/healthcheck", "/rooms", "/"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want %d", path, rec.Code, http.StatusNotFound)
+		}
+	}
 }
 
 // 守「接線」：走 serviceHandler 的真 chain，確認 HttpMetrics 的 path / method label 真的用了轉換後的值

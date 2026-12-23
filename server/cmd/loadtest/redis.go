@@ -753,14 +753,14 @@ func parseViewersByAuth(body []byte) map[string]int {
 }
 
 // 每秒讀一台 server 的 /metrics，直到 ctx 取消
-func sampleRedisMetrics(ctx context.Context, client *http.Client, base string, start time.Time, out *[]redisMetricSample, errs *int) {
+func sampleRedisMetrics(ctx context.Context, client *http.Client, base, metricsBase string, start time.Time, out *[]redisMetricSample, errs *int) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		at := time.Now()
 		var vals map[string]float64
 		var viewers map[string]int
-		err := fetchMetrics(ctx, client, base, func(r io.Reader) error {
+		err := fetchMetrics(ctx, client, metricsBase, func(r io.Reader) error {
 			body, err := io.ReadAll(r)
 			if err != nil {
 				return err
@@ -793,7 +793,7 @@ func sampleRedisMetrics(ctx context.Context, client *http.Client, base string, s
 
 // 每台 server 各開一個 goroutine 每秒讀 /metrics；回傳的 stop 會停掉取樣、等它們結束，並回傳依時間排序的樣本與每台的失敗次數。
 // redis 與 kill 情境共用（kill 情境的 server 是直連，不經 nginx，被 kill 的那台之後的取樣會失敗，記在 errs）
-func startMetricSamplers(ctx context.Context, client *http.Client, servers []string, start time.Time) (stop func() ([]redisMetricSample, map[string]int)) {
+func startMetricSamplers(ctx context.Context, client *http.Client, servers, metricsServers []string, start time.Time) (stop func() ([]redisMetricSample, map[string]int)) {
 	var (
 		smu        sync.Mutex
 		samples    []redisMetricSample
@@ -801,13 +801,13 @@ func startMetricSamplers(ctx context.Context, client *http.Client, servers []str
 		sampleWG   sync.WaitGroup
 	)
 	sampleCtx, cancelSample := context.WithCancel(ctx)
-	for _, s := range servers {
+	for i, s := range servers {
 		sampleWG.Add(1)
 		go func() {
 			defer sampleWG.Done()
 			var n int
 			var local []redisMetricSample
-			sampleRedisMetrics(sampleCtx, client, s, start, &local, &n)
+			sampleRedisMetrics(sampleCtx, client, s, metricsServers[i], start, &local, &n)
 			smu.Lock()
 			samples = append(samples, local...)
 			sampleErrs[s] += n
@@ -823,7 +823,7 @@ func startMetricSamplers(ctx context.Context, client *http.Client, servers []str
 }
 
 // 跑 redis 情境。回傳 exit code（0 / 1 / 130）；資料清理由呼叫端 main.run 的 defer 負責
-func runRedis(ctx context.Context, o *options, client *http.Client, servers []string, data *seeded, runTag string, rep *runReport) int {
+func runRedis(ctx context.Context, o *options, client *http.Client, servers, metricsServers []string, data *seeded, runTag string, rep *runReport) int {
 	room := data.rooms[0]
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
@@ -848,7 +848,7 @@ func runRedis(ctx context.Context, o *options, client *http.Client, servers []st
 	}
 
 	start := time.Now().Add(500 * time.Millisecond)
-	stopSamplers := startMetricSamplers(ctx, client, servers, start)
+	stopSamplers := startMetricSamplers(ctx, client, servers, metricsServers, start)
 
 	fmt.Printf("redis: %d viewers/server x %d servers, %.0f msg/s for %s (start Redis fault now via redis.sh)\n", o.redisViewers, len(servers), o.redisRate, o.duration)
 	p := &poster{client: client, servers: servers, rooms: data.rooms[:1], tokens: data.tokens, run: runTag}

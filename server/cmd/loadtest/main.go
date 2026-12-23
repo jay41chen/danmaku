@@ -26,6 +26,7 @@ import (
 type options struct {
 	scenario            string
 	servers             string
+	metricsServers      string
 	out                 string
 	serverPIDs          string
 	serverLogs          string
@@ -74,6 +75,7 @@ func parseFlags(args []string) (*options, error) {
 	fs := flag.NewFlagSet("loadtest", flag.ContinueOnError)
 	fs.StringVar(&o.scenario, "scenario", "", "write | mixed | fanout | rooms | stuck | redis | kill | resync-spike")
 	fs.StringVar(&o.servers, "servers", "", "comma-separated server base URLs (localhost / 127.0.0.1 only), e.g. http://127.0.0.1:6388,http://127.0.0.1:6389")
+	fs.StringVar(&o.metricsServers, "metrics-servers", "", "comma-separated base URLs of each server's /metrics listener, same order and count as -servers (empty = each -servers URL with port "+defaultMetricsPort+"; if several servers share a host, pass one distinct URL per server, because the derived URLs would collide and are refused)")
 	fs.StringVar(&o.out, "out", "", "JSON result path (default loadtest-<scenario>-<time>.json in the current directory)")
 	fs.StringVar(&o.serverPIDs, "server-pids", "", "comma-separated server PIDs to sample CPU with ps")
 	fs.StringVar(&o.serverLogs, "server-logs", "", "comma-separated server log files containing LOADTEST_TIMING_LOG lines")
@@ -109,7 +111,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.DurationVar(&o.redisResyncDelayMax, "redis-resync-delay-max", 2*time.Second, "redis scenario: on a resync frame each viewer waits a random delay in [0, this) on top of redis-resync-delay-min before its history fetch, like the web client (min 0 and max 0 = fetch immediately)")
 	fs.IntVar(&o.killViewers, "kill-viewers", 10, "kill scenario: WS viewers through the entry (by index mod 4: 0 and 1 logged in, 2 and 3 anonymous)")
 	fs.Float64Var(&o.killRate, "kill-rate", 5, "kill scenario: messages per second posted to the room through the entry")
-	fs.StringVar(&o.killEntry, "kill-entry", "http://nginx:80", "kill scenario: URL that viewers' WS and the poster's POST / history GET go through (the nginx in front of the servers); -servers is only used for seeding and /metrics sampling")
+	fs.StringVar(&o.killEntry, "kill-entry", "http://nginx:80", "kill scenario: URL that viewers' WS and the poster's POST / history GET go through (the nginx in front of the servers); -servers is only used for seeding and labelling, /metrics is sampled from -metrics-servers")
 	fs.IntVar(&o.spikeRooms, "spike-rooms", 100, "resync-spike scenario: number of rooms (the wait is -redis-resync-delay-min + jitter -redis-resync-delay-max)")
 	fs.IntVar(&o.spikeViewersPerRoom, "spike-viewers-per-room", 10, "resync-spike scenario: WS viewers per room (spread over -servers)")
 	fs.Float64Var(&o.spikeRoomRate, "spike-room-rate", 1, "resync-spike scenario: messages per second posted to each room")
@@ -286,6 +288,10 @@ func run(args []string) (code int) {
 	if err != nil {
 		return fail("refusing to run: %v", err)
 	}
+	metricsServers, err := resolveMetricsURLs(servers, o.metricsServers, o.inCompose)
+	if err != nil {
+		return fail("refusing to run: -metrics-servers: %v", err)
+	}
 	killEntry := ""
 	if o.scenario == "kill" {
 		if killEntry, err = checkServerURL(o.killEntry, o.inCompose); err != nil {
@@ -429,19 +435,19 @@ func run(args []string) (code int) {
 	}
 
 	if o.scenario == "stuck" {
-		return runStuck(ctx, o, httpClient, servers, data, runTag, rep, sc)
+		return runStuck(ctx, o, httpClient, servers, metricsServers, data, runTag, rep, sc)
 	}
 
 	if o.scenario == "kill" {
-		return runKill(ctx, o, httpClient, servers, killEntry, data, runTag, rep)
+		return runKill(ctx, o, httpClient, servers, metricsServers, killEntry, data, runTag, rep)
 	}
 
 	if o.scenario == "redis" {
-		return runRedis(ctx, o, httpClient, servers, data, runTag, rep)
+		return runRedis(ctx, o, httpClient, servers, metricsServers, data, runTag, rep)
 	}
 
 	if o.scenario == "resync-spike" {
-		return runSpike(ctx, o, httpClient, servers, data, runTag, rep)
+		return runSpike(ctx, o, httpClient, servers, metricsServers, data, runTag, rep)
 	}
 
 	mon := newMonitor(pids, splitList(o.containers), o.monInterval, sc.scrub)
@@ -461,7 +467,7 @@ func run(args []string) (code int) {
 
 	r := &runner{
 		cfg: runnerConfig{
-			Run: runTag, Rooms: data.rooms, Servers: servers, Tokens: data.tokens, Sampled: o.sampled,
+			Run: runTag, Rooms: data.rooms, Servers: servers, MetricsServers: metricsServers, Tokens: data.tokens, Sampled: o.sampled,
 			Settle: o.settle, Warmup: o.warmup, Measure: o.duration, Drain: o.drain, MaxInFlight: o.maxInFlight,
 			LagThreshold: o.lagThreshold, ToolCPUFrac: o.toolCPUFrac, CollapseP99: o.collapseP99,
 			NumCPU: runtime.NumCPU(), ServerPIDs: len(pids), DockerTargets: len(splitList(o.containers)), OtherCoresLimit: o.otherLimit, RequireMachineCheck: o.requireCheck,

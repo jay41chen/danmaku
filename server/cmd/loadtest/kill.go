@@ -27,7 +27,7 @@ import (
 //     received_not_201 = 已 commit 但沒拿到 201）
 //  5. 每台 server 的 websocket_viewers（member / anonymous）走勢：看被殺那台的觀眾重連後落到哪一台
 //
-// 觀眾、poster、歷史 GET 全部走 -kill-entry（nginx）；-servers 只用來 seed 與每秒取樣各台的 /metrics（直連）。
+// 觀眾、poster、歷史 GET 全部走 -kill-entry（nginx）；-servers 只用來 seed 和報告標記；每秒取樣各台的 /metrics 走 -metrics-servers（直連）。
 // 觀眾（依 idx % 4：0、1 登入，2、3 匿名；見 killLoggedIn）斷線後照 web client 的做法重連：等 equalJitter 退避、重新 auth（登入的）、join，
 // join_ok 後立刻撈一次最新歷史（失敗時照 client 重試，見 fetchHistory）。這個工具不重啟被殺的 server。
 // 收件紀錄、補撈、outcome、post 時間線、metrics 與報告都沿用 redis 情境（redis.go），這裡只加重連與 presence。
@@ -634,7 +634,7 @@ func (r *killRun) readLoop(ks *killViewerState, conn *websocket.Conn) (time.Time
 }
 
 // 跑 kill 情境。回傳 exit code（0 / 1 / 130）；資料清理由呼叫端 main.run 的 defer 負責
-func runKill(ctx context.Context, o *options, client *http.Client, servers []string, entry string, data *seeded, runTag string, rep *runReport) int {
+func runKill(ctx context.Context, o *options, client *http.Client, servers, metricsServers []string, entry string, data *seeded, runTag string, rep *runReport) int {
 	room := data.rooms[0]
 	loggedIn := killLoggedInCount(o.killViewers)
 	if loggedIn > len(data.tokens) {
@@ -698,7 +698,7 @@ func runKill(ctx context.Context, o *options, client *http.Client, servers []str
 	fmt.Printf("kill: joined %d/%d viewers via %s (%d logged in, %d anonymous)\n", o.killViewers, o.killViewers, entry, loggedIn, o.killViewers-loggedIn)
 
 	start := time.Now().Add(500 * time.Millisecond)
-	stopSamplers := startMetricSamplers(ctx, client, servers, start)
+	stopSamplers := startMetricSamplers(ctx, client, servers, metricsServers, start)
 
 	fmt.Printf("kill: %d viewers, %.0f msg/s for %s through %s (kill a server now via kill.sh)\n", o.killViewers, o.killRate, o.duration, entry)
 	p := &poster{client: client, servers: []string{entry}, rooms: data.rooms[:1], tokens: data.tokens, run: runTag}

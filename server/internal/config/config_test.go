@@ -20,6 +20,7 @@ func TestLoad(t *testing.T) {
 		}
 		want := Config{
 			Port:           defaultPort,
+			MetricsPort:    "9091",
 			DatabaseURL:    defaultDatabaseURL,
 			RedisURL:       defaultRedisURL,
 			CORSOrigins:    []string{"*"},
@@ -37,6 +38,7 @@ func TestLoad(t *testing.T) {
 	t.Run("set values are used", func(t *testing.T) {
 		cfg, err := Load(fakeEnv(map[string]string{
 			"PORT":             "9000",
+			"METRICS_PORT":     "9100",
 			"DATABASE_URL":     "postgres://u:p@db:5432/x",
 			"REDIS_URL":        "redis://cache:6379",
 			"CORS_ORIGINS":     "https://a.com,http://localhost:5173",
@@ -57,6 +59,7 @@ func TestLoad(t *testing.T) {
 			WSMaxClientsPerIP: 500,
 			LoadtestTimingLog: true,
 			Port:              "9000",
+			MetricsPort:       "9100",
 			DatabaseURL:       "postgres://u:p@db:5432/x",
 			RedisURL:          "redis://cache:6379",
 			CORSOrigins:       []string{"https://a.com", "http://localhost:5173"},
@@ -114,6 +117,13 @@ func TestLoadErrors(t *testing.T) {
 		{"reports every invalid load test setting at once", map[string]string{"JWT_SECRET": validSecret, "WS_MAX_CLIENTS": "0", "LOADTEST_TIMING_LOG": "x"},
 			[]string{"WS_MAX_CLIENTS", "LOADTEST_TIMING_LOG"}},
 		{"invalid cors origins", map[string]string{"JWT_SECRET": validSecret, "CORS_ORIGINS": "https://a.com/path"}, []string{"CORS_ORIGINS"}},
+		{"metrics port not a number", map[string]string{"JWT_SECRET": validSecret, "METRICS_PORT": "metrics"}, []string{"METRICS_PORT"}},
+		{"metrics port zero", map[string]string{"JWT_SECRET": validSecret, "METRICS_PORT": "0"}, []string{"METRICS_PORT"}},
+		{"metrics port too large", map[string]string{"JWT_SECRET": validSecret, "METRICS_PORT": "65536"}, []string{"METRICS_PORT"}},
+		{"metrics port equals port", map[string]string{"JWT_SECRET": validSecret, "PORT": "9000", "METRICS_PORT": "9000"}, []string{"METRICS_PORT", "PORT"}},
+		{"metrics port equals default port", map[string]string{"JWT_SECRET": validSecret, "METRICS_PORT": "8080"}, []string{"METRICS_PORT"}},
+		{"port equals default metrics port", map[string]string{"JWT_SECRET": validSecret, "PORT": "9091"}, []string{"METRICS_PORT"}},
+		{"metrics port error reported with others", map[string]string{"METRICS_PORT": "0"}, []string{"METRICS_PORT", "JWT_SECRET"}},
 		// 一次回報全部：不能遇到第一個錯就 return
 		{"reports all errors at once", map[string]string{"CORS_ORIGINS": "https://a.com/path"}, []string{"JWT_SECRET", "CORS_ORIGINS"}},
 	}

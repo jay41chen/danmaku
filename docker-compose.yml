@@ -50,6 +50,7 @@ services:
         ports:
             # 只綁 127.0.0.1：server 信任 X-Real-IP，區網的人要是能繞過 nginx 直連就能偽造 IP
             - 127.0.0.1:5388:8080
+            # 9091（/metrics）刻意不開：Prometheus 走內網讀，要看數字用它的 5393
     server-2:
         build: ./server
         container_name: danmaku-server-2

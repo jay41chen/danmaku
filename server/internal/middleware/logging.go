@@ -14,11 +14,6 @@ func Logging(logger *slog.Logger) Middleware {
 
 func logging(next http.Handler, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/metrics" {
-			// 這個endpoint直接略過
-			next.ServeHTTP(w, r)
-			return
-		}
 		// 記錄開始時間+寫log
 		start := time.Now()
 		recorder := NewStatusCodeRecorder(w)

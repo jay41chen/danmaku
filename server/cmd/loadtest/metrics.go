@@ -3,15 +3,18 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// 從 server 自己的 /metrics（Prometheus 文字格式，公開、唯讀的本機 GET）讀 POST /rooms/{public_id}/messages 的
+// 從 server 自己的 /metrics（Prometheus 文字格式，內部 port、唯讀的 GET；URL 來自 -metrics-servers）讀 POST /rooms/{public_id}/messages 的
 // http_request_duration_seconds sum / count，量測窗口起點與終點各讀一次，相減得到 handler 的平均耗時。
 // 這是 middleware 看到的整個 handler（含 auth、限流、DB、PUBLISH），拿來和 DB / limiter / publish 的分項相減，就看得到沒被分項解釋的時間。
 // 限制：histogram 不分 status（201 / 429 / 4xx 都混在一起）；起點與終點各有幾 ms 的讀取時間、窗口邊界上還在處理的請求會被算進或漏掉，所以是近似值。
@@ -60,6 +63,41 @@ func parsePostDuration(r io.Reader) (snap durationSnapshot, ok bool, err error) 
 		ok = true
 	}
 	return snap, ok, sc.Err()
+}
+
+// server 的 /metrics 不在 API port 上，要另外的 URL
+const defaultMetricsPort = "9091"
+
+// 回傳跟 servers 同順序、同長度的 metrics base URL。explicit 空的就把每個 server URL 的 port 換成 9091
+// 一樣走 checkServerURLs：這些 URL 也會被連線，不能繞過「只打本機」的限制
+func resolveMetricsURLs(servers []string, explicit string, inCompose bool) ([]string, error) {
+	raws := splitList(explicit)
+	if len(raws) == 0 {
+		for _, s := range servers {
+			u, err := url.Parse(s)
+			if err != nil {
+				return nil, errors.New("server URL is not a valid URL")
+			}
+			u.Host = net.JoinHostPort(u.Hostname(), defaultMetricsPort)
+			raws = append(raws, u.String())
+		}
+	}
+	if len(raws) != len(servers) {
+		return nil, fmt.Errorf("got %d URLs for %d -servers: need one per server, in the same order", len(raws), len(servers))
+	}
+	bases, err := checkServerURLs(raws, inCompose)
+	if err != nil {
+		return nil, err
+	}
+	// 兩台 server 在同一台機器上時，推導出來的 metrics URL 會一樣；不擋的話同一份 /metrics 會被讀兩次，報告還會算在兩台名下
+	seen := map[string]bool{}
+	for _, b := range bases {
+		if seen[b] {
+			return nil, fmt.Errorf("%s is used for more than one server; pass one URL per server", b)
+		}
+		seen[b] = true
+	}
+	return bases, nil
 }
 
 // GET base/metrics 一次，body 交給 parse；non-200 或 timeout 回 error。stuck 情境（stuck.go）也用這個
@@ -140,12 +178,12 @@ func summarizeHandler(servers []string, before, after map[string]durationSnapsho
 	return out
 }
 
-// 對每台 server 各讀一次
-func snapshotAllHandlers(ctx context.Context, client *http.Client, servers []string) (map[string]durationSnapshot, map[string]error) {
+// 對每台 server 各讀一次：從 metricsServers[i] 讀，結果記在 servers[i] 名下（報告一律用 -servers 的 URL）
+func snapshotAllHandlers(ctx context.Context, client *http.Client, servers, metricsServers []string) (map[string]durationSnapshot, map[string]error) {
 	snaps := map[string]durationSnapshot{}
 	errs := map[string]error{}
-	for _, base := range servers {
-		s, err := fetchPostDuration(ctx, client, base)
+	for i, base := range servers {
+		s, err := fetchPostDuration(ctx, client, metricsServers[i])
 		if err != nil {
 			errs[base] = err
 			continue

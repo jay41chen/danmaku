@@ -11,19 +11,20 @@ import (
 // 一個 step 的執行流程：補連線 → 靜置 → open-loop 送出（先暖機，再量測）→ 等漏收的訊息到齊 → 彙整
 
 type runnerConfig struct {
-	Run          string
-	Rooms        []string
-	Servers      []string
-	Tokens       []string
-	Sampled      int
-	Settle       time.Duration
-	Warmup       time.Duration
-	Measure      time.Duration
-	Drain        time.Duration
-	MaxInFlight  int
-	LagThreshold time.Duration
-	ToolCPUFrac  float64
-	CollapseP99  time.Duration
+	Run            string
+	Rooms          []string
+	Servers        []string
+	MetricsServers []string // 跟 Servers 同順序；只用來讀 /metrics
+	Tokens         []string
+	Sampled        int
+	Settle         time.Duration
+	Warmup         time.Duration
+	Measure        time.Duration
+	Drain          time.Duration
+	MaxInFlight    int
+	LagThreshold   time.Duration
+	ToolCPUFrac    float64
+	CollapseP99    time.Duration
 
 	// 整台機器飽和判斷用：機器的 core 數、要求量到的 server 程序數與 container 數（沒給 = 判斷不了）
 	NumCPU        int
@@ -90,14 +91,14 @@ func (r *runner) runStep(ctx context.Context, idx int, spec stepSpec) stepResult
 	res.Viewers.AliveAtStart = r.pool.aliveCount()
 	res.LoadAvg.Start, _ = readLoadAvg()
 	psFrom := r.mon.snapshotPS(ctx)
-	handler0, handlerErrs0 := snapshotAllHandlers(ctx, r.client.client, cfg.Servers)
+	handler0, handlerErrs0 := snapshotAllHandlers(ctx, r.client.client, cfg.Servers, cfg.MetricsServers)
 
 	// 量測窗口終點：最後一筆排程時間之後
 	realWaitUntil(ctx, measureEnd)
 	t1, cpu1, frames1 := time.Now(), selfCPUSeconds(), r.pool.totalFrames()
 	res.LoadAvg.End, _ = readLoadAvg()
 	r.mon.snapshotPS(ctx)
-	handler1, handlerErrs1 := snapshotAllHandlers(ctx, r.client.client, cfg.Servers)
+	handler1, handlerErrs1 := snapshotAllHandlers(ctx, r.client.client, cfg.Servers, cfg.MetricsServers)
 	for base, err := range handlerErrs1 {
 		handlerErrs0[base] = err
 	}

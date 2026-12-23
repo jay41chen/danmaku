@@ -15,6 +15,7 @@ import (
 // 沒設時的預設值：都是本機開發用的（docker-compose 對外的 port）
 const (
 	defaultPort        = "8080"
+	defaultMetricsPort = "9091" // /metrics 專用，跟公開的 API 分開
 	defaultDatabaseURL = "postgres://danmaku:danmaku@localhost:3192/danmaku"
 	defaultRedisURL    = "redis://localhost:2907"
 
@@ -29,6 +30,7 @@ const (
 
 type Config struct {
 	Port           string
+	MetricsPort    string // 只開 /metrics 的內部 listener
 	DatabaseURL    string
 	RedisURL       string
 	CORSOrigins    []string // 已經用 middleware.ParseOrigins 解析過
@@ -67,12 +69,29 @@ func boolEnv(getenv func(string) string, name string) (bool, error) {
 	return b, nil
 }
 
+// METRICS_PORT 不能跟 PORT 一樣：兩個 listener 搶同一個 port，而且分開 port 就是為了不讓 /metrics 公開
+// 比數值不比字串："08080" 和 "8080" 是同一個 port
+func validateMetricsPort(metricsPort, port string) error {
+	n, err := strconv.Atoi(metricsPort)
+	if err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("METRICS_PORT: want an integer between 1 and 65535, got %q", metricsPort)
+	}
+	if p, err := strconv.Atoi(port); err == nil && p == n {
+		return fmt.Errorf("METRICS_PORT: must differ from PORT (both are %d)", n)
+	}
+	return nil
+}
+
 // getenv 由呼叫端傳入：main 傳 os.Getenv，test 傳假的，config 本身不碰全域狀態
 func Load(getenv func(string) string) (Config, error) {
 	var errs []error
 	// cmp.Or 的規則
 	// 從左到右，回傳第一個「不是空的」參數；如果全部都是空的，就回傳空字串。
 	port := cmp.Or(getenv("PORT"), defaultPort)
+	metricsPort := cmp.Or(getenv("METRICS_PORT"), defaultMetricsPort)
+	if err := validateMetricsPort(metricsPort, port); err != nil {
+		errs = append(errs, err)
+	}
 	dbURL := cmp.Or(getenv("DATABASE_URL"), defaultDatabaseURL)
 	redisURL := cmp.Or(getenv("REDIS_URL"), defaultRedisURL)
 	clientIPHeader := cmp.Or(getenv("CLIENT_IP_HEADER"))
@@ -113,6 +132,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	return Config{
 		Port:           port,
+		MetricsPort:    metricsPort,
 		DatabaseURL:    dbURL,
 		RedisURL:       redisURL,
 		ClientIPHeader: clientIPHeader,

@@ -587,7 +587,7 @@ func formatDist(m map[int]int) string {
 // ---- 執行 ----
 
 // 跑 resync-spike 情境。回傳 exit code（0 / 1 / 130）；資料清理由呼叫端 main.run 的 defer 負責
-func runSpike(ctx context.Context, o *options, client *http.Client, servers []string, data *seeded, runTag string, rep *runReport) int {
+func runSpike(ctx context.Context, o *options, client *http.Client, servers, metricsServers []string, data *seeded, runTag string, rep *runReport) int {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 	fetcher := newResyncFetcher(runCtx, o.redisResyncDelayMin, o.redisResyncDelayMax, httpResyncFetch(client, runTag))
@@ -609,7 +609,7 @@ func runSpike(ctx context.Context, o *options, client *http.Client, servers []st
 	}
 
 	start := time.Now().Add(500 * time.Millisecond)
-	stopSamplers := startMetricSamplers(ctx, client, servers, start)
+	stopSamplers := startMetricSamplers(ctx, client, servers, metricsServers, start)
 
 	rate := float64(o.spikeRooms) * o.spikeRoomRate
 	fmt.Printf("resync-spike: %d rooms x %d viewers, %.0f msg/s total for %s (start Redis fault now via redis.sh)\n", o.spikeRooms, o.spikeViewersPerRoom, rate, o.duration)

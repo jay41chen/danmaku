@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,6 +27,9 @@ import (
 )
 
 const accessTokenTTL = time.Hour
+
+// 不讓只送一半 header 的連線一直佔著 metrics listener
+const metricsReadHeaderTimeout = 5 * time.Second
 
 // logger 在讀 config 之前就要建好（config 錯誤本身也要能 log），所以 level 用 LevelVar：
 // 先用預設的 Info，config.Load 成功後再 Set 成 LOG_LEVEL 的值
@@ -76,7 +80,7 @@ func main() {
 	go supervise.Restart(context.Background(), slog.Default(), "presence", func(context.Context) { wsHandler.StartPresence(redis) })
 	startCleanupJobs(context.Background(), slog.Default(), db)
 
-	startServer(mux, cfg.Port, cfg.CORSOrigins, cfg.ClientIPHeader, wsHandler.CloseAll)
+	startServer(mux, cfg.Port, cfg.MetricsPort, cfg.CORSOrigins, cfg.ClientIPHeader, wsHandler.CloseAll)
 }
 
 // 訊息 use case / notifier 需要的三個依賴；型別是 usecase 的 messageStore、handler 的 messagePublisher、ratelimit.Limiter 的超集合，
@@ -327,8 +331,6 @@ func registerRoutes(mux *http.ServeMux, tokens middleware.AccessTokenParser, h a
 	// 公開 route：任何人都能連（匿名）；連上後可以在連線內送 auth frame 升級成登入身分（選擇性）
 	// WS 不接受寫入（發訊息走 POST /rooms/{public_id}/messages），auth 失敗也不會斷線
 	r.publicGet("/ws", http.HandlerFunc(h.ws.HandleWebsocket))
-	// 如果要custom registry再換
-	r.publicGet("/metrics", promhttp.Handler())
 
 	r.publicPost("/register", http.HandlerFunc(h.auth.HandleRegister))
 	r.publicPost("/login", http.HandlerFunc(h.auth.HandleLogin))
@@ -359,33 +361,57 @@ func serviceHandler(mux *http.ServeMux, origins []string, trustedHeaderKey strin
 	)
 }
 
+// /metrics 只掛在獨立的內部 port：公開的 API port 上任何人都讀得到
+// 刻意不套 serviceHandler 的 middleware：scrape 不該算進 HTTP metrics 和 access log
+func newMetricsMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	// 如果要custom registry再換
+	mux.Handle("GET /metrics", promhttp.Handler())
+	return mux
+}
+
+// net/http 執行期間自己的錯誤（外層 panic、重複 WriteHeader、TLS/accept 失敗）走這裡，
+// middleware 攔不到。不設的話會經由 slog.SetDefault 以 INFO 輸出，這裡改成 ERROR
+func serverErrorLog(component string) *log.Logger {
+	return slog.NewLogLogger(
+		slog.Default().With("component", component).Handler(),
+		slog.LevelError)
+}
+
+// 背景開始 listen。任一個 listener 起不來就整個結束（fail fast），name 用來分辨是哪一個
+func listenInBackground(server *http.Server, name, port string) {
+	go func() {
+		slog.Info(name+" listening", "port", port)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error(name+" stopped unexpectedly", "port", port, "error", err)
+			os.Exit(1)
+		}
+	}()
+}
+
 // origins 已經由 config.Load 用 middleware.ParseOrigins 解析、檢查過
-func startServer(mux *http.ServeMux, port string, origins []string, trustedHeaderKey string, onClose func(context.Context)) {
+func startServer(mux *http.ServeMux, port, metricsPort string, origins []string, trustedHeaderKey string, onClose func(context.Context)) {
 
 	// 建立SERVER
 	server := http.Server{
-		Addr:    ":" + port,
-		Handler: serviceHandler(mux, origins, trustedHeaderKey),
-		// net/http 執行期間自己的錯誤（外層 panic、重複 WriteHeader、TLS/accept 失敗）走這裡，
-		// middleware 攔不到。不設的話會經由 slog.SetDefault 以 INFO 輸出，這裡改成 ERROR
-		ErrorLog: slog.NewLogLogger(
-			slog.Default().With("component", "http_server").Handler(),
-			slog.LevelError),
+		Addr:     ":" + port,
+		Handler:  serviceHandler(mux, origins, trustedHeaderKey),
+		ErrorLog: serverErrorLog("http_server"),
+	}
+	metricsServer := http.Server{
+		Addr:              ":" + metricsPort,
+		Handler:           newMetricsMux(),
+		ReadHeaderTimeout: metricsReadHeaderTimeout,
+		ErrorLog:          serverErrorLog("metrics_server"),
 	}
 
 	// 監聽 SIGTERM（docker stop / Railway deploy）和 SIGINT（Ctrl+C）
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// goroutine for server running state
 	// for receive application service ex: api/ws request
-	go func() {
-		slog.Info("server listening", "port", port)
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("server stopped unexpectedly", "error", err)
-			os.Exit(1)
-		}
-	}()
+	listenInBackground(&server, "server", port)
+	listenInBackground(&metricsServer, "metrics server", metricsPort)
 	// main rountine suspend untill receive ctxDone,
 	<-ctx.Done()
 	slog.Info("shutting down server")
@@ -403,6 +429,10 @@ func startServer(mux *http.ServeMux, port string, origins []string, trustedHeade
 	// 傳 shutdownCtx 不傳 ctx：
 	// ctx 收到 signal 時就已經取消了，之後要用 ctx 控制等待時間的話會一進去就放棄
 	onClose(shutdownCtx)
+	// 最後才關：上面排空 request、關 WS 的期間還要能 scrape 到
+	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+		slog.Error("metrics server shutdown failed", "error", err)
+	}
 	slog.Info("server stopped gracefully")
 }
 

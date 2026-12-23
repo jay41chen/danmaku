@@ -55,6 +55,8 @@ services:
       # 不設 CLIENT_IP_HEADER：跟 M6 一樣，工具直連 server
     ports:
       - "127.0.0.1:5488:8080"
+      # /metrics 在另一個 port；從 Mac 跑 loadtest 時要加 -metrics-servers http://127.0.0.1:5494
+      - "127.0.0.1:5494:9091"
 
   server-2:
     build: ../../server

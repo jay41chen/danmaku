@@ -35,28 +35,6 @@ func TestLogging(t *testing.T) {
 	}
 }
 
-func TestIgnoreMetrics(t *testing.T) {
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-
-	called := false
-	mock := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-	})
-
-	handler := Logging(logger)(mock)
-	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if !called {
-		t.Errorf("next handler was not called for /metrics")
-	}
-	if buf.Len() != 0 {
-		t.Errorf("expected no log for /metrics, got: %s", buf.String())
-	}
-}
-
 func TestLogLevel(t *testing.T) {
 	codes := map[int]slog.Level{
 		200: slog.LevelInfo,

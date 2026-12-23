@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,5 +308,20 @@ func TestPrintTableShowsNewFields(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("table output is missing %q:\n%s", want, out)
 		}
+	}
+}
+
+// 從 metrics URL 讀，但結果記在 -servers 的 URL 名下
+func TestSnapshotAllHandlersReadsMetricsURLButKeysByServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+
+	snaps, errs := snapshotAllHandlers(context.Background(), srv.Client(), []string{"http://api.invalid"}, []string{srv.URL})
+
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v, want none", errs)
+	}
+	if _, ok := snaps["http://api.invalid"]; !ok {
+		t.Errorf("snaps = %v, want it keyed by the server URL", snaps)
 	}
 }

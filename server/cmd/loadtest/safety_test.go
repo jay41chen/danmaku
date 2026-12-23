@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -197,5 +198,47 @@ func TestComposeHosts(t *testing.T) {
 	}
 	if _, err := checkRedisURL("redis://redis:6379/0", true); err == nil {
 		t.Error("checkRedisURL accepted db 0 with -in-compose")
+	}
+}
+
+// metrics URL 跟 -servers 一一對應；推導和手動指定都要過「只打本機」的檢查
+func TestResolveMetricsURLs(t *testing.T) {
+	cases := []struct {
+		name      string
+		servers   []string
+		explicit  string
+		inCompose bool
+		want      []string
+		wantErr   string
+	}{
+		{name: "derived replaces the port", servers: []string{"http://server-1:8080", "http://server-2:8080"}, inCompose: true,
+			want: []string{"http://server-1:9091", "http://server-2:9091"}},
+		{name: "derived adds the port", servers: []string{"http://localhost", "https://127.0.0.1"},
+			want: []string{"http://localhost:9091", "https://127.0.0.1:9091"}},
+		{name: "explicit list is used in order", servers: []string{"http://127.0.0.1:6388", "http://127.0.0.1:6389"},
+			explicit: "http://127.0.0.1:7001/, http://127.0.0.1:7002", want: []string{"http://127.0.0.1:7001", "http://127.0.0.1:7002"}},
+		{name: "too few", servers: []string{"http://127.0.0.1:6388", "http://127.0.0.1:6389"}, explicit: "http://127.0.0.1:7001", wantErr: "1 URLs for 2"},
+		{name: "too many", servers: []string{"http://127.0.0.1:6388"}, explicit: "http://127.0.0.1:7001,http://127.0.0.1:7002", wantErr: "2 URLs for 1"},
+		{name: "explicit remote host is refused", servers: []string{"http://127.0.0.1:6388"}, explicit: "http://example.com:9091", wantErr: "not allowed"},
+		{name: "compose host needs -in-compose", servers: []string{"http://127.0.0.1:6388"}, explicit: "http://server-1:9091", wantErr: "not allowed"},
+		{name: "two servers on one host derive the same metrics URL", servers: []string{"http://127.0.0.1:6388", "http://127.0.0.1:6389"}, wantErr: "more than one server"},
+		{name: "explicit duplicates are refused", servers: []string{"http://127.0.0.1:6388", "http://127.0.0.1:6389"}, explicit: "http://127.0.0.1:7001,http://127.0.0.1:7001", wantErr: "more than one server"},
+		{name: "distinct hosts derive distinct URLs", servers: []string{"http://127.0.0.1:6388", "http://localhost:6389"},
+			want: []string{"http://127.0.0.1:9091", "http://localhost:9091"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveMetricsURLs(tc.servers, tc.explicit, tc.inCompose)
+
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want it to contain %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("got %v, %v; want %v", got, err, tc.want)
+			}
+		})
 	}
 }

@@ -14,7 +14,7 @@ import (
 
 // -scenario stuck：N 條 WS 連線 join 之後永遠不讀（也不回 ping），看 server 什麼時候、怎麼把它們清掉，以及 thread 數有沒有暴增。
 // 不是吞吐量測試：沒有 CPU / 有效性判定，也沒有 sampled 連線。
-// 整段期間（含 ramp）每秒讀一次 servers[0] 的 /metrics，量 websocket_connections_active、go_threads、process_resident_memory_bytes。
+// 整段期間（含 ramp）每秒讀一次 servers[0] 的 /metrics（走 metricsServers[0]），量 websocket_connections_active、go_threads、process_resident_memory_bytes。
 
 const (
 	metricWSConnections = "websocket_connections_active"
@@ -182,8 +182,8 @@ func analyzeStuck(in stuckInput) stuckReport {
 
 // 跑 stuck 情境：基準 → ramp（同時每秒取樣、必要時持續發彈幕）→ 從最後一條連上起觀察 -duration。
 // 回傳 exit code（0 / 1 / 130）；資料清理由呼叫端 main.run 的 defer 負責
-func runStuck(ctx context.Context, o *options, client *http.Client, servers []string, data *seeded, runTag string, rep *runReport, sc *scrubber) int {
-	base := servers[0]
+func runStuck(ctx context.Context, o *options, client *http.Client, servers, metricsServers []string, data *seeded, runTag string, rep *runReport, sc *scrubber) int {
+	base := metricsServers[0]
 	var baseline stuckMetrics
 	if err := fetchMetrics(ctx, client, base, func(r io.Reader) (err error) { baseline, err = parseStuckMetrics(r); return }); err != nil {
 		fmt.Fprintln(os.Stderr, "loadtest: "+sc.scrub("baseline /metrics: "+err.Error()))
