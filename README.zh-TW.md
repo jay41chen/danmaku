@@ -191,7 +191,7 @@ flowchart LR
 
 2026-10-08 開始。
 
-- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。client IP 不能再繞過 proxy 偽造，IPv6 按 /64 限流，access log 補上 client IP（2026-12-22）。接著是全域的每 IP 限流和每 IP 的 WebSocket 連線上限
+- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。client IP 不能再繞過 proxy 偽造，IPv6 按 /64 限流，access log 補上 client IP（2026-12-22）。每個 IP 在每台 server 每秒最多 20 個 request（可連續 100 個）、最多 10 條 WebSocket；server 滿了會用 close code `1013` 說明；`/metrics` 搬到獨立的 port（2026-12-23）
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
 - **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）。接下來整理專案（refactor）
 
@@ -290,7 +290,7 @@ cp server/.env.test.example server/.env.test
 - **延遲：** 以固定速率發送，從排程時間開始算，所以 server 變慢不會讓延遲被低估；timeout 也計入 p99。
 - **有效性：** 機器不夠閒、工具自己來不及、錯誤達 1% 時，那一級會標成無效。要在 Mac 閒置時跑。
 
-先起 2 台 server，都連 `danmaku_test`，並設 `LOADTEST_TIMING_LOG=true`、`WS_MAX_CLIENTS=6000`、`WS_MAX_CLIENTS_PER_IP=6000`（工具的連線都來自同一個 IP）和同一把 `JWT_SECRET`；兩台的 `METRICS_PORT` 要不同（例如 9091、9092）。工具用同樣的 `JWT_SECRET`、`TEST_DATABASE_URL`、`TEST_REDIS_URL`：
+先起 2 台 server，都連 `danmaku_test`，並設 `LOADTEST_TIMING_LOG=true`、`WS_MAX_CLIENTS=6000`、`WS_MAX_CLIENTS_PER_IP=6000`、`API_RATE_PER_IP=1000000`、`API_BURST_PER_IP=1000000`（工具的連線和 request 都來自同一個 IP）和同一把 `JWT_SECRET`；兩台的 `METRICS_PORT` 要不同（例如 9091、9092）。工具用同樣的 `JWT_SECRET`、`TEST_DATABASE_URL`、`TEST_REDIS_URL`：
 
 ```bash
 cd server && go build -o /tmp/loadtest ./cmd/loadtest
@@ -345,6 +345,7 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 - WS 關閉：server 關機（例如部署）時對每條連線送 close code `1001 Going Away`，等 client 回 close frame 再斷（期限內沒回就強制斷）。client 不用特別處理，照一般斷線重連即可（[ADR 0024](docs/design/0024-websocket-graceful-shutdown.md)）
 - 連線數滿了（`WS_MAX_CLIENTS`）：仍然先完成 upgrade，再送 close code `1013 Try Again Later`（reason `server full`），等 client 回 close frame 再斷，總共最多 2 秒。client 一樣退避重連；網路太差時仍可能只看到 `1006`，要確定原因就查 server log 的 `too many connections`，用同一個 `request_id` 可以在 access log 找到 `client_ip`
 - 同一個 IP 開太多條（`WS_MAX_CLIENTS_PER_IP`）：流程同上，close code 是 `1008`（reason `too many connections from this ip`）；兩個上限同時碰到時回 `1008`
+- 同一個 IP 的 HTTP request 太密（`API_RATE_PER_IP`）：`/ws` 在 upgrade 之前就回 `429`，瀏覽器只看得到 `1006`，照一般斷線退避重連
 - WS 進房：client 送 `{"type": "join", "payload": {"room": "<public_id>"}}`，收到 `join_ok` 之後才會收到該房間的 `message`。一條連線同時最多在一個房間；換房 = 先送 `{"type": "leave"}` 再 `join`。斷線時 server 自動離房。`join_ok` 之前發出的彈幕不會補送（Redis Pub/Sub 不存訊息），client 收到 `join_ok` 後要再抓一次歷史訊息（server 等 Redis 確認訂閱好了才回 `join_ok`，所以兩者中間不會有漏掉的訊息）
 - WS 登入：client 送 `{"type": "auth", "payload": {"token": "<access token>"}}`。快到期時在同一條連線再送一次新的 token 續期；送別人的 token 會直接換身分
 - WS 限流：每條連線每秒最多 5 個 frame（`auth` / `join` / `leave` / `ping` 都算），超過的**直接丟掉、不回應**（回應本身也要佔 server 資源，所以刻意不回）。client 不能假設送出的 frame 一定有回應：送 `join` 後要自己設 timeout（前端是 5 秒），逾時就用 backoff 重送；重送後收到 `ws_already_in_room` 代表第一次的 `join` 其實成功了
@@ -557,7 +558,7 @@ server 只依賴 Dockerfile、env、Postgres / Redis 標準協定，沒有平台
    - 託管的可能是 Redis 也可能是 Valkey（Redis 改授權後的 fork，協定相容，用到的指令兩邊都有），server 不用改；本機 `docker-compose.yml` 和 `deploy/fault/` 的 image 改成跟 prod 同一個，故障實驗的結果才有參考價值。
    - 啟動時 Redis 要已經能連：連不上時 server 幾百 ms 內就放棄並退出（[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md) Fix 4）。確認平台會自動重啟，或 Redis 先起來再起 server。
 4. **env**：照下方 [Environment Variables](#environment-variables) 填 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER`。`JWT_SECRET` 沿用舊值，已登入的使用者就不會被登出；換新值也只是大家要重新登入。
-5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數，**整台也只收得下 `WS_MAX_CLIENTS_PER_IP`（預設 10）條 WS**；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（auth 和 WS 各一次），`client_ip_fallback_total` 也會增加（要讀得到 `METRICS_PORT` 才看得到）。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
+5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數，**整台也只收得下 `WS_MAX_CLIENTS_PER_IP`（預設 10）條 WS、每秒只收 `API_RATE_PER_IP`（預設 20）個 request**；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（auth 和 WS 各一次），`client_ip_fallback_total` 也會增加（要讀得到 `METRICS_PORT` 才看得到）。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
 6. **前端**：改 GitHub Secrets 的 `VITE_API_URL`、`VITE_WS_URL`（`wss://`），在 Actions 手動跑 Deploy Frontend（`workflow_dispatch`）。新的 API 位址要在 `CORS_ORIGINS` 允許的前端 origin 下測。
 7. **驗證**：
    - `curl https://<新位址>/healthcheck` 回 200。
@@ -582,6 +583,8 @@ Docker Compose 模式下由 `docker-compose.yml` 的 `environment` 覆蓋，以�
 | `LOG_LEVEL` | log 的最低等級：`DEBUG`、`INFO`、`WARN`、`ERROR`（不分大小寫）；寫錯時拒絕啟動 | `INFO` |
 | `WS_MAX_CLIENTS` | 每台 server 的 WS 連線上限，1 到 1,000,000 的整數；壓測時才需要調高。滿了之後新連線會收到 close code `1013` | `100` |
 | `WS_MAX_CLIENTS_PER_IP` | 同一個 IP 在每台 server 最多幾條 WS 連線（IPv6 按 /64 算），1 到 1,000,000 的整數。每台各數各的，2 台就是 2 倍。很多人共用一個 IP（辦公室、學校）或壓測時調高。超過的連線會收到 close code `1008` | `10` |
+| `API_RATE_PER_IP` | 同一個 IP（IPv6 按 /64 算）每秒可以打幾個 HTTP request，1 到 1,000,000 的整數。每台 server 各算各的。除了 `/healthcheck` 都算，連 `/ws` 的連線請求也算。超過回 `429 rate_limited` 和 `Retry-After`。很多人共用一個 IP 或壓測時調高 | `20` |
+| `API_BURST_PER_IP` | 同一個 IP 閒置一陣子後，可以一次連續打幾個 request（token bucket 的容量），1 到 1,000,000 的整數。開一個頁面會同時送出好幾個 request，所以要比 `API_RATE_PER_IP` 大 | `100` |
 | `LOADTEST_TIMING_LOG` | 設成 true 時，每 5 秒輸出一行 `loadtest_timing`（DB 連線池、`CreateMessage`、限流、`PUBLISH` 的耗時）。**只給壓測用**；關閉時沒有額外的 wrapper 和 goroutine | `false` |
 | `VITE_API_URL` | 前端 API 位址 | `http://localhost:8080` |
 | `VITE_WS_URL` | 前端 WebSocket 位址 | `ws://localhost:8080/ws` |

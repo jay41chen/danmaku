@@ -264,8 +264,9 @@ Started 2026-10-08.
   and the history API pages forwards and backwards by message id (2026-12-22). Catching up after a `resync` with
   `after` was dropped: a client cannot tell where the gap began, so it keeps fetching the newest 100. Requests the client
   abandons are recorded as 499 instead of 500 (2026-12-22). The client IP can no longer be forged around the proxy, IPv6 is rate limited per /64,
-  and access logs carry the client IP (2026-12-22). Next: a rate limit for all endpoints and a cap on WebSocket
-  connections per IP.
+  and access logs carry the client IP (2026-12-22). Each IP is limited to 20 requests per second (bursts of 100)
+  and 10 WebSocket connections per server, a full server says so with close code 1013, and `/metrics` has its own port
+  (2026-12-23).
 - **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
   when the `user_hidden` frame was missed (the Android rule), and a test runner.
 - **Android**: MVP in progress, done up to multi-account switching, a release build that talks to the deployed

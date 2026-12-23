@@ -6,7 +6,7 @@
 
 | | 已完成 | 下一步 |
 |---|---|---|
-| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；接下來 M15，然後 Android 往上捲（用 `before`） |
+| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；M15 完成（2026-12-23）；接下來 Android 往上捲（用 `before`） |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
 | Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | 整理專案（refactor）；Backlog：持久 outbox、多則同時傳送 |
 
@@ -75,7 +75,11 @@
 
 ### M15 限流與連線上限
 
-- Rate limiting（middleware）、`maxClients`：細項見 W6
+- ✅ 2026-12-23 完成：Rate limiting（middleware）、`maxClients`，細項見 W6；`/metrics` 搬到 `METRICS_PORT`。以下是 Judge 發現、還沒做的：
+
+- [ ] Android：access token 過期、同時 `/refresh` 拿到 `429`（或網路錯誤、`503`）時（2026-12-23，M15 Judge）：上層只看到原本的 401，歷史不重試，發訊息顯示「登入已過期，請重新登入」，但帳號其實還在；一個 API call 最多送出 4 個 request。WS 也維持訪客，直到別的 HTTP 換到 token 或重連
+- [ ] 喚醒畫面把 `/ping` 的 `429` 當成 server 還沒醒（2026-12-23，M15 Judge）：web `WakeGate.tsx`、Android `ServerRepositoryImpl.ping()`；`429` 代表 server 醒著。web 每 2 秒會再試，90 秒都被擋才顯示失敗
+- [ ] web 沒有自動化 test（2026-12-23，M15 Judge）：`429` 重試、換 token 的規則只用臨時 script 驗過，之後改壞不會有東西變紅；要先選測試框架（新套件）
 
 ### M16 Observability
 
@@ -335,7 +339,7 @@
 - [x] **→ M11** 大表加 index 改用 `CREATE INDEX CONCURRENTLY`（2026-12-22，ADR 0040）：一般的 `CREATE INDEX`（如 000009 的 `messages_user_id_idx`）建立期間會擋住該表的寫入，表小時一瞬間，量大時彈幕會卡住。`CONCURRENTLY` 不能放在 transaction 裡 → 獨立一份 migration、不包 `BEGIN` / `COMMIT`；失敗會留下 `INVALID` 的 index，要先 `DROP INDEX` 再重跑
 - [x] `LOG_LEVEL` 環境變數控制 log level（`slog.HandlerOptions.Level`），debug 時不用改 code（2026-11-25 完成：寫錯值啟動失敗，見 README.zh-TW env 表）
 - [ ] Chaos testing
-- [ ] **→ M15** Rate limiting（middleware）
+- [x] **→ M15** Rate limiting（middleware）（✅ 2026-12-23：每個 IP 每秒 20 個、最多連續 100 個，token bucket，放在每台 server 的記憶體；`API_RATE_PER_IP`、`API_BURST_PER_IP`；只有 `/healthcheck` 不限；web 和 Android 抓歷史、web 查角色遇到 `429` 會照 `Retry-After` 重試）。以下是原本的筆記：
   - `/login`、`/register` 的部分提前到 W4-3（部署前就要擋撞庫 / 暴力猜密碼），這裡處理其餘 endpoint
   - Limiter 呼叫加短 timeout（例如 `context.WithTimeout` 100ms）：Redis 網路黑洞時 go-redis 預設 dial timeout 5 秒，一次 login 呼叫 limiter 4 次，fail open 最慢要等約 20 秒
   - 全域基本限制（每 IP 每秒 N 個 request，nginx `limit_req` 或 middleware）：目前只有個別 endpoint 的嚴格限制。依「被濫用的代價」決定而不是 HTTP method：`GET /rooms/{public_id}/messages?limit=10000` 一樣貴
