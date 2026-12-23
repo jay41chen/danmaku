@@ -29,9 +29,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.scan
@@ -42,6 +46,12 @@ import kotlin.time.Duration.Companion.milliseconds
 
 // 「要抓歷史」的原因：Initial = 剛開始 collect；JoinOk = 收到 join_ok；Resync = 收到 resync（要先延遲再抓）
 private enum class HistoryRequest { Initial, JoinOk, Resync }
+
+// handleRoomMessagesCommands 的輸入：畫面下的指令，或 reducer 要求抓的舊頁
+private sealed interface CommandHandlerInput {
+    data class FromScreen(val command: RoomMessagesCommand) : CommandHandlerInput
+    data class OlderPageToFetch(val beforeId: Long) : CommandHandlerInput
+}
 
 internal class MessageRepositoryImpl @Inject constructor(
     private val remoteSource: MessageApi,
@@ -79,8 +89,11 @@ internal class MessageRepositoryImpl @Inject constructor(
         publicId: String,
         selfId: Long?,
         commands: Flow<RoomMessagesCommand>,
-    ): Flow<RoomMessagesState> =
-        channelFlow {
+    ): Flow<RoomMessagesState> = flow {
+        // reducer 要求抓的舊頁（值是 beforeId）；在 flow 裡建立，所以每個 collector 各一條
+        val fetchBeforeIds = Channel<Long>(Channel.UNLIMITED)
+
+        val messageStates = channelFlow {
             // 「要抓歷史」的請求管道；用 Channel 不用 MutableSharedFlow(replay = 0)：
             // Initial 可能在下面的處理迴圈開始 collect 之前就送出，SharedFlow 會直接丟掉，Channel 會先存著（UNLIMITED 所以 send 不會卡住）
             val historyRequests = Channel<HistoryRequest>(Channel.UNLIMITED)
@@ -100,7 +113,12 @@ internal class MessageRepositoryImpl @Inject constructor(
 
             // 畫面的指令（抓更舊一頁、回到最新一則）；不經 historyRequests：那邊的 collectLatest 會讓重抓歷史和抓舊頁互相取消
             launch {
-                handleRoomMessagesCommands(publicId, commands, messageEvents = this@channelFlow)
+                handleRoomMessagesCommands(
+                    publicId,
+                    commands,
+                    fetchBeforeIds = fetchBeforeIds.receiveAsFlow(),
+                    messageEvents = this@channelFlow,
+                )
             }
 
             // 自己送出成功的事件（整個 app 共用一條 sentEvents）
@@ -115,13 +133,15 @@ internal class MessageRepositoryImpl @Inject constructor(
                     .collect { send(it) }
             }
 
-            // WebSocket 事件；這裡 collect 到 collector 取消為止，取消時上面兩個 launch 也一起取消
+            // WebSocket 事件；這裡 collect 到 collector 取消為止，取消時上面三個 launch 也一起取消
             realtimeEvents(publicId, selfId, historyRequests).collect { send(it) }
         }
             // 每個事件依 applyMessageEvent 算出新的狀態；Initial 的 result 是 null = 歷史還沒回來、沒有東西可顯示（不能先 emit 空的 Loaded）
             .scan(MessageUpdate(MessageListState.Initial, emptyList())) { update, event ->
                 applyMessageEvent(update.state, event, selfId)
             }
+            // reducer 決定要抓時，交回給 handleRoomMessagesCommands 去抓
+            .onEach { update -> update.fetchBeforeId?.let { fetchBeforeIds.trySend(it) } }
             // 丟掉還沒有 list 的狀態（scan 先發出的初始值、以及 list 出現前收到訊息的狀態）；mapNotNull 取出非 null 的 result；
             // effects 只掛在這一次 emission 的 Loaded 上（不在累加的 state 裡）；list 出現前產生的 effects 直接丟掉（那時還沒有東西在飛）
             .mapNotNull { update ->
@@ -130,6 +150,9 @@ internal class MessageRepositoryImpl @Inject constructor(
                     else -> result
                 }
             }
+
+        emitAll(messageStates)
+    }
 
     /**
      * 把這間房的 WebSocket frame 轉成 [MessageEvent]：房間畫面的 list 要套用的就轉成事件，不需要的就不發出；
@@ -175,38 +198,47 @@ internal class MessageRepositoryImpl @Inject constructor(
         }
 
     /**
-     * 收畫面的指令，決定要不要發「抓更舊一頁」的 request，把過程和結果變成事件送出。
+     * 收畫面的指令和 reducer 要求抓的舊頁：指令變成事件送出；要抓的頁發 request，結果變成事件送出。
      *
      * @param publicId 房間的 public id。
      * @param commands 畫面下的指令。
+     * @param fetchBeforeIds reducer 要求抓的舊頁，值是 request 要帶的 beforeId。
      * @param messageEvents 事件的出口；送進去的事件會套用到這間房的訊息 list 上。
      */
     private suspend fun handleRoomMessagesCommands(
         publicId: String,
         commands: Flow<RoomMessagesCommand>,
+        fetchBeforeIds: Flow<Long>,
         messageEvents: SendChannel<MessageEvent>,
     ): Unit = coroutineScope {
         // 區域變數：每個 collector（進一次房間）各有一份；放在 class 上的話，一間房的 request 會擋住另一間房。
         var loadOlderJob: Job? = null
-        commands.collect { command ->
-            when (command) {
-                is RoomMessagesCommand.LoadOlder -> {
-                    // 上一頁還在抓就忽略：捲動時同一個 beforeId 會連續送來很多次（RxJava 的 exhaustMap）。
-                    if (loadOlderJob?.isActive == true) {
-                        return@collect
-                    }
-                    // 開子 coroutine，request 期間才能繼續收指令。
+        // 兩個來源併成一個 collect：loadOlderJob 只有這一個 coroutine 在讀寫
+        val inputs = merge(
+            commands.map { CommandHandlerInput.FromScreen(it) },
+            fetchBeforeIds.map { CommandHandlerInput.OlderPageToFetch(it) },
+        )
+        inputs.collect { input ->
+            when (input) {
+                // 開子 coroutine，request 期間才能繼續收指令。
+                is CommandHandlerInput.OlderPageToFetch -> {
+                    // 舊的 request 可能還在跑（指令連著下時），它晚到的失敗會被當成這一次的
+                    loadOlderJob?.cancel()
                     loadOlderJob = launch {
-                        messageEvents.send(element = MessageEvent.OlderLoadStarted)
-                        val result = olderEvent(publicId = publicId, beforeId = command.beforeId)
-                        messageEvents.send(element = result)
+                        messageEvents.send(element = olderEvent(publicId = publicId, beforeId = input.beforeId))
                     }
                 }
 
-                RoomMessagesCommand.ReturnToNewest -> {
-                    // 要 cancelAndJoin 不能只 cancel：等它真的停了，舊頁才不會排在 ReturnedToNewest 後面又被加回去。
-                    loadOlderJob?.cancelAndJoin()
-                    messageEvents.send(element = MessageEvent.ReturnedToNewest)
+                is CommandHandlerInput.FromScreen -> when (input.command) {
+                    // 要不要抓由 reducer 決定（上一頁還在抓就不抓）
+                    RoomMessagesCommand.LoadOlder ->
+                        messageEvents.send(element = MessageEvent.OlderRequested)
+
+                    RoomMessagesCommand.ReturnToNewest -> {
+                        // 取消是因為這個 request 不需要了；晚到的舊頁由 reducer 靠 awaitedBeforeId 擋掉。
+                        loadOlderJob?.cancelAndJoin()
+                        messageEvents.send(element = MessageEvent.ReturnedToNewest)
+                    }
                 }
             }
         }
@@ -218,15 +250,15 @@ internal class MessageRepositoryImpl @Inject constructor(
      *
      * @param publicId 房間的 public id。
      * @param beforeId 只抓 id 比它小的訊息。
-     * @return 成功 → OlderLoaded；其他（含房間不存在）→ OlderLoadFailed。
+     * @return 成功 → OlderLoaded；其他（含房間不存在）→ OlderLoadFailed；兩者都帶著 [beforeId]。
      */
     private suspend fun olderEvent(publicId: String, beforeId: Long): MessageEvent =
         when (val result = historyWithRetry(publicId, beforeId)) {
             is RoomMessagesState.Loaded ->
-                MessageEvent.OlderLoaded(result.messages, hasOlder = result.canLoadOlder)
+                MessageEvent.OlderLoaded(beforeId, result.messages, hasOlder = result.canLoadOlder)
 
             is RoomMessagesState.Failed,
-            RoomMessagesState.NotFound -> MessageEvent.OlderLoadFailed
+            RoomMessagesState.NotFound -> MessageEvent.OlderLoadFailed(beforeId)
         }
 
     /**

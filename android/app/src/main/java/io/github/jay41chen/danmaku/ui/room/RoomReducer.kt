@@ -23,6 +23,12 @@ internal sealed interface RoomMsg {
     // 在待送列按刪除
     data class DiscardRequested(val key: String) : RoomMsg
 
+    // 要抓更舊的一頁（捲到最舊那端附近，或在失敗列按重試）
+    data object LoadOlderRequested : RoomMsg
+
+    // 使用者離開過最新一則附近之後又回來了
+    data object ReturnToNewestRequested : RoomMsg
+
     // 在錯誤畫面按重新載入
     data object ReloadRequested : RoomMsg
 
@@ -50,6 +56,12 @@ internal sealed interface RoomCommand {
     // 刪掉一筆待送紀錄
     data class DiscardPending(val key: String) : RoomCommand
 
+    // 請訊息 list 抓更舊的一頁
+    data object LoadOlder : RoomCommand
+
+    // 告訴訊息 list 使用者回到最新一則了
+    data object ReturnToNewest : RoomCommand
+
     // 重新載入房間內容
     data object Reload : RoomCommand
 }
@@ -74,6 +86,8 @@ internal fun reduceRoom(state: RoomUiState, msg: RoomMsg): RoomUpdate {
         is RoomMsg.PendingChanged -> RoomUpdate(state.copy(pendingSends = msg.pendingSends))
         is RoomMsg.ResendRequested -> state.onResendRequested(msg.key)
         is RoomMsg.DiscardRequested -> RoomUpdate(state, listOf(RoomCommand.DiscardPending(msg.key)))
+        RoomMsg.LoadOlderRequested -> RoomUpdate(state, listOf(RoomCommand.LoadOlder))
+        RoomMsg.ReturnToNewestRequested -> RoomUpdate(state, listOf(RoomCommand.ReturnToNewest))
         RoomMsg.ReloadRequested -> state.onReloadRequested()
         is RoomMsg.ContentChanged -> state.onContentChanged(msg.content)
         is RoomMsg.AccountChanged -> state.onAccountChanged(msg.accountState)

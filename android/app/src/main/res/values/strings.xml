@@ -41,6 +41,9 @@
     <string name="room_pending_sending">傳送中…</string>
     <string name="room_pending_resend">重送</string>
     <string name="room_pending_discard">刪除</string>
+    <string name="room_older_failed">載入失敗</string>
+    <string name="room_return_to_newest">回到最新</string>
+    <string name="room_return_to_newest_send_failed">有訊息沒送出</string>
     <string name="room_not_found">房間不存在</string>
     <string name="room_error">無法載入房間</string>
     <string name="create_room_title">建立房間</string>

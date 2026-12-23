@@ -7,9 +7,11 @@ import io.github.jay41chen.danmaku.domain.repository.MessageRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
 
 // ViewModel 測試共用：roomMessages(publicId) 回傳測試手動 emit 的 flow（emitMessages），
 // send / resend / discard 只記錄參數；pendingSends 是測試用 setPending 控制的 flow
@@ -29,8 +31,17 @@ class FakeMessageRepository : MessageRepository {
     ): Flow<RoomMessagesState> {
         roomMessagesCalls += publicId
         latestFlow = MutableSharedFlow(replay = 1, extraBufferCapacity = 16)
-        return latestFlow
+        val messageStates = latestFlow
+        // 和真的一樣：被 collect 時才開始收 commands，訂閱取消時一起停
+        return channelFlow {
+            val call = roomMessagesCalls.size
+            launch { commands.collect { receivedCommands += call to it } }
+            messageStates.collect { send(it) }
+        }
     }
+
+    // (第幾次 roomMessages 呼叫，從 1 開始；那次訂閱收到的指令)
+    val receivedCommands = mutableListOf<Pair<Int, RoomMessagesCommand>>()
 
     // 對最近一次 roomMessages 的 flow emit 一個結果；emit 的 list 要自己先排好（排序是 repository 的工作）
     fun emitMessages(result: RoomMessagesState) {

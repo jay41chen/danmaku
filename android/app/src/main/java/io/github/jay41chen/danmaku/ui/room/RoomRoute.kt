@@ -57,6 +57,8 @@ fun RoomRoute(
         onResend = viewModel::resend,
         onDiscard = viewModel::discard,
         onLoginClick = onLoginClick,
+        onLoadOlder = { viewModel.loadOlder() },
+        onReturnToNewest = { viewModel.returnToNewest() },
         onLaunched = viewModel::onLaunched,
         nowMillis = viewModel::nowMillis,
         modifier = modifier,
@@ -75,6 +77,8 @@ fun RoomScreen(
     onResend: (String) -> Unit,
     onDiscard: (String) -> Unit,
     onLoginClick: () -> Unit,
+    onLoadOlder: () -> Unit,
+    onReturnToNewest: () -> Unit,
     onLaunched: (Long) -> Unit,
     nowMillis: () -> Long,
     modifier: Modifier = Modifier,
@@ -143,6 +147,10 @@ fun RoomScreen(
                         pendingSends = state.visiblePendingSends,
                         onResend = onResend,
                         onDiscard = onDiscard,
+                        canLoadOlder = content.canLoadOlder,
+                        olderLoadStatus = content.olderLoadStatus,
+                        onLoadOlder = onLoadOlder,
+                        onReturnToNewest = onReturnToNewest,
                         modifier = Modifier.weight(1f),
                     )
                     Composer(
@@ -200,7 +208,7 @@ private fun RoomScreenLoadingPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.Loading),
-            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLoadOlder = {}, onReturnToNewest = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -215,7 +223,7 @@ private fun RoomScreenLoadedPreview() {
                 input = "hi",
                 availability = SendAvailability.Allowed,
             ),
-            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLoadOlder = {}, onReturnToNewest = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -229,7 +237,7 @@ private fun RoomScreenGuestPreview() {
                 content = RoomContent.Loaded(previewDetail, previewMessages),
                 availability = SendAvailability.LoginRequired,
             ),
-            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLoadOlder = {}, onReturnToNewest = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -240,7 +248,7 @@ private fun RoomScreenNotFoundPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.NotFound),
-            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLoadOlder = {}, onReturnToNewest = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }
@@ -251,7 +259,7 @@ private fun RoomScreenErrorPreview() {
     DanmakuTheme {
         RoomScreen(
             state = RoomUiState(content = RoomContent.Error),
-            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLaunched = {}, nowMillis = { 0L },
+            onBack = {}, onReload = {}, onInputChange = {}, onSend = {}, onResend = {}, onDiscard = {}, onLoginClick = {}, onLoadOlder = {}, onReturnToNewest = {}, onLaunched = {}, nowMillis = { 0L },
         )
     }
 }

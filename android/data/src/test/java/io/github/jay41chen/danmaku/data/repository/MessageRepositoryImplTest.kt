@@ -1400,7 +1400,7 @@ class MessageRepositoryImplTest {
         val setup = startOlder()
         val gate = gated(setup.api, 2, page(801L..900L))
 
-        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder)
 
         assertEquals(listOf(null, 901L), setup.api.beforeIds)
         assertEquals(OlderLoadStatus.Loading, setup.last.olderLoadStatus)
@@ -1422,7 +1422,7 @@ class MessageRepositoryImplTest {
         val setup = startOlder()
         val gate = gated(setup.api, 2, page(801L..900L))
 
-        repeat(3) { send(setup, RoomMessagesCommand.LoadOlder(901)) }
+        repeat(3) { send(setup, RoomMessagesCommand.LoadOlder) }
         assertEquals(2, setup.api.historyCalls)
 
         gate.complete(Unit)
@@ -1439,8 +1439,8 @@ class MessageRepositoryImplTest {
         setup.api.historyCallOverrides[2] = { page(801L..900L) }
         setup.api.historyCallOverrides[3] = { page(701L..800L) }
 
-        send(setup, RoomMessagesCommand.LoadOlder(901))
-        send(setup, RoomMessagesCommand.LoadOlder(801))
+        send(setup, RoomMessagesCommand.LoadOlder)
+        send(setup, RoomMessagesCommand.LoadOlder)
 
         assertEquals(listOf(null, 901L, 801L), setup.api.beforeIds)
         assertEquals((701L..1000L).toList(), setup.ids)
@@ -1451,7 +1451,7 @@ class MessageRepositoryImplTest {
         val setup = startOlder()
         val gate = gated(setup.api, 2, page(801L..900L))
         setup.api.historyCallOverrides[3] = { page(902L..1001L) }
-        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder)
 
         backgroundScope.launch { setup.source.emit(ServerFrame.JoinOk("p1")) }
         runCurrent()
@@ -1473,7 +1473,7 @@ class MessageRepositoryImplTest {
         backgroundScope.launch { setup.source.emit(ServerFrame.JoinOk("p1")) }
         runCurrent()
 
-        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder)
         assertEquals((801L..1000L).toList(), setup.ids)
 
         refetchGate.complete(Unit)
@@ -1488,7 +1488,7 @@ class MessageRepositoryImplTest {
         (2..5).forEach { setup.api.historyCallOverrides[it] = netFail() }
         setup.api.historyCallOverrides[6] = { page(801L..900L) }
 
-        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder)
         advanceTimeBy(3_000)
         runCurrent()
 
@@ -1496,7 +1496,7 @@ class MessageRepositoryImplTest {
         assertEquals(OlderLoadStatus.Failed, setup.last.olderLoadStatus)
         assertEquals((901L..1000L).toList(), setup.ids)
 
-        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder)
 
         assertEquals((801L..1000L).toList(), setup.ids)
         assertEquals(OlderLoadStatus.Idle, setup.last.olderLoadStatus)
@@ -1507,7 +1507,7 @@ class MessageRepositoryImplTest {
         val setup = startOlder()
         setup.api.historyCallOverrides[2] = { ApiResult.Failure(ApiError.Other("room_not_found")) }
 
-        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder)
         advanceTimeBy(10_000)
         runCurrent()
 
@@ -1522,7 +1522,7 @@ class MessageRepositoryImplTest {
         setup.api.historyCallOverrides[2] = rateLimited(5)
         setup.api.historyCallOverrides[3] = { page(801L..900L) }
 
-        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder)
         advanceTimeBy(5_000 + RATE_LIMIT_JITTER_MS - 1)
         runCurrent()
         assertEquals(2, setup.api.historyCalls)
@@ -1549,7 +1549,7 @@ class MessageRepositoryImplTest {
             }
             page(401L..500L)
         }
-        send(setup, RoomMessagesCommand.LoadOlder(501))
+        send(setup, RoomMessagesCommand.LoadOlder)
         backgroundScope.launch { setup.source.emit(ServerFrame.NewMessage(msg(1001))) }
         runCurrent()
         assertEquals((501L..1001L).toList(), setup.ids)
@@ -1577,7 +1577,7 @@ class MessageRepositoryImplTest {
                 cancelled = true
             }
         }
-        send(setup, RoomMessagesCommand.LoadOlder(901))
+        send(setup, RoomMessagesCommand.LoadOlder)
         assertEquals(2, setup.api.historyCalls)
 
         setup.job.cancel()
@@ -1619,5 +1619,111 @@ class MessageRepositoryImplTest {
         runCurrent()
 
         assertEquals(false, (results.single() as RoomMessagesState.Loaded).canLoadOlder)
+    }
+
+    // ---- 往前抓的起點由 data 層決定 ----
+
+    // 重新訂閱（例如換帳號）後歷史很慢：這時畫面要舊頁不能發 request；歷史回來後從新 list 的起點抓
+    @Test
+    fun loadOlder_whileResubscribedHistoryIsSlow_noRequestUntilListExists() = runTest {
+        val api = FakeMessageApi(historyResult = page(901L..1000L))
+        val commands = MutableSharedFlow<RoomMessagesCommand>()
+        val repo = repo(api)
+        val first = backgroundScope.launch { repo.roomMessages("p1", null, commands).collect {} }
+        runCurrent()
+        first.cancel()
+        runCurrent()
+
+        val gate = gated(api, 2, page(1101L..1200L))
+        api.historyCallOverrides[3] = { page(1001L..1100L) }
+        val results = mutableListOf<RoomMessagesState>()
+        backgroundScope.launch { repo.roomMessages("p1", 7, commands).toList(results) }
+        runCurrent()
+        backgroundScope.launch { commands.emit(RoomMessagesCommand.LoadOlder) }
+        runCurrent()
+        assertEquals(listOf<Long?>(null, null), api.beforeIds)
+
+        gate.complete(Unit)
+        runCurrent()
+        backgroundScope.launch { commands.emit(RoomMessagesCommand.LoadOlder) }
+        runCurrent()
+
+        assertEquals(listOf(null, null, 1101L), api.beforeIds)
+        assertEquals((1001L..1200L).toList(), messagesOf(results.last()).map { it.id })
+    }
+
+    // list 剛好 500 則，要舊頁的指令套用前先進來一則新訊息（最舊的 501 被裁掉）：不能留缺口
+    @Test
+    fun loadOlder_liveMessageTrimsOldestJustBefore_noGap() = runTest {
+        val setup = startOlder(501L..1000L)
+        setup.api.historyCallOverrides[2] = { page(402L..501L) }
+        backgroundScope.launch { setup.source.emit(ServerFrame.NewMessage(msg(1001))) }
+        runCurrent()
+
+        send(setup, RoomMessagesCommand.LoadOlder)
+
+        assertEquals(listOf(null, 502L), setup.api.beforeIds)
+        assertEquals((402L..1001L).toList(), setup.ids)
+    }
+
+    @Test
+    fun loadOlder_wholePageFilteredOut_nextRequestGoesFurtherBack() = runTest {
+        val setup = startOlder()
+        backgroundScope.launch { setup.source.emit(ServerFrame.UserHidden(2)) }
+        runCurrent()
+        setup.api.historyCallOverrides[2] = {
+            ApiResult.Success((900L downTo 801L).map { dtoBy(it, 2) })
+        }
+        setup.api.historyCallOverrides[3] = { page(701L..800L) }
+
+        send(setup, RoomMessagesCommand.LoadOlder)
+        assertEquals((901L..1000L).toList(), setup.ids)
+        assertEquals(OlderLoadStatus.Idle, setup.last.olderLoadStatus)
+
+        send(setup, RoomMessagesCommand.LoadOlder)
+
+        assertEquals(listOf(null, 901L, 801L), setup.api.beforeIds)
+        assertEquals((701L..800L).toList() + (901L..1000L).toList(), setup.ids)
+    }
+
+    // 兩個指令緊接著下：就算舊頁的 GET 還是發出去了，結果也不能接上
+    @Test
+    fun returnToNewest_rightAfterLoadOlder_pageNotApplied() = runTest {
+        val setup = startOlder()
+        val gate = gated(setup.api, 2, page(801L..900L))
+
+        backgroundScope.launch {
+            setup.commands.emit(RoomMessagesCommand.LoadOlder)
+            setup.commands.emit(RoomMessagesCommand.ReturnToNewest)
+        }
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals((901L..1000L).toList(), setup.ids)
+        assertEquals(OlderLoadStatus.Idle, setup.last.olderLoadStatus)
+    }
+
+    // 三個指令一起下會發出兩個同一頁的 request：舊的那個失敗不能蓋掉新的那個的結果
+    @Test
+    fun loadOlder_returnToNewest_loadOlderTogether_firstFails_secondPageApplied() = runTest {
+        val setup = startOlder()
+        val first = gated(setup.api, 2, ApiResult.Failure(ApiError.Other("room_not_found")))
+        val second = gated(setup.api, 3, page(801L..900L))
+
+        backgroundScope.launch {
+            setup.commands.emit(RoomMessagesCommand.LoadOlder)
+            setup.commands.emit(RoomMessagesCommand.ReturnToNewest)
+            setup.commands.emit(RoomMessagesCommand.LoadOlder)
+        }
+        runCurrent()
+        assertEquals(listOf(null, 901L, 901L), setup.api.beforeIds)
+        first.complete(Unit)
+        runCurrent()
+        second.complete(Unit)
+        runCurrent()
+
+        assertEquals((801L..1000L).toList(), setup.ids)
+        assertEquals(OlderLoadStatus.Idle, setup.last.olderLoadStatus)
     }
 }

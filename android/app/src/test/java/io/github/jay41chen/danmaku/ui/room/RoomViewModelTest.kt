@@ -8,7 +8,9 @@ import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.AccountState
 import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
+import io.github.jay41chen.danmaku.domain.model.OlderLoadStatus
 import io.github.jay41chen.danmaku.domain.model.Room
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesCommand
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.RoomDetail
@@ -544,6 +546,57 @@ class RoomViewModelTest {
         runCurrent()
 
         assertEquals(0, messageRepo.sendCalls.size)
+    }
+
+    // ---- 更舊的訊息 ----
+
+    @Test
+    fun loaded_carriesCanLoadOlderAndOlderLoadStatus() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+
+        messageRepo.emitMessages(
+            RoomMessagesState.Loaded(ascending, canLoadOlder = false, olderLoadStatus = OlderLoadStatus.Failed),
+        )
+        advanceUntilIdle()
+
+        assertFalse(viewModel.loaded().canLoadOlder)
+        assertEquals(OlderLoadStatus.Failed, viewModel.loaded().olderLoadStatus)
+
+        messageRepo.emitMessages(
+            RoomMessagesState.Loaded(ascending, canLoadOlder = true, olderLoadStatus = OlderLoadStatus.Loading),
+        )
+        advanceUntilIdle()
+
+        assertTrue(viewModel.loaded().canLoadOlder)
+        assertEquals(OlderLoadStatus.Loading, viewModel.loaded().olderLoadStatus)
+    }
+
+    @Test
+    fun loadOlderAndReturnToNewest_reachTheRepositoryInOrder() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+
+        viewModel.loadOlder()
+        viewModel.returnToNewest()
+        runCurrent()
+
+        assertEquals(
+            listOf(1 to RoomMessagesCommand.LoadOlder, 1 to RoomMessagesCommand.ReturnToNewest),
+            messageRepo.receivedCommands,
+        )
+    }
+
+    // 帳號改變會重新訂閱 roomMessages：之後的指令只有新的訂閱收到
+    @Test
+    fun commands_afterAccountChange_goToTheNewSubscriptionOnly() = runTest(mainDispatcherRule.testDispatcher) {
+        val viewModel = loadedViewModel()
+        userRepo.current.value = AccountState.LoggedIn(user)
+        advanceUntilIdle()
+        assertEquals(2, messageRepo.roomMessagesCalls.size)
+
+        viewModel.loadOlder()
+        runCurrent()
+
+        assertEquals(listOf(2 to RoomMessagesCommand.LoadOlder), messageRepo.receivedCommands)
     }
 
     // ---- launchQueue（要飛的即時訊息）----

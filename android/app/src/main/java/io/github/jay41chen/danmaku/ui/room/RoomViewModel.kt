@@ -7,6 +7,7 @@ import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.jay41chen.danmaku.domain.model.PendingSend
+import io.github.jay41chen.danmaku.domain.model.RoomMessagesCommand
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import io.github.jay41chen.danmaku.domain.model.RoomResult
 import io.github.jay41chen.danmaku.domain.model.userId
@@ -19,6 +20,7 @@ import io.github.jay41chen.danmaku.domain.usecase.ResendMessageUseCase
 import io.github.jay41chen.danmaku.domain.usecase.SendMessageUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -26,12 +28,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -58,6 +60,10 @@ class RoomViewModel @AssistedInject constructor(
 
     // 每按一次有效的重新載入就 +1，內容用 flatMapLatest 跟著它重新載入
     private val reloadTrigger = MutableStateFlow(0)
+
+    // 給訊息 list 的指令。用 Channel：帳號改變時 roomMessages 重新訂閱，新的訂閱接著收，
+    // 沒有人在收的空檔送出的指令會留著，不會掉
+    private val roomMessagesCommands = Channel<RoomMessagesCommand>(Channel.UNLIMITED)
 
     // 整個畫面的唯一狀態來源：只經 dispatch → reduceRoom 改，不直接寫
     private val _state = MutableStateFlow(RoomUiState())
@@ -132,6 +138,20 @@ class RoomViewModel @AssistedInject constructor(
     }
 
     /**
+     * 畫面需要更舊的訊息時呼叫（捲到最舊那端附近，或使用者在失敗列按重試）。
+     */
+    fun loadOlder() {
+        dispatch(RoomMsg.LoadOlderRequested)
+    }
+
+    /**
+     * 使用者離開過最新一則附近之後又回來時呼叫。
+     */
+    fun returnToNewest() {
+        dispatch(RoomMsg.ReturnToNewestRequested)
+    }
+
+    /**
      * 把一個事件交給 reduceRoom 算出新狀態，並執行它要求的命令。
      *
      * @param msg 收到的事件。
@@ -164,6 +184,13 @@ class RoomViewModel @AssistedInject constructor(
                         command.key
                     )
                 }
+
+                // Channel 容量無上限，trySend 一定成功
+                RoomCommand.LoadOlder ->
+                    roomMessagesCommands.trySend(RoomMessagesCommand.LoadOlder)
+
+                RoomCommand.ReturnToNewest ->
+                    roomMessagesCommands.trySend(RoomMessagesCommand.ReturnToNewest)
 
                 RoomCommand.Reload -> reloadTrigger.update { it + 1 }
             }
@@ -210,8 +237,7 @@ class RoomViewModel @AssistedInject constructor(
         combine(
             flow { emit(getRoom.run(publicId)) },
             // 放在 combine 之前：combine 在房間資料回來前只留最新一次 emission，放後面會漏掉中間的 Launch
-            // commands 暫時是空的：「往上捲載入更舊訊息」的 UI 還沒做
-            flow2 = observeRoomMessages.run(publicId, commands = emptyFlow())
+            flow2 = observeRoomMessages.run(publicId, commands = roomMessagesCommands.receiveAsFlow())
                 .onEach { result ->
                     // effects 是 List，整包一次交給 reducer（它會逐個處理）
                     if (result is RoomMessagesState.Loaded && result.effects.isNotEmpty()) {
@@ -229,7 +255,9 @@ class RoomViewModel @AssistedInject constructor(
         roomResult is RoomResult.Success && messagesState is RoomMessagesState.Loaded ->
             RoomContent.Loaded(
                 detail = roomResult.detail,
-                messages = messagesState.messages
+                messages = messagesState.messages,
+                canLoadOlder = messagesState.canLoadOlder,
+                olderLoadStatus = messagesState.olderLoadStatus,
             )
 
         // NotFound 先於 Error：只要有一邊確定房間不存在，重新載入也沒用，直接顯示找不到

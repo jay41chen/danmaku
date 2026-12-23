@@ -23,15 +23,16 @@ internal sealed interface MessageEvent {
     // 這個使用者在這間房被封鎖了：要把他的訊息從 list 移除
     data class UserHidden(val userId: Long) : MessageEvent
 
-    // 開始抓更舊的一頁（request 還沒回來）
-    data object OlderLoadStarted : MessageEvent
+    // 畫面要更舊的一頁；要不要發 request、從哪裡往前抓，由 reducer 決定
+    data object OlderRequested : MessageEvent
 
-    // 抓更舊的一頁失敗（重試用完或不重試的失敗）
-    data object OlderLoadFailed : MessageEvent
+    // 抓更舊的一頁失敗（重試用完或不重試的失敗）；beforeId = 那次 request 帶的 id
+    data class OlderLoadFailed(val beforeId: Long) : MessageEvent
 
     // 往上捲抓到了更舊的一頁；messages 是 server 回傳的原始內容（新的在前，還沒濾掉被隱藏者）
-    // hasOlder：server 上有沒有比這一頁更舊的訊息
-    data class OlderLoaded(val messages: List<Message>, val hasOlder: Boolean) : MessageEvent
+    // hasOlder：server 上有沒有比這一頁更舊的訊息；beforeId = 那次 request 帶的 id
+    data class OlderLoaded(val beforeId: Long, val messages: List<Message>, val hasOlder: Boolean) :
+        MessageEvent
 
     // 使用者回到了最新一則
     data object ReturnedToNewest : MessageEvent
@@ -51,6 +52,10 @@ internal data class MessageListState(
     val hasOlder: Boolean = true,
     // 「抓更舊一頁」的 request 目前的狀態
     val olderLoadStatus: OlderLoadStatus = OlderLoadStatus.Idle,
+    // 下一頁更舊的訊息要從這個 id 往前抓：從 server 拿到過、濾掉被隱藏者之前的最小 id；被上限裁掉訊息時改成留下的最舊那則
+    val oldestFetchedId: Long? = null,
+    // 正在等的那一頁 request 帶的 beforeId；只有 olderLoadStatus 是 Loading 時不是 null
+    val awaitedBeforeId: Long? = null,
 ) {
     companion object {
         val Initial = MessageListState(null, emptySet(), emptyList())
@@ -61,6 +66,8 @@ internal data class MessageListState(
 internal data class MessageUpdate(
     val state: MessageListState,
     val effects: List<DanmakuEffect>,
+    // 這個事件要求去抓的那一頁（抓比這個 id 舊的）；null = 不用抓。和 effects 一樣只屬於這一次，不放進 state
+    val fetchBeforeId: Long? = null,
 )
 
 /**
@@ -69,7 +76,7 @@ internal data class MessageUpdate(
  * @param previous 上一次的回傳值；[MessageListState.Initial] 代表什麼都還沒收到。
  * @param event 這次收到的事件；只會是這間房的（依房間過濾是呼叫端的工作，這裡不看 [MessageEvent.Sent.publicId]）。
  * @param selfId 目前使用者的 user id；null = 訪客或還不知道。
- * @return 新的狀態＋這個事件的 effects；其中 state.result 為 null 代表還沒有東西可以顯示（呼叫端會濾掉）。
+ * @return 新的狀態＋這個事件的 effects＋要抓的那一頁（[MessageUpdate.fetchBeforeId]，null = 不用抓）；其中 state.result 為 null 代表還沒有東西可以顯示（呼叫端會濾掉）。
  * @see ApplyMessageEventTest 各種情況的輸入和輸出範例
  */
 internal fun applyMessageEvent(
@@ -110,10 +117,22 @@ internal fun applyMessageEvent(
                 keepsOlderThanPage -> previous.hasOlder
                 else -> true
             }
+            // 同一個判斷：list 留著更舊的訊息時，往前抓的起點不能退回這一頁
+            val oldestFetchedId = if (keepsOlderThanPage) {
+                previous.oldestFetchedId ?: pageOldestId
+            } else {
+                pageOldestId
+            }
 
             MessageUpdate(
                 // buffered 已併進 list，清空
-                state = withTrimmedMessages(previous, merged, previous.limit, hasOlder)
+                state = withTrimmedMessages(
+                    previous,
+                    merged,
+                    previous.limit,
+                    hasOlder,
+                    oldestFetchedId
+                )
                     .copy(buffered = emptyList()),
                 effects = emptyList(),
             )
@@ -143,35 +162,87 @@ internal fun applyMessageEvent(
             )
         }
 
-        // 上限在 request 發出時就放寬：抓的期間來的新訊息若把最舊那則（游標）擠掉，回來的舊頁和 list 之間會少一則
-        MessageEvent.OlderLoadStarted -> if (displayedMessages == null) {
+        MessageEvent.OlderRequested -> requestOlder(previous, displayedMessages)
+
+        is MessageEvent.OlderLoadFailed -> if (
+            displayedMessages == null || event.beforeId != previous.awaitedBeforeId
+        ) {
             MessageUpdate(previous, emptyList())
         } else {
-            val loading = previous.copy(olderLoadStatus = OlderLoadStatus.Loading)
-            val newState = withTrimmedMessages(loading, displayedMessages, MAX_MESSAGES_WITH_OLDER, previous.hasOlder)
+            val failed = previous.copy(
+                olderLoadStatus = OlderLoadStatus.Failed,
+                awaitedBeforeId = null
+            )
+            val newState =
+                withTrimmedMessages(failed, displayedMessages, previous.limit, previous.hasOlder)
             MessageUpdate(newState, emptyList())
         }
 
-        MessageEvent.OlderLoadFailed -> if (displayedMessages == null) {
+        // 不是正在等的那一頁（例如回到最新之後才到）就不理
+        is MessageEvent.OlderLoaded -> if (
+            displayedMessages == null || event.beforeId != previous.awaitedBeforeId
+        ) {
             MessageUpdate(previous, emptyList())
         } else {
-            val failed = previous.copy(olderLoadStatus = OlderLoadStatus.Failed)
-            val newState = withTrimmedMessages(failed, displayedMessages, previous.limit, previous.hasOlder)
-            MessageUpdate(newState, emptyList())
+            val done =
+                previous.copy(olderLoadStatus = OlderLoadStatus.Idle, awaitedBeforeId = null)
+            if (event.beforeId == previous.oldestFetchedId) {
+                addOlderMessages(done, displayedMessages, event.messages, event.hasOlder)
+            } else {
+                // 等的期間起點移動了（被上限裁掉、或重抓歷史）：這一頁和 list 可能接不起來，丟掉；
+                // 狀態回 Idle，畫面會再要一次
+                val newState =
+                    withTrimmedMessages(done, displayedMessages, previous.limit, previous.hasOlder)
+                MessageUpdate(newState, emptyList())
+            }
         }
-
-        is MessageEvent.OlderLoaded -> addOlderMessages(
-            previous.copy(olderLoadStatus = OlderLoadStatus.Idle),
-            displayedMessages,
-            event.messages,
-            event.hasOlder
-        )
 
         MessageEvent.ReturnedToNewest -> returnToNewest(
-            previous.copy(olderLoadStatus = OlderLoadStatus.Idle),
+            previous.copy(olderLoadStatus = OlderLoadStatus.Idle, awaitedBeforeId = null),
             displayedMessages,
         )
     }
+}
+
+/**
+ * 畫面要更舊的一頁時，決定要不要抓、從哪個 id 往前抓。
+ *
+ * @param previous 上一次的狀態。
+ * @param displayedMessages 目前畫面上的訊息；null = 還沒有 list。
+ * @return 新的狀態；要抓的話 [MessageUpdate.fetchBeforeId] 是這次 request 要帶的 beforeId。
+ */
+private fun requestOlder(
+    previous: MessageListState,
+    displayedMessages: List<Message>?,
+): MessageUpdate {
+    val loaded = previous.result as? RoomMessagesState.Loaded
+    // 只擋 Loading 不擋 Failed：按「重試」也會走到這裡
+    if (displayedMessages == null
+        || previous.olderLoadStatus == OlderLoadStatus.Loading
+        || previous.oldestFetchedId == null
+        || loaded?.canLoadOlder != true
+    ) {
+        return MessageUpdate(state = previous, effects = emptyList())
+    }
+    // 記下正在等哪一頁：結果回來時靠它認，不是在等的就不理（例如已經回到最新）
+    val waiting = previous.copy(
+        olderLoadStatus = OlderLoadStatus.Loading,
+        awaitedBeforeId = previous.oldestFetchedId,
+    )
+    // 上限現在就放寬，不等結果回來：等的時候進來的新訊息會把最舊那則擠掉，舊的一頁接上來就少了那幾則
+    val newState = withTrimmedMessages(
+        previous = waiting,
+        untrimmedMessages = displayedMessages,
+        limit = MAX_MESSAGES_WITH_OLDER,
+        hasOlderBeforeTrim = previous.hasOlder,
+    )
+
+    return MessageUpdate(
+        state = newState,
+        effects = emptyList(),
+        // 用「拿到哪了」，不用畫面最舊那則：整頁都被濾掉時畫面不會變，會一直拿同一頁
+        fetchBeforeId = previous.oldestFetchedId,
+    )
 }
 
 /**
@@ -229,21 +300,30 @@ private fun addLiveMessage(
  * @param untrimmedMessages 要放進去的訊息，由舊到新；可能超過 [limit] 則。
  * @param limit list 最多保留幾則。
  * @param hasOlderBeforeTrim 丟掉之前，server 上有沒有比 [untrimmedMessages] 更舊的訊息。
- * @return 新的狀態：result 是 Loaded（帶 [previous] 的 olderLoadStatus），state 記著 limit 和 hasOlder。
+ * @param oldestFetchedIdBeforeTrim 沒有丟掉訊息時，下一頁要從哪個 id 往前抓。
+ * @return 新的狀態：result 是 Loaded（帶 [previous] 的 olderLoadStatus），state 記著 limit、hasOlder 和 oldestFetchedId。
  */
 private fun withTrimmedMessages(
     previous: MessageListState,
     untrimmedMessages: List<Message>,
     limit: Int,
     hasOlderBeforeTrim: Boolean,
+    oldestFetchedIdBeforeTrim: Long? = previous.oldestFetchedId,
 ): MessageListState {
     // 這裡丟掉的訊息 server 上還有，所以有丟就一定還有更舊的
     val hasOlderAfterTrim = hasOlderBeforeTrim || untrimmedMessages.size > limit
+    val messages = untrimmedMessages.takeLast(limit)
     return previous.copy(
+        // 丟掉的訊息要能再抓回來，所以起點改成留下的最舊那則
+        oldestFetchedId = if (untrimmedMessages.size > limit) {
+            messages.first().id
+        } else {
+            oldestFetchedIdBeforeTrim
+        },
         result = RoomMessagesState.Loaded(
-            messages = untrimmedMessages.takeLast(limit),
+            messages = messages,
             // 滿到上限就不能再往上接：抓回來的舊頁會立刻被丟掉，然後一直重抓
-            canLoadOlder = hasOlderAfterTrim && untrimmedMessages.size < MAX_MESSAGES_WITH_OLDER,
+            canLoadOlder = hasOlderAfterTrim && messages.size < MAX_MESSAGES_WITH_OLDER,
             olderLoadStatus = previous.olderLoadStatus,
         ),
         limit = limit,
@@ -280,6 +360,8 @@ private fun addOlderMessages(
         // 上限放寬，不然剛接上的舊訊息會馬上被丟掉
         limit = MAX_MESSAGES_WITH_OLDER,
         hasOlderBeforeTrim = hasOlderThanPage,
+        // 用濾掉被隱藏者之前的那一頁：整頁都被濾掉時起點也要前進，不然會一直抓同一頁
+        oldestFetchedIdBeforeTrim = olderPage.minOfOrNull { it.id } ?: previous.oldestFetchedId,
     )
     return MessageUpdate(state = newState, effects = emptyList())
 }

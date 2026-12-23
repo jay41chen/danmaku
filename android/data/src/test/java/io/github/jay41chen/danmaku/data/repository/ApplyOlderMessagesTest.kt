@@ -5,6 +5,7 @@ import io.github.jay41chen.danmaku.domain.model.DanmakuEffect
 import io.github.jay41chen.danmaku.domain.model.Message
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 // 載入更舊訊息與回到最新一則的規格；applyMessageEvent 見 MessageListReducer.kt
@@ -15,8 +16,8 @@ class ApplyOlderMessagesTest {
     private fun msgs(ids: LongRange, userId: Long = 1) = ids.map { msg(it, userId) }
 
     // server 的一頁：新的在前
-    private fun olderLoaded(ids: LongRange, hasOlder: Boolean = true) =
-        MessageEvent.OlderLoaded(msgs(ids).reversed(), hasOlder)
+    private fun olderLoaded(beforeId: Long, ids: LongRange, userId: Long = 1) =
+        MessageEvent.OlderLoaded(beforeId, msgs(ids, userId).reversed(), hasOlder = true)
 
     private fun historyLoaded(ids: LongRange, hasOlder: Boolean = true) =
         MessageEvent.HistoryLoaded(msgs(ids).reversed(), hasOlder)
@@ -32,7 +33,23 @@ class ApplyOlderMessagesTest {
         buffered = emptyList(),
         limit = limit,
         hasOlder = hasOlder,
+        oldestFetchedId = ids.firstOrNull(),
     )
+
+    // 正在等起點那一頁的狀態；直接組出來，收到舊頁的規則不必透過 OlderRequested 測
+    private fun waiting(state: MessageListState) = state.copy(
+        result = loadedOf(state).copy(olderLoadStatus = OlderLoadStatus.Loading),
+        limit = MAX_MESSAGES_WITH_OLDER,
+        olderLoadStatus = OlderLoadStatus.Loading,
+        awaitedBeforeId = state.oldestFetchedId,
+    )
+
+    // 等的那一頁回來了；page 是新的在前
+    private fun applyPage(previous: MessageListState, page: List<Message>, hasOlder: Boolean = true) =
+        apply(waiting(previous), MessageEvent.OlderLoaded(previous.oldestFetchedId!!, page, hasOlder))
+
+    private fun applyPage(previous: MessageListState, ids: LongRange, hasOlder: Boolean = true) =
+        applyPage(previous, msgs(ids).reversed(), hasOlder)
 
     private fun apply(previous: MessageListState, event: MessageEvent) =
         applyMessageEvent(previous, event, null).state
@@ -50,7 +67,7 @@ class ApplyOlderMessagesTest {
     // 更舊的一頁接在下面，上限變成 2000
     @Test
     fun olderLoaded_addedBelowCurrentList() {
-        val state = apply(stateOf(1001L..1500L), olderLoaded(901L..1000L))
+        val state = applyPage(stateOf(1001L..1500L), 901L..1000L)
 
         assertEquals((901L..1500L).toList(), idsOf(state))
         assertEquals(600, idsOf(state).size)
@@ -60,7 +77,7 @@ class ApplyOlderMessagesTest {
     // server 說沒有更舊的了
     @Test
     fun olderLoaded_eventHasNoOlder_isFalse() {
-        val state = apply(stateOf(41L..140L), olderLoaded(1L..40L, hasOlder = false))
+        val state = applyPage(stateOf(41L..140L), 1L..40L, hasOlder = false)
 
         assertEquals((1L..140L).toList(), idsOf(state))
         assertHasOlder(false, state)
@@ -69,7 +86,7 @@ class ApplyOlderMessagesTest {
     // server 說還有更舊的
     @Test
     fun olderLoaded_eventHasOlder_isTrue() {
-        val state = apply(stateOf(201L..300L, hasOlder = false), olderLoaded(101L..200L, hasOlder = true))
+        val state = applyPage(stateOf(201L..300L, hasOlder = false), 101L..200L)
 
         assertEquals((101L..300L).toList(), idsOf(state))
         assertHasOlder(true, state)
@@ -79,9 +96,9 @@ class ApplyOlderMessagesTest {
     @Test
     fun olderLoaded_hiddenUsersRemovedFromPage_keepsEventHasOlder() {
         val page = msgs(101L..150L, userId = 42) + msgs(151L..200L)
-        val state = apply(
+        val state = applyPage(
             stateOf(201L..300L, hasOlder = false, hiddenUserIds = setOf(42L)),
-            MessageEvent.OlderLoaded(page.reversed(), hasOlder = true),
+            page.reversed(),
         )
 
         assertEquals((151L..300L).toList(), idsOf(state))
@@ -92,10 +109,7 @@ class ApplyOlderMessagesTest {
     @Test
     fun olderLoaded_hiddenUsersMessagesNotAdded() {
         val page = listOf(msg(3), msg(2, 42), msg(1))
-        val state = apply(
-            stateOf(4L..5L, hiddenUserIds = setOf(42L)),
-            MessageEvent.OlderLoaded(page, hasOlder = true),
-        )
+        val state = applyPage(stateOf(4L..5L, hiddenUserIds = setOf(42L)), page)
 
         assertEquals(listOf(1L, 3L, 4L, 5L), idsOf(state))
         assertEquals(setOf(42L), state.hiddenUserIds)
@@ -104,7 +118,7 @@ class ApplyOlderMessagesTest {
     // 和目前 list 重疊的訊息只留一份
     @Test
     fun olderLoaded_duplicateIds_keptOnce() {
-        val state = apply(stateOf(5L..8L), olderLoaded(3L..6L))
+        val state = applyPage(stateOf(5L..8L), 3L..6L)
 
         assertEquals((3L..8L).toList(), idsOf(state))
     }
@@ -112,13 +126,13 @@ class ApplyOlderMessagesTest {
     // 還沒有 list 時，舊頁不理它
     @Test
     fun olderLoaded_beforeAnyList_unchanged() {
-        assertEquals(MessageListState.Initial, apply(MessageListState.Initial, olderLoaded(1L..3L)))
+        assertEquals(MessageListState.Initial, apply(MessageListState.Initial, olderLoaded(4, 1L..3L)))
     }
 
     // 舊訊息不發彈幕
     @Test
     fun olderLoaded_hasNoEffects() {
-        val update = applyMessageEvent(stateOf(4L..5L), olderLoaded(1L..3L), null)
+        val update = applyMessageEvent(waiting(stateOf(4L..5L)), olderLoaded(4, 1L..3L), null)
 
         assertEquals((1L..5L).toList(), idsOf(update.state))
         assertEquals(emptyList<DanmakuEffect>(), update.effects)
@@ -127,7 +141,7 @@ class ApplyOlderMessagesTest {
     // 上限 2000 的期間來了新訊息，最舊的要留著
     @Test
     fun receivedAfterOlderLoaded_keepsOldest() {
-        val older = apply(stateOf(1001L..1500L), olderLoaded(901L..1000L))
+        val older = applyPage(stateOf(1001L..1500L), 901L..1000L)
 
         val state = apply(older, MessageEvent.Received(msg(1501)))
 
@@ -137,7 +151,7 @@ class ApplyOlderMessagesTest {
     // 上限 2000 的期間重抓歷史，已載入的舊訊息要留著
     @Test
     fun historyLoadedAfterOlderLoaded_keepsOlder() {
-        val older = apply(stateOf(1001L..1500L), olderLoaded(901L..1000L))
+        val older = applyPage(stateOf(1001L..1500L), 901L..1000L)
 
         val state = apply(older, historyLoaded(1401L..1500L))
 
@@ -225,8 +239,8 @@ class ApplyOlderMessagesTest {
 
     // 開始抓：Loading、上限放寬，list 不變
     @Test
-    fun olderLoadStarted_loadingAndLimitRaised() {
-        val state = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+    fun olderRequested_loadingAndLimitRaised() {
+        val state = apply(stateOf(1001L..1500L), MessageEvent.OlderRequested)
 
         assertEquals(OlderLoadStatus.Loading, statusOf(state))
         assertEquals(MAX_MESSAGES_WITH_OLDER, state.limit)
@@ -236,10 +250,10 @@ class ApplyOlderMessagesTest {
     // 抓的期間來了新訊息：游標那則不能被擠掉，舊頁回來後中間沒有缺
     @Test
     fun receivedDuringOlderLoad_noGapAfterPageArrives() {
-        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderRequested)
         val received = apply(loading, MessageEvent.Received(msg(1501)))
 
-        val state = apply(received, olderLoaded(901L..1000L))
+        val state = apply(received, olderLoaded(1001, 901L..1000L))
 
         assertEquals((901L..1501L).toList(), idsOf(state))
         assertEquals(OlderLoadStatus.Idle, statusOf(state))
@@ -247,9 +261,9 @@ class ApplyOlderMessagesTest {
 
     @Test
     fun olderLoadFailed_statusFailed_listUntouched() {
-        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderRequested)
 
-        val state = apply(loading, MessageEvent.OlderLoadFailed)
+        val state = apply(loading, MessageEvent.OlderLoadFailed(1001))
 
         assertEquals(OlderLoadStatus.Failed, statusOf(state))
         assertEquals((1001L..1500L).toList(), idsOf(state))
@@ -258,7 +272,7 @@ class ApplyOlderMessagesTest {
 
     @Test
     fun returnedToNewest_statusIdle() {
-        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderRequested)
 
         val state = apply(loading, MessageEvent.ReturnedToNewest)
 
@@ -269,7 +283,7 @@ class ApplyOlderMessagesTest {
     // 其他事件不動 olderLoadStatus
     @Test
     fun olderLoadStatus_survivesLiveHiddenAndRefetch() {
-        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderLoadStarted)
+        val loading = apply(stateOf(1001L..1500L), MessageEvent.OlderRequested)
 
         listOf(
             MessageEvent.Received(msg(1501)),
@@ -282,18 +296,196 @@ class ApplyOlderMessagesTest {
     }
 
     @Test
-    fun olderLoadStartedAndFailed_beforeAnyList_unchanged() {
-        assertEquals(MessageListState.Initial, apply(MessageListState.Initial, MessageEvent.OlderLoadStarted))
-        assertEquals(MessageListState.Initial, apply(MessageListState.Initial, MessageEvent.OlderLoadFailed))
+    fun olderRequestedAndFailed_beforeAnyList_unchanged() {
+        assertEquals(MessageListState.Initial, apply(MessageListState.Initial, MessageEvent.OlderRequested))
+        assertEquals(MessageListState.Initial, apply(MessageListState.Initial, MessageEvent.OlderLoadFailed(1)))
     }
 
     // list 滿到 MAX_MESSAGES_WITH_OLDER：server 還有，但不能再載入
     @Test
     fun atCap_cannotLoadOlder_butStateKeepsHasOlder() {
-        val state = apply(stateOf(1001L..2900L), olderLoaded(901L..1000L))
+        val state = applyPage(stateOf(1001L..2900L), 901L..1000L)
 
         assertEquals(MAX_MESSAGES_WITH_OLDER, idsOf(state).size)
         assertEquals(false, loadedOf(state).canLoadOlder)
         assertEquals(true, state.hasOlder)
+    }
+
+    // ---- 要不要抓、從哪裡往前抓 ----
+
+    private fun request(state: MessageListState) = applyMessageEvent(state, MessageEvent.OlderRequested, null)
+
+    private fun applyAll(start: MessageListState, vararg events: MessageEvent) =
+        events.fold(start) { state, event -> apply(state, event) }
+
+    private fun assertNothingToFetch(state: MessageListState) {
+        val update = request(state)
+
+        assertEquals(state, update.state)
+        assertNull(update.fetchBeforeId)
+    }
+
+    @Test
+    fun olderRequested_idle_fetchesBeforeCursor() {
+        val update = request(stateOf(901L..1000L))
+
+        assertEquals(901L, update.fetchBeforeId)
+        assertEquals(901L, update.state.awaitedBeforeId)
+        assertEquals(OlderLoadStatus.Loading, update.state.olderLoadStatus)
+        assertEquals(OlderLoadStatus.Loading, statusOf(update.state))
+    }
+
+    @Test
+    fun olderRequested_failed_fetchesAgain() {
+        val failed = applyAll(stateOf(901L..1000L), MessageEvent.OlderRequested, MessageEvent.OlderLoadFailed(901))
+        assertEquals(OlderLoadStatus.Failed, statusOf(failed))
+
+        val update = request(failed)
+
+        assertEquals(901L, update.fetchBeforeId)
+        assertEquals(OlderLoadStatus.Loading, statusOf(update.state))
+    }
+
+    @Test
+    fun olderRequested_noList_nothingToFetch() {
+        assertNothingToFetch(MessageListState.Initial)
+        assertNothingToFetch(MessageListState(RoomMessagesState.NotFound, emptySet(), emptyList()))
+    }
+
+    @Test
+    fun olderRequested_cannotLoadOlder_nothingToFetch() {
+        assertNothingToFetch(stateOf(901L..1000L, hasOlder = false))
+    }
+
+    @Test
+    fun olderRequested_noCursor_nothingToFetch() {
+        assertNothingToFetch(stateOf(901L..1000L).copy(oldestFetchedId = null))
+    }
+
+    @Test
+    fun olderRequested_alreadyLoading_nothingToFetch() {
+        val loading = request(stateOf(901L..1000L))
+        assertEquals(901L, loading.fetchBeforeId)
+
+        assertNothingToFetch(loading.state)
+    }
+
+    @Test
+    fun olderPageFullyFiltered_cursorStillMovesBack() {
+        val state = applyAll(
+            stateOf(901L..1000L, hiddenUserIds = setOf(2L)),
+            MessageEvent.OlderRequested,
+            olderLoaded(901, 801L..900L, userId = 2),
+        )
+
+        assertEquals((901L..1000L).toList(), idsOf(state))
+        assertEquals(801L, request(state).fetchBeforeId)
+    }
+
+    @Test
+    fun hiddenUsersMessagesRemoved_cursorUnchanged() {
+        val state = apply(stateOf(901L..1000L), MessageEvent.UserHidden(1))
+
+        assertEquals(901L, state.oldestFetchedId)
+    }
+
+    @Test
+    fun trimmedByLiveMessage_cursorIsOldestKept() {
+        val state = apply(stateOf(501L..1000L), MessageEvent.Received(msg(1001)))
+
+        assertEquals(502L, state.oldestFetchedId)
+    }
+
+    @Test
+    fun refetch_listKeepsOlderMessages_cursorKept() {
+        val state = apply(stateOf(901L..1000L), historyLoaded(951L..1050L))
+
+        assertEquals(901L, state.oldestFetchedId)
+    }
+
+    @Test
+    fun returnedToNewest_fromFullList_canLoadOlderAgain() {
+        val full = applyPage(stateOf(101L..2000L), 1L..100L)
+        assertEquals(false, loadedOf(full).canLoadOlder)
+
+        val state = apply(full, MessageEvent.ReturnedToNewest)
+
+        assertEquals(true, loadedOf(state).canLoadOlder)
+        assertEquals(1501L, state.oldestFetchedId)
+    }
+
+    @Test
+    fun olderResultAfterReturnedToNewest_ignored() {
+        val returned = apply(waiting(stateOf(901L..1000L)), MessageEvent.ReturnedToNewest)
+        assertNull(returned.awaitedBeforeId)
+
+        assertEquals(returned, apply(returned, olderLoaded(901, 801L..900L)))
+        assertEquals(returned, apply(returned, MessageEvent.OlderLoadFailed(901)))
+    }
+
+    @Test
+    fun olderResultForAnotherId_leavesLoading() {
+        val loading = waiting(stateOf(901L..1000L))
+
+        assertEquals(loading, apply(loading, olderLoaded(801, 701L..800L)))
+        assertEquals(loading, apply(loading, MessageEvent.OlderLoadFailed(801)))
+    }
+
+    // 等的期間超過 2000 則、起點 901 被裁掉：那一頁丟掉、回 Idle。list 是滿的所以暫時不能再抓，有空位後從新起點抓
+    @Test
+    fun trimmedWhileWaiting_pageDroppedAndIdle_thenFetchFromNewCursor() {
+        val state = applyAll(
+            stateOf(901L..2899L, limit = MAX_MESSAGES_WITH_OLDER),
+            MessageEvent.OlderRequested,
+            MessageEvent.Received(msg(2900)),
+            MessageEvent.Received(msg(2901)),
+            olderLoaded(901, 801L..900L),
+        )
+
+        assertEquals((902L..2901L).toList(), idsOf(state))
+        assertEquals(OlderLoadStatus.Idle, statusOf(state))
+        assertNull(state.awaitedBeforeId)
+        assertEquals(false, loadedOf(state).canLoadOlder)
+
+        // 進來一則 9 號的訊息（再裁掉最舊的一則）後封鎖他，list 空出位置
+        val withRoom = applyAll(state, MessageEvent.Received(msg(2902, userId = 9)), MessageEvent.UserHidden(9))
+
+        assertEquals(903L, request(withRoom).fetchBeforeId)
+    }
+
+    // 901 的作者被封鎖後重抓：起點變 902；before=901 那一頁回來就丟掉，下一次從 902 抓
+    @Test
+    fun refetchAfterHiddenAuthorWhileWaiting_pageDroppedAndIdle_thenFetchFromNewCursor() {
+        val start = stateOf(901L..1000L).let {
+            it.copy(result = RoomMessagesState.Loaded(listOf(msg(901, userId = 2)) + msgs(902L..1000L)))
+        }
+        val state = applyAll(
+            start,
+            MessageEvent.OlderRequested,
+            MessageEvent.UserHidden(2),
+            historyLoaded(902L..1001L),
+            olderLoaded(901, 801L..900L),
+        )
+
+        assertEquals((902L..1001L).toList(), idsOf(state))
+        assertEquals(OlderLoadStatus.Idle, statusOf(state))
+        assertNull(state.awaitedBeforeId)
+        assertEquals(902L, request(state).fetchBeforeId)
+    }
+
+    // 等的期間 1 號被封鎖（list 清空），重抓回來的整頁也都是他的：起點移到那一頁最小的 id；失敗還是算 Failed
+    @Test
+    fun olderFailedAfterCursorMoved_isFailed() {
+        val moved = applyAll(
+            waiting(stateOf(901L..1000L)),
+            MessageEvent.UserHidden(1),
+            historyLoaded(1101L..1200L),
+        )
+        assertEquals(1101L, moved.oldestFetchedId)
+
+        val failed = apply(moved, MessageEvent.OlderLoadFailed(901))
+
+        assertEquals(OlderLoadStatus.Failed, statusOf(failed))
+        assertNull(failed.awaitedBeforeId)
     }
 }

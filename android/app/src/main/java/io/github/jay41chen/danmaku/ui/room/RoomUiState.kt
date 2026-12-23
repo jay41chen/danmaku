@@ -1,6 +1,7 @@
 package io.github.jay41chen.danmaku.ui.room
 
 import io.github.jay41chen.danmaku.domain.model.Message
+import io.github.jay41chen.danmaku.domain.model.OlderLoadStatus
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.RoomDetail
@@ -56,7 +57,13 @@ data class RoomUiState(
 // 房間內容的載入狀態；messages 依 id 由小到大（由 repository 排好）
 sealed interface RoomContent {
     data object Loading : RoomContent
-    data class Loaded(val detail: RoomDetail, val messages: List<Message>) : RoomContent
+    // canLoadOlder、olderLoadStatus 原樣來自 RoomMessagesState.Loaded
+    data class Loaded(
+        val detail: RoomDetail,
+        val messages: List<Message>,
+        val canLoadOlder: Boolean = false,
+        val olderLoadStatus: OlderLoadStatus = OlderLoadStatus.Idle,
+    ) : RoomContent
     data object NotFound : RoomContent
     data object Error : RoomContent
 }
