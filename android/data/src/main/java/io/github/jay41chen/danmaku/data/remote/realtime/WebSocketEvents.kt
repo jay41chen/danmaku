@@ -16,6 +16,9 @@ internal sealed interface SocketEvent {
     data class Opened(val socket: WebSocket) : SocketEvent
 
     data class TextReceived(val text: String) : SocketEvent
+
+    // server 關閉連線；code 是 close frame 帶的狀態碼（沒帶時是 1005）
+    data class Closed(val code: Int) : SocketEvent
 }
 
 /**
@@ -23,7 +26,7 @@ internal sealed interface SocketEvent {
  *
  * @param request 連線用的 request（URL 指向 server 的 /ws）。
  * @return 先 emit [SocketEvent.Opened]，之後每收到一則文字訊息 emit 一個 [SocketEvent.TextReceived]（依到達順序）。
- *   server 主動關閉連線時正常結束；連線失敗或中斷時以該 Throwable 結束；collector 取消時以 1000 關閉連線。
+ *   server 主動關閉連線時，最後 emit 一個 [SocketEvent.Closed]（帶 close code）後正常結束；連線失敗或中斷時以該 Throwable 結束；collector 取消時以 1000 關閉連線。
  */
 internal fun OkHttpClient.webSocketEvents(request: Request): Flow<SocketEvent> {
     val callbackFlow = callbackFlow {
@@ -45,6 +48,8 @@ internal fun OkHttpClient.webSocketEvents(request: Request): Flow<SocketEvent> {
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                // 先送出 code 再關 channel，順序反過來這個事件會送不出去
+                trySendBlocking(SocketEvent.Closed(code))
                 // 關掉 channel = flow 正常結束；寫 this@callbackFlow 是為了跟 WebSocket.close 分清楚
                 this@callbackFlow.close()
             }

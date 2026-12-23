@@ -118,7 +118,8 @@ internal class RealtimeManager @Inject constructor(
 
     // server 正常關閉連線（close frame）時丟：webSocketEvents 對這種情況是正常結束，要變成例外 connection() 的 retryWhen 才會重連
     // 不是 CancellationException：不然會被當成 collector 取消
-    private class ServerClosed : Exception()
+    // code 是 server 的 close code；null = 沒收到 SocketEvent.Closed
+    private class ServerClosed(val code: Int?) : Exception("server closed the connection, code=$code")
 
     /**
      * 只在前景時開著連線；進背景超過寬限時間才關，回前景再開新的。
@@ -180,9 +181,12 @@ internal class RealtimeManager @Inject constructor(
                     // 登出是正常操作不是失敗：立刻重連、不 backoff、計數不變
                     is ReconnectAsGuest -> {}
                     else -> {
-                        // 預期內的失敗不 log：連線失敗（OkHttp 的 IOException，含非 101 的 upgrade ProtocolException）、server 關閉都是常態，log 會刷屏；
+                        // 連線失敗（OkHttp 的 IOException，含非 101 的 upgrade ProtocolException）是常態，不 log，免得刷屏；
+                        // server 關閉記一行 INFO：每次 backoff 等待最多一行，而且只有 close code 能分辨 server 滿了（1013）和其他關閉；
                         // 其他例外多半是程式 bug，不 log 的話會被無限重試而完全看不到
-                        if (cause !is IOException && cause !is ServerClosed) {
+                        if (cause is ServerClosed) {
+                            Log.i(TAG, "realtime connection closed by server, code=${cause.code}")
+                        } else if (cause !is IOException) {
                             Log.e(TAG, "realtime connection failed unexpectedly", cause)
                         }
                         // 先 delay 再加：第一次失敗等 backoff(0)
@@ -296,6 +300,8 @@ internal class RealtimeManager @Inject constructor(
         // 這條連線自上次 AuthOk 之後是否已經 refresh 過：
         // 要用 AtomicBoolean，因為有兩個 coroutine 會寫它：frame handler（設 true / AuthOk 時設 false），以及 app scope 裡的 refresh coroutine（refresh 失敗時還回額度）
         val refreshedSinceAuthOk = AtomicBoolean(false)
+        // server 關閉時帶的 close code；collect 結束後放進 ServerClosed
+        var closeCode: Int? = null
 
         // 這個 collect 被取消時，callbackFlow 停在 awaitClose 的地方被取消 → 執行 awaitClose 的 lambda → socket.close(1000)（見 WebSocketEvents.kt）
         wsClient.webSocketEvents(request).collect { event ->
@@ -307,6 +313,8 @@ internal class RealtimeManager @Inject constructor(
                 is SocketEvent.Opened -> syncJob = launch {
                     keepInSync(event.socket, socketState, confirmedRoom, rejectedRoom)
                 }
+
+                is SocketEvent.Closed -> closeCode = event.code
 
                 is SocketEvent.TextReceived -> {
                     // 解不出來的 frame 直接略過（絕不能把 token 印出來）
@@ -369,7 +377,7 @@ internal class RealtimeManager @Inject constructor(
         // 讓 connection() 的 retryWhen 看到「這條連線結束了」，而不是上游正常完成
         // 通常 collector 取消時不會跑到這裡：取消會讓上面的 collect 丟 CancellationException，直接跳出 channelFlow；
         // 就算取消剛好發生在 collect 返回之後、這行 throw 之前，retryWhen 第一行的 ensureActive() 會先停下（delay 也會丟 CancellationException），所以一樣不會重連
-        throw ServerClosed()
+        throw ServerClosed(closeCode)
     }
 
     private companion object {

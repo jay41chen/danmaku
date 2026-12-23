@@ -149,6 +149,24 @@ class WebSocketEventsTest {
         }
     }
 
+    // 驗證 server 以 1013 關閉時，最後一個事件是帶 1013 的 Closed，之後 flow 正常結束
+    @Test
+    fun webSocketEvents_serverClosesWith1013_emitsClosedLastAndCompletesNormally() = runBlocking(Dispatchers.IO) {
+        enqueueUpgrade()
+        val collection = collectInBackground(upgradeRequest())
+        try {
+            withTimeout(TIMEOUT_MS) {
+                assertTrue(collection.events.receive() is SocketEvent.Opened)
+                serverSocket.await().close(1013, null)
+                assertNull(collection.outcome.await())
+                assertEquals(SocketEvent.Closed(1013), collection.events.tryReceive().getOrNull())
+                assertNull(collection.events.tryReceive().getOrNull())
+            }
+        } finally {
+            collection.job.cancelAndJoin()
+        }
+    }
+
     // 驗證 server 回 500 而不是升級時，flow 以 IOException 失敗
     @Test
     fun webSocketEvents_upgradeRefused_failsWithIOException() = runBlocking(Dispatchers.IO) {
