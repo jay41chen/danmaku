@@ -37,7 +37,7 @@ client is slow, or when old and new code run at the same time. The non-trivial d
 - **Web client**: room list with the most-watched rooms, live messages with a flying danmaku layer,
   moderation for owners and moderators (ban, appoint moderators), a wake-up screen while the free host starts
 - **Android client**: guest browsing, login with automatic token refresh, several signed-in accounts with switching, room list and room creation, a room
-  page with history, sending and live messages; the connection is open only in the foreground, reconnects
+  page with history (scroll up for older messages), sending and live messages; the connection is open only in the foreground, reconnects
   with backoff and catches up on missed messages
 
 ## Design highlights
@@ -275,7 +275,8 @@ Started 2026-10-08.
   single `Canvas` behind a constant (2026-12-15). The Room screen moved to one state and a pure reducer (MVI,
   2026-12-15). Known-issues cleanup: a login-expired notice and a wake-gate re-check after the app returns from
   the background (2026-12-16). Message sends carry an idempotency key: the server dedupes retries, and Android keeps
-  unsent messages in an outbox where failed ones can be resent or deleted (2026-12-16). Next: a refactor pass.
+  unsent messages in an outbox where failed ones can be resent or deleted (2026-12-16). Scrolling up loads older messages, up to 2,000 in the list
+  (2026-12-23).
 
 Details are in [ROADMAP.md](ROADMAP.md#現況) (in Chinese).
 

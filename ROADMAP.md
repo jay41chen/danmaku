@@ -60,7 +60,7 @@
 ### M12 歷史 API cursor ✅
 
 - [x] server：`?after=<id>`、`?before=<id>`，回應一律由舊到新、最多 100 則；cursor 必須是這間房存在的訊息，否則 `400 invalid_cursor`（2026-12-22，[ADR 0041](docs/design/0041-history-id-cursor.md)）。不需要新 index（`EXPLAIN` 實測）
-- [ ] client 往上捲載入更舊的（web＋Android，用 `before`）：直播彈幕很少往回翻；前端要處理往上插入時固定捲動位置 → 放 Backlog。若之後做回放（彈幕綁影片時間軸），翻頁依據會變成時間點而不是 id，到時再設計
+- [ ] client 往上捲載入更舊的（web＋Android，用 `before`；Android ✅ 2026-12-23，剩 web）：直播彈幕很少往回翻；前端要處理往上插入時固定捲動位置 → 放 Backlog。若之後做回放（彈幕綁影片時間軸），翻頁依據會變成時間點而不是 id，到時再設計
 
 ### M13 resync 後往後補（⛔ 2026-12-22 評估後不做）
 
@@ -405,6 +405,10 @@
   - 彈幕（2026-12-14，B4a Judge 候選，接受）：系統「動畫速度」設定會改變飛行時長，軌道計算固定 8 秒；摺疊機 / 多視窗調整大小且不重建 Activity 時軌道紀錄重設；進房卡頓時軌道模型的起飛時間早於實際，同軌下一則進場可能短暫重疊（web 同）；固定時長模型下長訊息飛很快（100 字約 1.6 秒 / 字，web 同；要改就加速度上限，`canPlace` 跟著改）；過期判斷用牆鐘時間（非單調，手動改時間時可能誤判，影響可忽略）
   - 房間頁 MVI（2026-12-15，Judge，接受）：重試時 reducer 先設 Loading，`flatMapLatest` 下一個回合才取消舊的載入，舊的訊息 Flow 剛好在這一回合 emit 會出現 Loading → Error → Loading 一閃（最終狀態正確）
   - 彈幕 Canvas 版（2026-12-15，B4b Judge，接受；預設仍是 B4a）：舞台寬度在飛行中改變且不重建 Activity（多視窗、摺疊機）時，飛行中的彈幕跟著新寬度跳位、變速（B4a 照原路徑飛完；要修就發射時把寬度存進那一則）；軌道數改變時 `DanmakuLauncher` 跟著重建、`handledIds` 重設，還在佇列裡的已處理項目可能被重判、`onLaunched` 叫兩次（要不重建又改軌道數才會發生）；兩版的發射 effect 重複約 25 行（Canvas 版長期保留才抽共用）；Stroke 框線比 `border()` 外凸約 0.5dp
+  - 往上捲載入舊訊息（2026-12-23，Judge，接受）：
+    - 換帳號或登入過期重新訂閱後，歷史還沒回來就捲到頂，那次要求會被忽略；新 list 剛好和舊的一樣長時畫面不會再要一次，停在頂端不載入，往下捲一點再捲回來就好（D59 A 不修；要修的話：reducer 記下「有人要過」，歷史回來就去拿，並想清楚何時清掉）
+    - 整頁都被濾掉、而且回應快到畫面沒看到「載入中」時，要再捲一下才拿下一頁；畫面上一則訊息都沒有時不會自動拿
+    - 在底部附近捲動中收到的那則不補捲，等下一則才跟上（D57 A，常見聊天 app 也這樣）
 
 ## Backlog
 
@@ -412,7 +416,7 @@
 
 - [x] web 送訊息帶 `Idempotency-Key`（2026-12-16，POST idempotency key 任務只做 server＋Android；✅ 2026-12-18，[ADR 0037](docs/design/0037-post-idempotency-key-and-android-outbox.md)「Web client」）：Composer 記住上一次沒成功的 `{content, key}`，內容沒改就沿用 key、成功才清掉；不自動重送；`crypto.randomUUID`，非 secure context 用 `getRandomValues` 組 v4。E2E：兩次成功不同 key；回應被丟掉後再按送出 → 同 key、同 id、重新整理後只有一則。已知：離開房間或重新整理後 key 就忘了，這時重送可能重複
 - [ ] 歷史 cursor 檢查不看 shadow ban（2026-12-22，M12 Judge 觀察，D9）：`MessageInRoom` 只查訊息在不在這間房；訪客拿被 ban 作者的訊息 id 當 cursor 會拿到 200 而不是 400，因此知道這個 id 存在。內容不外洩，要先知道 id，風險低（[ADR 0041](docs/design/0041-history-id-cursor.md) Consequences）
-- [ ] client 往上捲載入更舊的訊息（2026-12-22，M12 T2 A）：web＋Android 用 `?before=<id>`，往上插入時固定捲動位置
+- [ ] web 往上捲載入更舊的訊息（2026-12-22，M12 T2 A；Android ✅ 2026-12-23）：用 `?before=<id>` 和 `Has-More`，往上插入時固定捲動位置。Android 的規則可照搬：從哪一則往前拿由 list 自己記（過濾前的最小 id）、拿的時候就放寬上限、結果要核對是不是在等的那一頁
 - [ ] 斷線重連後也用 `?after=<id>` 補（2026-12-22，M13 D3）：重連收到 `join_ok` 時現在只抓最新 100 則，斷線那段超過 100 則就缺；當初 M13 只改 resync，因為斷線可能長達幾分鐘、翻頁成本難估（M13 後來評估後不做）。跟 resync 不同，重連時 cursor 可能是準的：斷的是 client 自己的連線，斷線前最後收到的那則之後全部收不到，新連線在 `join_ok` 前也收不到這間房的訊息（推論，做之前先驗證）
 - [ ] Android 多則同時傳送（2026-12-16，D8 B）：目前一次只能有一則「傳送中」，UX 較好但要處理送出順序與多則同時逾時
 - [ ] Android 持久 outbox（2026-12-16，D5 B）：`PendingSendLocalDataSource` 換成 Room、用 WorkManager 自動重試，被系統殺掉後還在（官方 offline-first 指南的 queued writes 做法）

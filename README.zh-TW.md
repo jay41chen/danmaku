@@ -27,7 +27,7 @@
 - **防濫用**：按 user、IP、username（登入）限流；登入防帳號列舉（timing）；認得 Unicode 的輸入驗證
 - **可維運**：JSON 結構化 log + request ID（WebSocket 也串得起來）、Prometheus metrics、panic recovery、graceful shutdown、啟動時自動跑 migration
 - **網頁版**：房間列表與熱門房間、即時彈幕與飛過畫面的彈幕層、房主與房管的管理功能（ban、指派房管）、免費主機啟動時的等待畫面
-- **Android**：訪客瀏覽、登入與自動換 token、同時登入多個帳號並切換、房間列表與建房、房間頁（歷史、發彈幕、即時彈幕、飛的彈幕）；連線只在前景開著，斷線退避重連並補回漏掉的訊息
+- **Android**：訪客瀏覽、登入與自動換 token、同時登入多個帳號並切換、房間列表與建房、房間頁（歷史、往上捲載入更舊的、發彈幕、即時彈幕、飛的彈幕）；連線只在前景開著，斷線退避重連並補回漏掉的訊息
 
 ## 設計重點
 
@@ -194,7 +194,7 @@ flowchart LR
 
 - **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。client IP 不能再繞過 proxy 偽造，IPv6 按 /64 限流，access log 補上 client IP（2026-12-22）。每個 IP 在每台 server 每秒最多 20 個 request（可連續 100 個）、最多 10 條 WebSocket；server 滿了會用 close code `1013` 說明；`/metrics` 搬到獨立的 port（2026-12-23）
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
-- **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）。接下來整理專案（refactor）
+- **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）；往上捲載入更舊的訊息，列表最多 2,000 則（2026-12-23）
 
 細節見 [ROADMAP](ROADMAP.md#現況)。
 
