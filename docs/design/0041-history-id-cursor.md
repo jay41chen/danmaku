@@ -1,6 +1,6 @@
 # 0041 — The message history GET pages with message-id cursors (`after` / `before`) that must name a message in the room
 
-**Status**: Accepted (2026-12-22). Updated 2026-12-22: no caller yet (see Update).
+**Status**: Accepted (2026-12-22). Updated 2026-12-22: no caller yet. Updated 2026-12-23: a `Has-More` header replaces the length rule (see Updates).
 
 ## Context
 
@@ -129,3 +129,23 @@ clients keep fetching the newest 100 after a `resync`.
 `after` and `before` stay. `before` is for scrolling up; `after` may serve catching up after a reconnect, where the
 last id received before the disconnect may be an exact cursor (not verified). Both are in the roadmap backlog. Until
 then the parameters have no caller.
+
+## Update (2026-12-23): the server says whether there is more, in a `Has-More` header
+
+This replaces the rule in Decision 2 that fewer than 100 messages means the end. While planning scroll-up on Android,
+the first caller of `before`, that rule turned out to put the server's page size into every client. If the page size
+were ever lowered, an installed app would take the first full page for the last one and hide older messages without
+any error.
+
+Every 200 response now carries `Has-More: true` or `false`: whether more visible messages exist beyond this page in the
+direction asked (older without a cursor and for `before`, newer for `after`). The store reads one row more than the
+page and drops it, as the room list does. Shadow-ban filtering still runs before `LIMIT`, so hidden messages never make
+it `true`. The header is listed in `Access-Control-Expose-Headers` so that web clients can read it.
+
+The body is still a bare array, so existing clients are unaffected. A client that doesn't see the header (an older
+server) treats only an empty page as the end.
+
+- **`{messages, has_more}` in the body** would match the room list and is what a new endpoint should do, but the web
+  client and installed Android apps parse an array and would break.
+- **Only "an empty page is the end", without a header.** No server change, but one extra request at the end, and in a
+  small room on every visit.
