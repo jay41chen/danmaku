@@ -15,7 +15,7 @@ class ApplyMessageEventTest {
 
     private fun loaded(vararg ids: Long) = RoomMessagesState.Loaded(ids.map { msg(it) })
 
-    private fun historyLoaded(vararg ids: Long) = MessageEvent.HistoryLoaded(ids.map { msg(it) })
+    private fun historyLoaded(vararg ids: Long) = MessageEvent.HistoryLoaded(ids.map { msg(it) }, hasOlder = true)
 
     private fun failed(result: RoomMessagesState) = MessageEvent.HistoryFailed(result)
 
@@ -64,7 +64,7 @@ class ApplyMessageEventTest {
 
         assertEquals(
             RoomMessagesState.Loaded(listOf(msg(1), msg(2, "new"), msg(3))),
-            applyResult(state, MessageEvent.HistoryLoaded(incoming.messages)),
+            applyResult(state, MessageEvent.HistoryLoaded(incoming.messages, hasOlder = true)),
         )
     }
 
@@ -196,7 +196,7 @@ class ApplyMessageEventTest {
     private fun msgOf(id: Long, userId: Long?) = Message(id, userId, "u", "m$id")
 
     private fun historyLoadedBy(vararg pairs: Pair<Long, Long?>) =
-        MessageEvent.HistoryLoaded(pairs.map { (id, userId) -> msgOf(id, userId) })
+        MessageEvent.HistoryLoaded(pairs.map { (id, userId) -> msgOf(id, userId) }, hasOlder = true)
 
     private fun loadedBy(vararg pairs: Pair<Long, Long?>) =
         RoomMessagesState.Loaded(pairs.map { (id, userId) -> msgOf(id, userId) })

@@ -184,7 +184,9 @@ internal class MessageRepositoryImpl @Inject constructor(
             is RoomMessagesState.Failed,
             RoomMessagesState.NotFound -> MessageEvent.HistoryFailed(result)
 
-            is RoomMessagesState.Loaded -> MessageEvent.HistoryLoaded(result.messages)
+            // 暫時用「這一頁不是空的」當作還有更舊的；之後讀 server 的 response header，沒有 header 時仍用這個值
+            is RoomMessagesState.Loaded ->
+                MessageEvent.HistoryLoaded(result.messages, hasOlder = result.messages.isNotEmpty())
         }
     }
 
