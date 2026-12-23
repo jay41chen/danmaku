@@ -121,6 +121,25 @@ var (
 			Help: "Total number of accepted WebSocket connections",
 		},
 	)
+	// 每個 Redis 指令花的時間（含 go-redis 內部重試），成功、失敗都記
+	// label cmd 是指令名稱（小寫），pipeline 整批固定記成 pipeline：值只來自程式用到的指令，
+	// 加上 go-redis 建連線時自己送的（hello、client 等），數量有限；不放 key / 參數
+	redisCommandDuration = promauto.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "redis_command_duration_seconds",
+			Help:    "Duration of Redis commands in seconds, including go-redis retries; a pipeline is one observation with cmd=pipeline",
+			Buckets: []float64{.0005, .001, .0025, .005, .01, .025, .05, .1, .2, .5, 1, 2, 5},
+		},
+		[]string{"cmd"},
+	)
+	// label cmd 同 redisCommandDuration；kind 只有 timeout / other，不放錯誤訊息：內容不固定，每個值都會變成一條新的時間序列
+	redisCommandErrorsTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "redis_command_errors_total",
+			Help: "Total number of failed Redis commands by kind (timeout or other); nil replies, NOSCRIPT and client cancellations are not counted",
+		},
+		[]string{"cmd", "kind"},
+	)
 	// 送出 resync frame 的次數，兩種來源：
 	//   - PubSub 重建後（重建當下 viewers > 0 的房間，每個房間每次重建最多一次；確認前房間就被刪掉的沒有）
 	//   - reconfirm（go-redis 重連或重複的訂閱確認，viewers > 0 的房間，每次確認一次）
@@ -157,6 +176,16 @@ func RateLimiterError(rule string) {
 // 有設定 client IP header 但這次請求用不了，退回 RemoteAddr；reason 是 httpx.ClientIPFallback*
 func ClientIPFallback(reason string) {
 	clientIPFallbackTotal.WithLabelValues(reason).Inc()
+}
+
+// 一個 Redis 指令（或一批 pipeline）結束：記錄花的時間
+func RedisCommand(cmd string, d time.Duration) {
+	redisCommandDuration.WithLabelValues(cmd).Observe(d.Seconds())
+}
+
+// 一個 Redis 指令（或一批 pipeline）失敗；kind 是 timeout 或 other
+func RedisCommandError(cmd, kind string) {
+	redisCommandErrorsTotal.WithLabelValues(cmd, kind).Inc()
 }
 
 // 訊息廣播 PUBLISH 到 Redis 失敗

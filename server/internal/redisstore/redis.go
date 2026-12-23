@@ -79,6 +79,8 @@ func NewRedisStore(ctx context.Context, address string) (*RedisStore, error) {
 
 	applyClientDefaults(option)
 	client := redis.NewClient(option)
+	// 要在 Ping 之前掛：第一條連線的指令也要量到
+	client.AddHook(metricsHook{})
 
 	if err := client.Ping(ctx).Err(); err != nil {
 		return nil, err

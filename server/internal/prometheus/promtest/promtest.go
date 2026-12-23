@@ -77,6 +77,21 @@ func ClientIPFallbackCount(reason string) float64 {
 	return find("client_ip_fallback_total", map[string]string{"reason": reason}).GetCounter().GetValue()
 }
 
+// redis_command_duration_seconds {cmd} 的 histogram sample 總數
+func RedisCommandDurationCount(cmd string) uint64 {
+	return find("redis_command_duration_seconds", map[string]string{"cmd": cmd}).GetHistogram().GetSampleCount()
+}
+
+// redis_command_duration_seconds {cmd} 的 histogram 秒數總和
+func RedisCommandDurationSum(cmd string) float64 {
+	return find("redis_command_duration_seconds", map[string]string{"cmd": cmd}).GetHistogram().GetSampleSum()
+}
+
+// redis_command_errors_total {cmd, kind}
+func RedisCommandErrorCount(cmd, kind string) float64 {
+	return find("redis_command_errors_total", map[string]string{"cmd": cmd, "kind": kind}).GetCounter().GetValue()
+}
+
 // redis_publish_failed_total
 func PublishFailedCount() float64 {
 	return find("redis_publish_failed_total", nil).GetCounter().GetValue()
