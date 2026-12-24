@@ -26,6 +26,8 @@ func TestLoad(t *testing.T) {
 			CORSOrigins:    []string{"*"},
 			ClientIPHeader: "",
 			JWTSecret:      validSecret,
+			// 預設不推 metrics
+			MetricsPushEndpoint: "",
 			// 鎖住預設值：不設這些 env 時 production 行為不變
 			LogLevel:          slog.LevelInfo,
 			WSMaxClients:      100,
@@ -52,6 +54,8 @@ func TestLoad(t *testing.T) {
 			"LOADTEST_TIMING_LOG":   "1",
 			"API_RATE_PER_IP":       "5000",
 			"API_BURST_PER_IP":      "9000",
+
+			"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com/otlp",
 		}))
 
 		if err != nil {
@@ -71,6 +75,8 @@ func TestLoad(t *testing.T) {
 			CORSOrigins:       []string{"https://a.com", "http://localhost:5173"},
 			ClientIPHeader:    "X-Real-IP",
 			JWTSecret:         validSecret,
+
+			MetricsPushEndpoint: "https://otlp.example.com/otlp",
 		}
 		assertConfig(t, cfg, want)
 	})
@@ -140,6 +146,16 @@ func TestLoadErrors(t *testing.T) {
 		{"metrics port equals default port", map[string]string{"JWT_SECRET": validSecret, "METRICS_PORT": "8080"}, []string{"METRICS_PORT"}},
 		{"port equals default metrics port", map[string]string{"JWT_SECRET": validSecret, "PORT": "9091"}, []string{"METRICS_PORT"}},
 		{"metrics port error reported with others", map[string]string{"METRICS_PORT": "0"}, []string{"METRICS_PORT", "JWT_SECRET"}},
+		{"push endpoint without scheme", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "otlp.example.com/otlp"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint wrong scheme", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "grpc://otlp.example.com"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint without host", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "https:///otlp"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint with only a port", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://:4318"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint unparsable", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com/%zz"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint with user info", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "https://user:pw@otlp.example.com"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint with query", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com/otlp?a=1"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint with empty query", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com/otlp?"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint with fragment", map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com/otlp#a"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT"}},
+		{"push endpoint error reported with others", map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "nope"}, []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "JWT_SECRET"}},
 		// 一次回報全部：不能遇到第一個錯就 return
 		{"reports all errors at once", map[string]string{"CORS_ORIGINS": "https://a.com/path"}, []string{"JWT_SECRET", "CORS_ORIGINS"}},
 	}
@@ -165,6 +181,17 @@ func TestLoadErrors(t *testing.T) {
 
 		if err == nil || strings.Contains(err.Error(), "s3kr1t") {
 			t.Errorf("error = %v, want error without the secret", err)
+		}
+	})
+
+	t.Run("error does not echo push endpoint", func(t *testing.T) {
+		// 兩種失敗路徑：parse 得過但沒有 scheme、parse 就失敗（url 的 error 會帶原字串）
+		for _, raw := range []string{"glc_s3kr1t", "https://s3kr1t/%zz"} {
+			_, err := Load(fakeEnv(map[string]string{"JWT_SECRET": validSecret, "OTEL_EXPORTER_OTLP_ENDPOINT": raw}))
+
+			if err == nil || strings.Contains(err.Error(), "s3kr1t") {
+				t.Errorf("error = %v, want error without the value", err)
+			}
 		}
 	})
 }

@@ -19,6 +19,7 @@ import (
 	middleware "github.com/jay41chen/danmaku/server/internal/middleware"
 	"github.com/jay41chen/danmaku/server/internal/model"
 	"github.com/jay41chen/danmaku/server/internal/pgstore"
+	metrics "github.com/jay41chen/danmaku/server/internal/prometheus"
 	"github.com/jay41chen/danmaku/server/internal/ratelimit"
 	"github.com/jay41chen/danmaku/server/internal/redisstore"
 	"github.com/jay41chen/danmaku/server/internal/supervise"
@@ -34,6 +35,9 @@ const ipLimiterSweepInterval = time.Minute
 
 // 不讓只送一半 header 的連線一直佔著 metrics listener
 const metricsReadHeaderTimeout = 5 * time.Second
+
+// 關機時最後一次 metrics 推送最多等多久：接收端沒回應時不能把整個關機時間吃掉
+const metricsPushStopTimeout = 3 * time.Second
 
 // logger 在讀 config 之前就要建好（config 錯誤本身也要能 log），所以 level 用 LevelVar：
 // 先用預設的 Info，config.Load 成功後再 Set 成 LOG_LEVEL 的值
@@ -91,7 +95,9 @@ func main() {
 		ipLimiter.SweepEvery(ctx, ipLimiterSweepInterval)
 	})
 
-	startServer(mux, cfg.Port, cfg.MetricsPort, cfg.CORSOrigins, cfg.ClientIPHeader, ipLimiter, wsHandler.CloseAll)
+	stopMetricsPush := initMetricsPush(cfg.MetricsPushEndpoint)
+
+	startServer(mux, cfg.Port, cfg.MetricsPort, cfg.CORSOrigins, cfg.ClientIPHeader, ipLimiter, wsHandler.CloseAll, stopMetricsPush)
 }
 
 // 訊息 use case / notifier 需要的三個依賴；型別是 usecase 的 messageStore、handler 的 messagePublisher、ratelimit.Limiter 的超集合，
@@ -261,6 +267,22 @@ func initTokenIssuer(secret string) *auth.TokenIssuer {
 	return tokens
 }
 
+// 有設 endpoint 才推 metrics；沒開時回傳的 stop 什麼都不做，關機流程不用分兩種
+func initMetricsPush(endpoint string) func(context.Context) error {
+	if endpoint == "" {
+		slog.Info("metrics push off")
+		return func(context.Context) error { return nil }
+	}
+	stop, err := metrics.StartPush(endpoint)
+	if err != nil {
+		slog.Error("metrics push init failed", "error", err)
+		os.Exit(1)
+	}
+	// 不 log endpoint 和 headers
+	slog.Info("metrics push on")
+	return stop
+}
+
 // 所有 route 用到的 handler，集中在一起，registerRoutes 才好在 test 裡換成假的依賴
 type appHandlers struct {
 	messages *handler.MessageHandler
@@ -407,7 +429,7 @@ func listenInBackground(server *http.Server, name, port string) {
 }
 
 // origins 已經由 config.Load 用 middleware.ParseOrigins 解析、檢查過
-func startServer(mux *http.ServeMux, port, metricsPort string, origins []string, trustedHeaderKey string, ipLimiter *ratelimit.IPLimiter, onClose func(context.Context)) {
+func startServer(mux *http.ServeMux, port, metricsPort string, origins []string, trustedHeaderKey string, ipLimiter *ratelimit.IPLimiter, onClose func(context.Context), stopMetricsPush func(context.Context) error) {
 
 	// 建立SERVER
 	server := http.Server{
@@ -446,6 +468,13 @@ func startServer(mux *http.ServeMux, port, metricsPort string, origins []string,
 	// 傳 shutdownCtx 不傳 ctx：
 	// ctx 收到 signal 時就已經取消了，之後要用 ctx 控制等待時間的話會一進去就放棄
 	onClose(shutdownCtx)
+	// 排在 onClose 後面：最後一次推送要包含排空期間的數字
+	pushCtx, cancelPush := context.WithTimeout(shutdownCtx, metricsPushStopTimeout)
+	defer cancelPush()
+	if err := stopMetricsPush(pushCtx); err != nil {
+		// 少一次推送不算關機失敗，不改 exit code
+		slog.Warn("metrics push stop failed", "error", err)
+	}
 	// 最後才關：上面排空 request、關 WS 的期間還要能 scrape 到
 	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
 		slog.Error("metrics server shutdown failed", "error", err)

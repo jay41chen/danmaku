@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/jay41chen/danmaku/server/internal/auth"
 	"github.com/jay41chen/danmaku/server/internal/middleware"
@@ -40,6 +42,8 @@ type Config struct {
 	CORSOrigins    []string // 已經用 middleware.ParseOrigins 解析過
 	ClientIPHeader string   // 空字串 = 用 RemoteAddr
 	JWTSecret      string
+	// OTLP 的 base URL；空字串 = 不推 metrics。認證的 OTEL_EXPORTER_OTLP_HEADERS 刻意不讀：函式庫自己從 env 讀，token 不經過 Config
+	MetricsPushEndpoint string
 
 	LogLevel          slog.Level // 沒設 = Info
 	WSMaxClients      int        // 這台 server 的 WS 連線上限（Hub）
@@ -88,6 +92,19 @@ func validateMetricsPort(metricsPort, port string) error {
 	return nil
 }
 
+// 格式不對的話函式庫不會報錯，會默默改推 localhost，所以在這裡擋
+// 錯誤訊息不帶使用者輸入的值：有人可能把 token 貼錯欄位
+func validateMetricsPushEndpoint(raw string) error {
+	u, err := url.Parse(raw)
+	// url.Parse 的 error 會帶出原字串，不能往外包
+	// "#" 另外查：結尾只有 # 時 u.Fragment 是空的
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
+		return errors.New("OTEL_EXPORTER_OTLP_ENDPOINT: want an http or https URL with a host and no user info, query or fragment")
+	}
+	return nil
+}
+
 // getenv 由呼叫端傳入：main 傳 os.Getenv，test 傳假的，config 本身不碰全域狀態
 func Load(getenv func(string) string) (Config, error) {
 	var errs []error
@@ -97,6 +114,12 @@ func Load(getenv func(string) string) (Config, error) {
 	metricsPort := cmp.Or(getenv("METRICS_PORT"), defaultMetricsPort)
 	if err := validateMetricsPort(metricsPort, port); err != nil {
 		errs = append(errs, err)
+	}
+	metricsPushEndpoint := getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	if metricsPushEndpoint != "" {
+		if err := validateMetricsPushEndpoint(metricsPushEndpoint); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	dbURL := cmp.Or(getenv("DATABASE_URL"), defaultDatabaseURL)
 	redisURL := cmp.Or(getenv("REDIS_URL"), defaultRedisURL)
@@ -152,6 +175,8 @@ func Load(getenv func(string) string) (Config, error) {
 		ClientIPHeader: clientIPHeader,
 		CORSOrigins:    validOrigins,
 		JWTSecret:      jwtSecret,
+
+		MetricsPushEndpoint: metricsPushEndpoint,
 
 		LogLevel:          logLevel,
 		WSMaxClients:      wsMaxClients,
