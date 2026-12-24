@@ -6,7 +6,7 @@
 
 | | 已完成 | 下一步 |
 |---|---|---|
-| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；M15 完成（2026-12-23，[0044](docs/design/0044-per-ip-limits-in-server-memory.md)）；接下來 Android 往上捲（用 `before`） |
+| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；M15 完成（2026-12-23，[0044](docs/design/0044-per-ip-limits-in-server-memory.md)）；M16 完成（2026-12-24）；接下來 M17 其餘、M18、M19 |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
 | Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | 整理專案（refactor）；Backlog：持久 outbox、多則同時傳送 |
 
@@ -43,7 +43,7 @@
 | M13 ⛔ | 可靠性與即時性 | `resync` 後 client 用 `?after=<最後收到的 id>` 補那段期間（2026-12-22 評估後不做：client 推不出空窗起點，見下方 M13） | 依賴 M12 |
 | M14 | 安全 | Trusted proxy 收尾、IPv6 限流 key 改 /64、access log 補 `client_ip` | 限流認得出 client IP 的前提 |
 | M15 | 安全＋可靠性 | Rate limiting 其餘（全域每 IP、每 IP WS 連線數）＋ `maxClients` 要不要在 upgrade 前拒絕 | 都是「被灌爆」，依賴 M14 |
-| M16 | 可靠性 | Observability：Redis 指令延遲／錯誤 metric、Alerts、多 replica 的 `/metrics` | |
+| M16 ✅ | 可靠性 | Observability：Redis 指令延遲／錯誤 metric、Alerts、多 replica 的 `/metrics`（2026-12-24 完成，production 推到 Grafana Cloud） | |
 | M17 | 資料與 API | client 取消的 request 不記 500（499／分類）、歷史 API 帶 idempotency key | 錯誤語意與 API 契約收尾 |
 | M18 | 可靠性 | WS 關機強制 Close 的連線離開 Redis 房間、啟動時等 Redis、goroutine 洩漏檢查（`goleak` 是新套件，先問） | 生命週期邊界情況 |
 | M19 | 安全 | 跨分頁登出同步（web）、HIBP 密碼外洩檢查、Login CAPTCHA（外部服務先討論選型） | 帳號安全 |
@@ -83,8 +83,16 @@
 
 ### M16 Observability
 
-- Alerts、多 replica `/metrics`：細項見 W6
-- [ ] Redis 指令延遲與錯誤的 metric + alert（2026-11-24，Q640 A，ADR 0020 Fix 4）：現在看不到 1 秒 timeout 還剩多少餘裕。用 go-redis hook（不用加套件）記 `redis_command_duration_seconds{cmd}` 和 `redis_command_errors_total{cmd,kind}`；alert 例如錯誤率 5 分鐘 > 1%、p99 10 分鐘 > 250 ms（timeout 的 1/4）、`redis_pubsub_deaf_total` 有增加、`worker_panics_total{worker}` 有增加（ADR 0023：也是 watchdog `old.Close()` 例外的唯一防線）。alert 規則要等部署平台（Q612）決定有沒有 Prometheus / Alertmanager
+- ✅ 2026-12-24 完成：
+  - go-redis hook 記 `redis_command_duration_seconds{cmd}`、`redis_command_errors_total{cmd,kind}`
+  - Redis 慢的時候，限流和廣播改成「呼叫端到期就走，指令在背景跑完（最多 1 秒）」，連線不會被丟掉。原本 Redis 每個回應慢 250 ms 起，廣播就幾乎全漏
+  - 四條告警（`config/alert-rules.yml`）：5 分鐘內超過 10% 的指令超過 100 ms、超過 10% 失敗、PubSub 聾掉 1 次、worker panic 1 次。門檻比原本想的 p99 > 250 ms 早：限流 200 ms 就放棄等 Redis；用比例不用 p99：沒人用時 5 分鐘只有約 20 個指令
+  - production 每 60 秒用 OTLP 把同一份 metrics 推到 Grafana Cloud；每台自己推、`instance` 不同，所以多台也收得齊
+- 已知限制：
+  - 告警只看得到狀態，沒有設通知
+  - server 整台掛掉在 Grafana 上跟休眠一樣是「沒有數字」，只能靠 Render 的通知
+  - 讓 process 直接結束的 panic（`broadcast` 等）來不及推出去，不會響
+  - Redis 每個回應慢到約 700 ms 以上，廣播仍會漏，靠 `resync` 補
 
 ### M17 錯誤語意與 API 契約
 
@@ -327,9 +335,9 @@
   - 2026-10-29：TTL / 續期間隔 / 資料結構 / 誰來加總已在 W4b presence 定案（見上方 W4b「Room 概念」）。剩下的 known issue：去重要讀出整個房間的 member，成本 ∝ 房間人數，超大房間（5 萬人）時改用 per-user Sorted Set / HyperLogLog / 分片等（比較見 go-notes 3.27）
   - lock 內不做 I/O：每個 client 一個 struct（帶 per-client logger + send channel），由自己的 goroutine 寫入；目前的 write deadline 只是減輕，不是根治
   - SSE 要 flush：用 `http.NewResponseController(w).Flush()`（StatusCodeRecorder 沒實作 `http.Flusher`，靠 `Unwrap` 轉到內層）
-- [ ] **→ M16** Alerts
+- [x] **→ M16** Alerts（2026-12-24）
   - goroutine 洩漏：`go_goroutines` 和 `websocket_connections_active` 一起看，每條 WS 帶 2 個 goroutine（net/http 的 + `pingLoop`），手動驗過 17 → 開 10 條 37 → 關掉回 17。連線數回落但 goroutine 呈階梯狀上升 = 洩漏
-- [ ] **→ M16** 多 replica 時 `/metrics` 只收得到其中一台：從外部打 `/metrics` 會經過 load balancer，每次只落在某一台 replica，看到的是半套數字（2026-12-23 起 `/metrics` 在 `METRICS_PORT`，不經過對外的 load balancer；Render 免費方案不收內網流量，所以 production 目前讀不到，要一起解決）。Prometheus 要能個別找到每台 replica（內網位址 / service discovery）再加總；連線數這類可相加的數字在監控層 `sum` 即可，不需要另寫 aggregate service（不重複會員數不能相加，見上方「不同會員數」）
+- [x] **→ M16**（2026-12-24：production 改成每台自己推，見 M16）多 replica 時 `/metrics` 只收得到其中一台：從外部打 `/metrics` 會經過 load balancer，每次只落在某一台 replica，看到的是半套數字（2026-12-23 起 `/metrics` 在 `METRICS_PORT`，不經過對外的 load balancer；Render 免費方案不收內網流量，所以 production 目前讀不到，要一起解決）。Prometheus 要能個別找到每台 replica（內網位址 / service discovery）再加總；連線數這類可相加的數字在監控層 `sum` 即可，不需要另寫 aggregate service（不重複會員數不能相加，見上方「不同會員數」）
 - [ ] **→ M18** Goroutine 洩漏的自動化檢查（WS keepalive 的 `pingLoop` 有沒有在 `done` 後結束）：目前只有手動驗證，test 沒涵蓋
   - test：`go.uber.org/goleak`（新套件，引入前先討論）在 test 結束時檢查多出來的 goroutine；`runtime.NumGoroutine` 前後比對太不準
   - production 定位：`net/http/pprof` 的 `/debug/pprof/goroutine?debug=1` 依 stack 分組計數，一眼看出卡在哪一行；**不能對外**，開在只有內網能連的 port

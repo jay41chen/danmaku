@@ -250,7 +250,8 @@ flowchart LR
 - **Android**: Kotlin, Coroutines + Flow, Jetpack Compose, Hilt, Retrofit + OkHttp, kotlinx.serialization, DataStore, Navigation 3, Paging 3
 - **Data**: PostgreSQL 17, Redis 7 (Pub/Sub, rate limiting)
 - **Infra**: Docker Compose, Nginx; Render free tier (backend) + Neon (PostgreSQL) + GitHub Pages (web); GitHub Actions (server CI)
-- **Observability**: slog JSON logs; Prometheus + Grafana, Promtail + Loki (local)
+- **Observability**: slog JSON logs; Prometheus + Grafana, Promtail + Loki (local); OpenTelemetry (OTLP) push to
+  Grafana Cloud (production)
 
 ## Status and roadmap
 
@@ -268,7 +269,10 @@ Started 2026-10-08.
   abandons are recorded as 499 instead of 500 (2026-12-22). The client IP can no longer be forged around the proxy, IPv6 is rate limited per /64,
   and access logs carry the client IP (2026-12-22). Each IP is limited to 20 requests per second (bursts of 100)
   and 10 WebSocket connections per server, a full server says so with close code 1013, and `/metrics` has its own port
-  (2026-12-23).
+  (2026-12-23). Every Redis command is timed and its errors counted, broadcasts survive Redis replies that are 450 ms late
+  (they used to drop from about 250 ms),
+  four alert rules cover Redis and the background workers, and production pushes its metrics to Grafana Cloud
+  (2026-12-24).
 - **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
   when the `user_hidden` frame was missed (the Android rule), and a test runner.
 - **Android**: MVP in progress, done up to multi-account switching, a release build that talks to the deployed

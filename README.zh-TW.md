@@ -193,7 +193,7 @@ flowchart LR
 
 2026-10-08 開始。
 
-- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。client IP 不能再繞過 proxy 偽造，IPv6 按 /64 限流，access log 補上 client IP（2026-12-22）。每個 IP 在每台 server 每秒最多 20 個 request（可連續 100 個）、最多 10 條 WebSocket；server 滿了會用 close code `1013` 說明；`/metrics` 搬到獨立的 port（2026-12-23）
+- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。client IP 不能再繞過 proxy 偽造，IPv6 按 /64 限流，access log 補上 client IP（2026-12-22）。每個 IP 在每台 server 每秒最多 20 個 request（可連續 100 個）、最多 10 條 WebSocket；server 滿了會用 close code `1013` 說明；`/metrics` 搬到獨立的 port（2026-12-23）。每個 Redis 指令都量時間和錯誤，Redis 每個回應慢 450 ms 時廣播也不會漏（原本約 250 ms 起就幾乎全漏）；四條告警規則；production 的 metrics 推到 Grafana Cloud（2026-12-24）
 - **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
 - **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）；往上捲載入更舊的訊息，列表最多 2,000 則（2026-12-23）
 
@@ -525,9 +525,12 @@ UPDATE schema_migrations SET version = <N-1>, dirty = false;
 | Database | PostgreSQL container | Neon PostgreSQL（免費方案） |
 | Cache | Redis container | Render Key Value（Valkey，免費方案） |
 | Logs | Promtail → Loki → Grafana | Render dashboard 的 Logs |
-| Metrics | Prometheus + Grafana | — |
+| Metrics | Prometheus（每 15 秒來抓）+ Grafana | server 每 60 秒推到 Grafana Cloud（OTLP） |
+| Alerts | `config/alert-rules.yml`，在 Prometheus 的 `/alerts` 看 | 同一份檔案匯入 Grafana Cloud |
 
-Observability stack（Loki、Promtail、Grafana、Prometheus）只存在於 local dev 環境，不部署到 production。
+Loki、Promtail、Grafana、Prometheus 這些 container 只存在於 local dev 環境，不部署到 production。
+
+告警目前只顯示狀態，沒有設通知。改了 `config/alert-rules.yml` 之後，production 那份要手動重新匯入：Grafana Cloud 的 Alerting → Alert rules → More → Import alert rules，匯入時不要選暫停（Pause）。規則有單元測試：`promtool test rules config/alert-rules.test.yml`。
 
 ## Deployment
 
@@ -548,7 +551,7 @@ Render 免費方案只能跑一台，所以 production 目前是單台；跨 ins
 
 - server 本身沒有不能重建的狀態（JWT 各台用同一把 `JWT_SECRET` 驗、refresh token 在 PostgreSQL、限流計數在 Redis、彈幕透過 Redis Pub/Sub 廣播），所以**不需要 sticky session**；換成付費方案開多台時不用改程式。
 - 2026-10-29 在舊平台 Railway 用 replicas = 2 驗證過：落在不同台的 A（登入）發彈幕、B（訪客）收得到。
-- `/metrics` 在另一個 port（`METRICS_PORT`），Render 只對外開放 `PORT`，所以從網路上讀不到；免費方案的 web service 也不收內網流量，所以 production 目前沒有地方讀得到 metrics，只能看 log（見 ROADMAP M16）。
+- `/metrics` 在另一個 port（`METRICS_PORT`），Render 只對外開放 `PORT`，所以從網路上讀不到，免費方案也不收內網流量。production 改由每台 server 自己把 metrics 推到 Grafana Cloud；每次啟動用一個新的 `instance`，多台時各是各的時間序列，不會只看到其中一台。
 
 ### 換部署平台（backend）
 
@@ -559,8 +562,8 @@ server 只依賴 Dockerfile、env、Postgres / Redis 標準協定，沒有平台
 3. **Redis**：**不用搬資料**（只放 Pub/Sub 和限流計數，都是暫時的），開一個新的即可。
    - 託管的可能是 Redis 也可能是 Valkey（Redis 改授權後的 fork，協定相容，用到的指令兩邊都有），server 不用改；本機 `docker-compose.yml` 和 `deploy/fault/` 的 image 改成跟 prod 同一個，故障實驗的結果才有參考價值。
    - 啟動時 Redis 要已經能連：連不上時 server 幾百 ms 內就放棄並退出（[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md) Fix 4）。確認平台會自動重啟，或 Redis 先起來再起 server。
-4. **env**：照下方 [Environment Variables](#environment-variables) 填 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER`。`JWT_SECRET` 沿用舊值，已登入的使用者就不會被登出；換新值也只是大家要重新登入。
-5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數，**整台也只收得下 `WS_MAX_CLIENTS_PER_IP`（預設 10）條 WS、每秒只收 `API_RATE_PER_IP`（預設 20）個 request**；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（auth 和 WS 各一次），`client_ip_fallback_total` 也會增加（要讀得到 `METRICS_PORT` 才看得到）。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
+4. **env**：照下方 [Environment Variables](#environment-variables) 填 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`CORS_ORIGINS`、`CLIENT_IP_HEADER`；要看 metrics 的話再加 `OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_EXPORTER_OTLP_HEADERS`。`JWT_SECRET` 沿用舊值，已登入的使用者就不會被登出；換新值也只是大家要重新登入。
+5. **`CLIENT_IP_HEADER`（最容易錯，而且設錯不會報錯）**：查新平台的 proxy 會**覆蓋**哪個 header，而且值要是**單一 IP**。目前程式只接受單一 IP；值是 `X-Forwarded-For` 那種逗號分隔的清單時會解析失敗、退回 RemoteAddr，所有人共用同一個限流計數，**整台也只收得下 `WS_MAX_CLIENTS_PER_IP`（預設 10）條 WS、每秒只收 `API_RATE_PER_IP`（預設 20）個 request**；設錯時 log 會出現一筆 `client ip header unusable` 開頭的 warn（auth 和 WS 各一次），`client_ip_fallback_total` 也會增加（在 Grafana Cloud 或 `METRICS_PORT` 看）。已知的值：Render 用 `True-Client-IP`、Railway 用 `X-Real-IP`、本機 Nginx 用 `X-Real-IP`（`config/nginx.conf` 用 `$remote_addr` 覆蓋）。
 6. **前端**：改 GitHub Secrets 的 `VITE_API_URL`、`VITE_WS_URL`（`wss://`），在 Actions 手動跑 Deploy Frontend（`workflow_dispatch`）。新的 API 位址要在 `CORS_ORIGINS` 允許的前端 origin 下測。
 7. **驗證**：
    - `curl https://<新位址>/healthcheck` 回 200。
@@ -579,6 +582,8 @@ Docker Compose 模式下由 `docker-compose.yml` 的 `environment` 覆蓋，以�
 | `DATABASE_URL` | PostgreSQL 連線字串（URL 或 `host=... user=...` 格式）；URL 的密碼有特殊字元時要 percent-encode（如 `@` → `%40`、`#` → `%23`）。連線池上限用 `pool_max_conns=N` 加在 URL 上；沒設時是 pgx 預設的 max(4, CPU 數)。上線時從 CPU 數 × 2 開始，在目標主機上實測（[ADR 0021](docs/design/0021-resync-get-spike-and-pool-size.md)） | `postgres://danmaku:danmaku@localhost:3192/danmaku` |
 | `PORT` | Server 監聽 port | `8080` |
 | `METRICS_PORT` | `/metrics` 監聽的 port，不能和 `PORT` 相同。**不要對外開放**：它沒有任何驗證。同一台機器直接跑兩個 server 時，兩個要設不同的值 | `9091` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 把 metrics 推到哪裡：OTLP 的 base URL，server 會自己接上 `/v1/metrics`。有設就每 60 秒推一次，推失敗只記 warn log；格式錯誤時拒絕啟動。值從 Grafana Cloud 帳號頁的 OpenTelemetry → Configure 取得 | 空（不推） |
+| `OTEL_EXPORTER_OTLP_HEADERS` | 推 metrics 用的認證 header，格式 `Authorization=Basic%20...`，**裡面有 token**。前後不要加引號 | 空 |
 | `CLIENT_IP_HEADER` | 限流、每 IP 的 WS 連線上限和 access log 的 `client_ip` 從哪個 header 讀（如 `X-Real-IP`）；只能設成前面那層 proxy 會**覆蓋**的 header，否則 client 可以偽造。沒設時用連線的 RemoteAddr，在 proxy 後面會變成所有人共用同一個計數。有設但 request 沒帶或值不是單一 IP 時也會退回 RemoteAddr，此時 metric `client_ip_fallback_total{reason="missing"\|"unparsable"}` 會增加，auth 和 WS 各在第一次發生時記一筆 warn log | 空（用 RemoteAddr） |
 | `JWT_SECRET` | 簽 access token（JWT，HS256）用的 secret，**至少 32 bytes**，所有 server instance 要用同一把；沒設或太短時拒絕啟動。產生方式：`openssl rand -base64 48` | **必填**，無預設值 |
 | `CORS_ORIGINS` | 允許的 CORS origin，逗號分隔（如 `https://a.com,http://localhost:5173`）；只含 scheme + host + port，不含 path 和結尾 `/`；全小寫、不寫預設 port；不可與 `*` 混用 | `*` |
