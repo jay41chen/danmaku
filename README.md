@@ -32,8 +32,8 @@ client is slow, or when old and new code run at the same time. The non-trivial d
   expire on their own. The home page lists the most-watched rooms first
 - **Abuse protection**: rate limits per user, per IP and per username (login); timing-safe login against
   account enumeration; Unicode-aware input validation
-- **Operability**: structured JSON logs with request IDs (also across WebSocket), Prometheus metrics,
-  panic recovery, graceful shutdown, migrations applied on startup
+- **Operability**: structured JSON logs with request IDs (also across WebSocket), Prometheus metrics
+  and alerts, panic recovery, graceful shutdown, migrations applied on startup
 - **Web client**: room list with the most-watched rooms, live messages with a flying danmaku layer,
   moderation for owners and moderators (ban, appoint moderators), a wake-up screen while the free host starts
 - **Android client**: guest browsing, login with automatic token refresh, several signed-in accounts with switching, room list and room creation, a room
@@ -89,6 +89,8 @@ client is slow, or when old and new code run at the same time. The non-trivial d
 | Per-IP limits on register, login and refresh could be avoided two ways: connect to a server directly and forge the IP header, or rotate real IPv6 addresses. The access log also did not show which IP the server used | A header is trusted only if the proxy overwrites it **and** nothing can bypass the proxy, so Compose publishes everything except nginx on `127.0.0.1` only. IPv6 is limited per /64; a shorter prefix would let one household lock out others. A middleware computes the IP once for both the limits and the access log, which keeps the full address | [0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md) |
 | One client could take all 100 WebSocket slots of a server or flood any unlimited endpoint, and a full server just dropped the connection, which looks like a network failure (1006) | Each server counts per IP in its own memory: 10 WebSockets and a token bucket of 20 requests/s with bursts of 100. In memory, because the limits protect that process, and a Redis count of open connections would keep ghosts after a crash. Rejected sockets are upgraded first and then closed with `1013` (full) or `1008` (too many from this IP), because browsers hide the reason of a failed handshake. Clients wait for `Retry-After` plus jitter, and a token refresh that only ever got 429 no longer logs the user out | [0044](docs/design/0044-per-ip-limits-in-server-memory.md) |
 | On Android, loading older messages while live ones keep arriving could leave a permanent gap (the id sent by the screen was out of date once the cap had dropped messages), or request the same page forever when all its authors were hidden | The list's reducer, not the screen, decides where the next page starts: the smallest id received before filtering. It also remembers which page it is waiting for, so loading always ends, and a page that no longer connects to the list is dropped and requested again. The cap is raised when the request starts, not when the page arrives | [0045](docs/design/0045-android-list-owns-older-page-cursor.md) |
+| With Redis replies only 300 ms late, no broadcast arrived, although `PUBLISH` may take 500 ms: when the rate limit check gave up after 200 ms, go-redis closed the connection, and reconnecting used up the time | The caller still leaves at its own deadline, but the command finishes in the background, so the connection survives. At most 1 s, because after that go-redis sends the same command twice. Every message now arrives up to 450 ms | [0046](docs/design/0046-slow-redis-commands-finish-in-background.md) |
+| Nothing could read the metrics in production (one public port, no private traffic), and with about 20 Redis commands in 5 minutes at night, a single slow one decides p99 | Each server pushes its metrics to Grafana Cloud every 60 s, once at startup and once more on shutdown. Alerts look at the share of commands that are slow (over 100 ms) or failing: more than 10% over 5 minutes, per server. In a local test they fired 48 s after Redis broke | [0047](docs/design/0047-push-metrics-and-ratio-alerts.md) |
 
 ## Architecture
 
@@ -239,7 +241,7 @@ flowchart LR
   GitHub Actions on a fresh database without the test cache, where a missing test variable fails instead
   of skipping.
 - Failure modes were reproduced locally before being fixed: pausing Redis (`CLIENT PAUSE`), dropping
-  packets through a proxy, killing the Pub/Sub connection, and clients that never read.
+  packets or delaying replies through a proxy, killing the Pub/Sub connection, and clients that never read.
 - The Android client's logic is covered by JVM unit tests (fakes, `kotlinx-coroutines-test`, MockWebServer);
   each feature is also checked end to end on an emulator against a running server.
 
@@ -257,33 +259,17 @@ flowchart LR
 
 Started 2026-10-08.
 
-- **Server**: all planned milestones are done (2026-11-24): real-time messaging across servers, auth with
-  refresh-token rotation, rooms with a paginated list, cross-server viewer counts and a popular-rooms ranking,
-  recovery from missed messages, room roles and shadow bans, rate limiting, observability, a load-test
-  baseline, CI, and scripted fault scenarios with a fix for each. Runs on Render's free tier since
-  2026-12-01. A shadow-banned user now sees their own messages in the history too (2026-12-18). Next: a second
-  round of milestones (2026-12-18) along three tracks: data and API, security, and reliability. Index migrations
-  that don't block writes are settled (2026-12-22: new indexes on large tables use `CREATE INDEX CONCURRENTLY`),
-  and the history API pages forwards and backwards by message id (2026-12-22). Catching up after a `resync` with
-  `after` was dropped: a client cannot tell where the gap began, so it keeps fetching the newest 100. Requests the client
-  abandons are recorded as 499 instead of 500 (2026-12-22). The client IP can no longer be forged around the proxy, IPv6 is rate limited per /64,
-  and access logs carry the client IP (2026-12-22). Each IP is limited to 20 requests per second (bursts of 100)
-  and 10 WebSocket connections per server, a full server says so with close code 1013, and `/metrics` has its own port
-  (2026-12-23). Every Redis command is timed and its errors counted, broadcasts survive Redis replies that are 450 ms late
-  (they used to drop from about 250 ms),
-  four alert rules cover Redis and the background workers, and production pushes its metrics to Grafana Cloud
-  (2026-12-24).
-- **Web**: built alongside the server milestones (features above). Backlog: remove a banned user's messages
-  when the `user_hidden` frame was missed (the Android rule), and a test runner.
-- **Android**: MVP in progress, done up to multi-account switching, a release build that talks to the deployed
-  server, a signed APK on GitHub Releases, and the flying danmaku layer (2026-12-14) with a second renderer on a
-  single `Canvas` behind a constant (2026-12-15). The Room screen moved to one state and a pure reducer (MVI,
-  2026-12-15). Known-issues cleanup: a login-expired notice and a wake-gate re-check after the app returns from
-  the background (2026-12-16). Message sends carry an idempotency key: the server dedupes retries, and Android keeps
-  unsent messages in an outbox where failed ones can be resent or deleted (2026-12-16). Scrolling up loads older messages, up to 2,000 in the list
-  (2026-12-23).
+- **Server**: the first round of milestones (M1–M10) was finished on 2026-11-24, and it has run on Render's free
+  tier since 2026-12-01. The second round covers data and API, security, and reliability:
+  - Done: index migrations that don't block writes, message history paged by id, a client IP that can't be forged,
+    per-IP request and connection limits, metrics and alerts for Redis and the background workers.
+  - Next: the rest of the error semantics and API contract, startup and shutdown edge cases, account security.
+- **Web**: built alongside the server milestones. Backlog: remove a banned user's messages when the
+  `user_hidden` frame was missed (the Android rule), and a test runner.
+- **Android**: the features above are done, and signed APKs are on GitHub Releases. Backlog: an outbox that survives
+  a restart, and sending several messages at the same time.
 
-Details are in [ROADMAP.md](ROADMAP.md#現況) (in Chinese).
+Dates and details are in [ROADMAP.md](ROADMAP.md#現況) (in Chinese).
 
 ## Getting started
 

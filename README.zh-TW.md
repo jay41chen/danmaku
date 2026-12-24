@@ -25,7 +25,7 @@
 - **自動恢復**：client 重連後補上最新訊息；server 收不到 Redis 訊息時會自己發現並恢復
 - **房間人數**：跨 server 計算，多個分頁算一人；掛掉的 server 上的觀眾會自己過期。首頁把人最多的房間排在前面
 - **防濫用**：按 user、IP、username（登入）限流；登入防帳號列舉（timing）；認得 Unicode 的輸入驗證
-- **可維運**：JSON 結構化 log + request ID（WebSocket 也串得起來）、Prometheus metrics、panic recovery、graceful shutdown、啟動時自動跑 migration
+- **可維運**：JSON 結構化 log + request ID（WebSocket 也串得起來）、Prometheus metrics 與告警、panic recovery、graceful shutdown、啟動時自動跑 migration
 - **網頁版**：房間列表與熱門房間、即時彈幕與飛過畫面的彈幕層、房主與房管的管理功能（ban、指派房管）、免費主機啟動時的等待畫面
 - **Android**：訪客瀏覽、登入與自動換 token、同時登入多個帳號並切換、房間列表與建房、房間頁（歷史、往上捲載入更舊的、發彈幕、即時彈幕、飛的彈幕）；連線只在前景開著，斷線退避重連並補回漏掉的訊息
 
@@ -78,6 +78,8 @@
 | 註冊、登入、refresh 的每 IP 限流有兩種繞法：直接連 server 偽造 IP header，或一直換自己真的擁有的 IPv6 位址；access log 也看不出 server 把 request 算在哪個 IP 上 | header 要「proxy 會覆蓋」**且**「沒有路能繞過 proxy」才可信，所以 Compose 除了 nginx 都只綁 `127.0.0.1`。IPv6 按 /64 計數，再短會讓一戶人家把別戶鎖在外面。IP 由 middleware 算一次，限流和 access log 共用，log 記完整位址 | [0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md) |
 | 一個 client 就能佔滿一台 server 的 100 條 WebSocket，或狂打沒有限流的 API；而且 server 滿了只會直接斷線，看起來跟網路壞掉一樣（`1006`） | 每台 server 在自己的記憶體裡按 IP 計數：10 條 WebSocket，加上每秒 20 個、可連續 100 個 request 的 token bucket。不放 Redis，因為要保護的是這個 process，而且「現在開著幾條」放 Redis 的話，server 當掉後會留下幽靈計數。被拒絕的 WebSocket 先完成 upgrade，再用 `1013`（滿了）或 `1008`（這個 IP 開太多）關閉，因為瀏覽器會隱藏握手失敗的原因。client 照 `Retry-After` 加隨機時間重試；換 token 全程只收到 `429` 時不再登出 | [0044](docs/design/0044-per-ip-limits-in-server-memory.md) |
 | Android 往上捲載入舊訊息時，新訊息還一直進來：畫面給的 id 可能已經過期（最舊的幾則剛被上限擠掉），中間就永久少一段；整頁的作者都被隱藏時，則會一直拿同一頁 | 從哪一則往前拿，由 list 的 reducer 決定，不由畫面決定：用過濾前收到的最小 id。reducer 也記住正在等哪一頁，所以「載入中」一定會結束；接不上 list 的那一頁就丟掉、重新拿。上限在開始拿的時候就放寬，不等結果回來 | [0045](docs/design/0045-android-list-owns-older-page-cursor.md) |
+| Redis 每個回應只慢 300 ms，廣播就全部收不到，雖然 `PUBLISH` 最多可以等 500 ms：限流等 200 ms 就放棄，go-redis 會關掉那條連線，重新連線就把時間用完了 | 呼叫端照樣到期就走，但指令在背景跑完，連線就能留著。背景最多 1 秒，再久 go-redis 會把同一個指令送兩次。現在慢到 450 ms 都不會漏 | [0046](docs/design/0046-slow-redis-commands-finish-in-background.md) |
+| production 的 metrics 沒人讀得到（只對外開一個 port，也不收內網流量）；而且半夜 5 分鐘只有約 20 個 Redis 指令，一個變慢就決定了 p99 | 每台 server 每 60 秒把 metrics 推到 Grafana Cloud，啟動時和關機前也各推一次。告警看比例：每台各自算，5 分鐘內超過 10% 的指令太慢（超過 100 ms）或失敗。本機實測弄壞 Redis 後 48 秒響 | [0047](docs/design/0047-push-metrics-and-ratio-alerts.md) |
 
 ## 架構
 
@@ -186,18 +188,20 @@ flowchart LR
 
 - 每個改動都走「設計 → 實作 → 獨立審查」；修正用 **mutation testing** 驗證：故意把 code 改壞，確認有 test 會 fail
 - Integration test 打真的 PostgreSQL 和 Redis，並開 `-race`；push 前在本機跑，push 後在 GitHub Actions 用全新的 DB、不吃測試快取再跑一次，CI 上缺測試環境變數會 fail 而不是 skip
-- 問題先在本機重現再修：讓 Redis 暫停（`CLIENT PAUSE`）、用 proxy 丟包、砍掉 Pub/Sub 連線、永遠不讀的 client
+- 問題先在本機重現再修：讓 Redis 暫停（`CLIENT PAUSE`）、用 proxy 丟包或延遲回應、砍掉 Pub/Sub 連線、永遠不讀的 client
 - Android 的邏輯用 JVM unit test 測（fake、`kotlinx-coroutines-test`、MockWebServer）；每個功能也在模擬器上連實際的 server 跑過 E2E
 
 ## 進度與接下來
 
 2026-10-08 開始。
 
-- **Server**：排定的 milestone 都完成了（2026-11-24）：跨多台 server 的即時彈幕、refresh token rotation 的登入機制、房間與分頁的房間列表、跨 server 的房間人數和熱門排行、漏訊息的自動恢復、房間角色和 shadow ban、限流、可觀測性、壓測基準、CI、腳本化的故障情境和各自的修正。2026-12-01 起部署在 Render 免費方案。被 shadow ban 的人在歷史裡也看得到自己的訊息（2026-12-18）。接下來是第二輪 milestone（2026-12-18 排定），分三個方向：資料與 API、安全、可靠性與即時性。不擋寫入的加 index 方式已定案（2026-12-22，大表的新 index 用 `CREATE INDEX CONCURRENTLY`）；歷史 API 可以用訊息 id 往前、往後翻頁（2026-12-22）。`resync` 後用 `after` 往後補評估後不做：client 推不出空窗從哪一則開始，維持抓最新 100 則。client 放棄的 request 改記 499，不再算成 500（2026-12-22）。client IP 不能再繞過 proxy 偽造，IPv6 按 /64 限流，access log 補上 client IP（2026-12-22）。每個 IP 在每台 server 每秒最多 20 個 request（可連續 100 個）、最多 10 條 WebSocket；server 滿了會用 close code `1013` 說明；`/metrics` 搬到獨立的 port（2026-12-23）。每個 Redis 指令都量時間和錯誤，Redis 每個回應慢 450 ms 時廣播也不會漏（原本約 250 ms 起就幾乎全漏）；四條告警規則；production 的 metrics 推到 Grafana Cloud（2026-12-24）
-- **網頁版**：跟著 server 的 milestone 一起做（功能見上）。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
-- **Android**：MVP 進行中，做到多帳號切換、release build 連部署的 server、簽名的 APK 放上 GitHub Releases、飛的彈幕層（2026-12-14），另有用常數切換的單一 `Canvas` 版（2026-12-15）；房間頁改成單一狀態加純函式 reducer（MVI，2026-12-15）；清 known issues：登入過期提示、背景回前景重新檢查 server 是否醒著（2026-12-16）；發訊息的 idempotency key（server 去重＋Android 待送列表：失敗的留在列表可重送／刪除，2026-12-16）；往上捲載入更舊的訊息，列表最多 2,000 則（2026-12-23）
+- **Server**：第一輪 milestone（M1–M10）在 2026-11-24 全部完成，2026-12-01 起部署在 Render 免費方案。第二輪分三個方向：資料與 API、安全、可靠性與即時性
+  - 已完成：不擋寫入的加 index 方式、歷史訊息用 id 翻頁、不能偽造的 client IP、每個 IP 的 request 和連線上限、Redis 和背景 worker 的 metrics 與告警
+  - 接下來：錯誤語意與 API 契約的其餘部分、啟動和關機的邊界情況、帳號安全
+- **網頁版**：跟著 server 的 milestone 一起做。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
+- **Android**：上面列的功能都完成了，簽名的 APK 放在 GitHub Releases。backlog：app 重開後還在的待送列表、多則訊息同時傳送
 
-細節見 [ROADMAP](ROADMAP.md#現況)。
+日期和細節見 [ROADMAP](ROADMAP.md#現況)。
 
 ## Tech Stack
 
@@ -208,7 +212,7 @@ flowchart LR
 - **Cache**: Redis 7 (Pub/Sub)
 - **Reverse Proxy**: Nginx 1.27
 - **Infrastructure**: Docker Compose；Render 免費方案（backend）+ Neon（PostgreSQL）+ GitHub Pages（網頁版）；GitHub Actions（server CI）
-- **Observability (local dev)**: Promtail → Loki → Grafana, Prometheus → Grafana
+- **Observability**：本機是 Promtail → Loki → Grafana、Prometheus → Grafana；production 用 OpenTelemetry（OTLP）把 metrics 推到 Grafana Cloud
 - **Middleware**: Request ID → Request logging → Metrics → Panic recovery → CORS（`net/http` + 自製 chain）
 - **Metrics labels**：`http_requests_total` / `http_request_duration_seconds` 的 `path` 是 route pattern（如 `/rooms/{public_id}`，沒比對到 route 記成 `unmatched`），`method` 只收 HTTP 標準的九個（其他記成 `other`）；label 值不由 client 決定，避免被亂打 URL 撐爆 time series
 - **Logging**: slog JSON，透過 context 自動帶 `request_id`
