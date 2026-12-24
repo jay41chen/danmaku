@@ -21,8 +21,12 @@ import (
 // 跟函式庫的預設值一樣；明寫出來，看 code 就知道資料點的間隔
 const pushInterval = 60 * time.Second
 
+// 啟動時那一次推送最多等多久
+// 只限制我們這條 goroutine 等多久，SDK 的推送本身可能更晚才結束
+const firstPushTimeout = 10 * time.Second
+
 // StartPush 開始定時推送。endpoint 是 OTLP 的 base URL（例如 .../otlp），要先由 config 檢查過格式。
-// 回傳的 stop 會停止推送，並在 ctx 到期前做最後一次推送
+// 啟動後立刻在背景推第一次。回傳的 stop 會停止推送，並在 ctx 到期前做最後一次推送
 func StartPush(endpoint string) (stop func(context.Context) error, err error) {
 	return startPush(endpoint, pushInterval)
 }
@@ -55,6 +59,16 @@ func startPush(endpoint string, interval time.Duration) (func(context.Context) e
 			metric.WithProducer(bridge.NewMetricProducer()),
 		)),
 	)
+	// 不等第一個 interval：第一分鐘內增加的 counter 如果第一次出現就是 1，alert 的 increase() 算不到
+	// 開 goroutine：接收端沒回應時不能卡住啟動
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), firstPushTimeout)
+		defer cancel()
+		// ForceFlush 的錯誤只回傳、不會自己進 error handler，要自己交出去才有 log
+		if err := provider.ForceFlush(ctx); err != nil {
+			otel.Handle(err)
+		}
+	}()
 	// Shutdown 會先推最後一次再關掉
 	return provider.Shutdown, nil
 }

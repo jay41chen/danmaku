@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jay41chen/danmaku/server/internal/config"
@@ -558,6 +559,37 @@ func TestServiceHandlerRateLimitsPerIP(t *testing.T) {
 			"Connection", "Upgrade", "Upgrade", "websocket", "Sec-WebSocket-Version", "13", "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
 		if rec.Code != http.StatusTooManyRequests {
 			t.Errorf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+		}
+	})
+}
+
+// 用 synctest：時間是假的，可以直接比對剩下「剛好 3 秒」，也不會真的等 7 秒
+func TestCloseConnsThenPushMetrics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var steps []string
+		// 像 Hub.CloseAll 遇到不回 close frame 的 client：等到 ctx 到期才返回
+		onClose := func(ctx context.Context) {
+			<-ctx.Done()
+			steps = append(steps, "close")
+		}
+		var remaining time.Duration
+		var pushCtxErr error
+		stopPush := func(ctx context.Context) error {
+			steps = append(steps, "push")
+			deadline, _ := ctx.Deadline()
+			remaining, pushCtxErr = time.Until(deadline), ctx.Err()
+			return nil
+		}
+
+		closeConnsThenPushMetrics(shutdownCtx, onClose, stopPush)
+
+		if got := strings.Join(steps, ","); got != "close,push" {
+			t.Errorf("steps = %q, want close,push", got)
+		}
+		if pushCtxErr != nil || remaining != metricsPushStopTimeout {
+			t.Errorf("push ctx: err = %v, remaining = %v, want nil and %v", pushCtxErr, remaining, metricsPushStopTimeout)
 		}
 	})
 }

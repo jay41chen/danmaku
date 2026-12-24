@@ -36,7 +36,7 @@ const ipLimiterSweepInterval = time.Minute
 // 不讓只送一半 header 的連線一直佔著 metrics listener
 const metricsReadHeaderTimeout = 5 * time.Second
 
-// 關機時最後一次 metrics 推送最多等多久：接收端沒回應時不能把整個關機時間吃掉
+// 關機時最後一次 metrics 推送最多等多久：接收端沒回應時不能把整個關機時間吃掉；關 WS 連線也要留這麼多時間給它
 const metricsPushStopTimeout = 3 * time.Second
 
 // logger 在讀 config 之前就要建好（config 錯誤本身也要能 log），所以 level 用 LevelVar：
@@ -467,7 +467,22 @@ func startServer(mux *http.ServeMux, port, metricsPort string, origins []string,
 	}
 	// 傳 shutdownCtx 不傳 ctx：
 	// ctx 收到 signal 時就已經取消了，之後要用 ctx 控制等待時間的話會一進去就放棄
-	onClose(shutdownCtx)
+	closeConnsThenPushMetrics(shutdownCtx, onClose, stopMetricsPush)
+	// 最後才關：上面排空 request、關 WS 的期間還要能 scrape 到
+	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+		slog.Error("metrics server shutdown failed", "error", err)
+	}
+	slog.Info("server stopped gracefully")
+}
+
+// 關連線、再做最後一次 metrics 推送。shutdownCtx 必須有期限
+// onClose 的期限提早 metricsPushStopTimeout：不回 close frame 的 client 會讓它等到期限為止，不預留的話推送拿到的是已到期的 ctx
+// 沒開推送時一樣提早，不為此分兩條路
+func closeConnsThenPushMetrics(shutdownCtx context.Context, onClose func(context.Context), stopMetricsPush func(context.Context) error) {
+	deadline, _ := shutdownCtx.Deadline()
+	closeCtx, cancelClose := context.WithDeadline(shutdownCtx, deadline.Add(-metricsPushStopTimeout))
+	defer cancelClose()
+	onClose(closeCtx)
 	// 排在 onClose 後面：最後一次推送要包含排空期間的數字
 	pushCtx, cancelPush := context.WithTimeout(shutdownCtx, metricsPushStopTimeout)
 	defer cancelPush()
@@ -475,11 +490,6 @@ func startServer(mux *http.ServeMux, port, metricsPort string, origins []string,
 		// 少一次推送不算關機失敗，不改 exit code
 		slog.Warn("metrics push stop failed", "error", err)
 	}
-	// 最後才關：上面排空 request、關 WS 的期間還要能 scrape 到
-	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
-		slog.Error("metrics server shutdown failed", "error", err)
-	}
-	slog.Info("server stopped gracefully")
 }
 
 // 啟動背景清理 job：狀態全在 DB，可以安全重啟（supervise.Restart）；每台 server 都跑，同時 DELETE 同樣的列是安全的

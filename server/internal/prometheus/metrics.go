@@ -124,10 +124,12 @@ var (
 	// 每個 Redis 指令花的時間（含 go-redis 內部重試），成功、失敗都記
 	// label cmd 是指令名稱（小寫），pipeline 整批固定記成 pipeline：值只來自程式用到的指令，
 	// 加上 go-redis 建連線時自己送的（hello、client 等），數量有限；不放 key / 參數
+	// cmd=pipeline 也包含建連線的握手（go-redis 用 pipeline 送），不只我們自己的 pipeline
 	redisCommandDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "redis_command_duration_seconds",
-			Help:    "Duration of Redis commands in seconds, including go-redis retries; a pipeline is one observation with cmd=pipeline",
+			Name: "redis_command_duration_seconds",
+			Help: "Duration of Redis commands in seconds, including go-redis retries; a pipeline is one observation with cmd=pipeline",
+			// .1 不能拿掉或改值：config/alert-rules.yml 的 RedisSlow 用 le="0.1"
 			Buckets: []float64{.0005, .001, .0025, .005, .01, .025, .05, .1, .2, .5, 1, 2, 5},
 		},
 		[]string{"cmd"},

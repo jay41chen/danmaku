@@ -15,7 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// 除了最後一個，都不需要 Redis：直接呼叫 hook，next 用假的
+// 除了最後兩個，都不需要 Redis：直接呼叫 hook，next 用假的
 // metric 是 process 全域的：比 before/after 差值，指令名稱每個 test 用自己的
 
 // 假的 Redis 錯誤回覆（跟 go-redis 的 proto.RedisError 一樣實作 redis.Error）
@@ -216,5 +216,20 @@ func TestNewRedisStoreMeasuresCommands(t *testing.T) {
 
 	if got := promtest.RedisCommandDurationCount("ping") - before; got < 1 {
 		t.Errorf("ping duration observations = %d, want >= 1", got)
+	}
+}
+
+// 需要真的 Redis：握手不能送 server 不支援的指令，否則每次啟動都記一筆假錯誤
+func TestNewRedisStoreHandshakeHasNoClientError(t *testing.T) {
+	url := testenv.Require(t, "TEST_REDIS_URL")
+	before := readCommandMetrics("client")
+
+	if _, err := NewRedisStore(t.Context(), url); err != nil {
+		t.Fatalf("NewRedisStore: %v", err)
+	}
+
+	after := readCommandMetrics("client")
+	if after.other != before.other || after.timeout != before.timeout {
+		t.Errorf("client errors: other +%v, timeout +%v, want 0", after.other-before.other, after.timeout-before.timeout)
 	}
 }

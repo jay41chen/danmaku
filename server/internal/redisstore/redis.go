@@ -11,6 +11,7 @@ import (
 	"github.com/jay41chen/danmaku/server/internal/randx"
 	"github.com/jay41chen/danmaku/server/internal/supervise"
 	"github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/maintnotifications"
 )
 
 type RedisStore struct {
@@ -78,6 +79,8 @@ func NewRedisStore(ctx context.Context, address string) (*RedisStore, error) {
 	// 這個選項只影響一般指令 / pipeline，沒有期限的 ctx 行為不變
 	// PubSub 的 SUB / UNSUB / Receive 本來就直接套用 ctx 期限，不受這個選項影響
 	option.ContextTimeoutEnabled = true
+	// 預設的 auto 模式握手時會送 CLIENT MAINT_NOTIFICATIONS，一般的 Redis / Valkey 會拒絕，被 metricsHook 記成假錯誤
+	option.MaintNotificationsConfig = &maintnotifications.Config{Mode: maintnotifications.ModeDisabled}
 
 	applyClientDefaults(option)
 	client := redis.NewClient(option)
