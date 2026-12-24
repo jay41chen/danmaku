@@ -129,6 +129,35 @@ func TestEscalateDoesNotRestart(t *testing.T) {
 	}
 }
 
+// worker 一啟動 worker_panics_total{worker} 就以 0 存在，不用等第一次 panic（alert 的 increase 才算得到第一次）
+func TestStartCreatesWorkerPanicSeries(t *testing.T) {
+	starts := map[string]func(name string, worker func(context.Context)){
+		"test_series_restart": func(name string, worker func(context.Context)) {
+			Restart(context.Background(), discardLogger, name, worker)
+		},
+		"test_series_escalate": func(name string, worker func(context.Context)) {
+			Escalate(context.Background(), discardLogger, name, worker)
+		},
+	}
+	for name, start := range starts {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			start(name, func(context.Context) {
+				called = true
+				if !promtest.WorkerPanicSeriesExists(name) {
+					t.Error("worker_panics_total series missing while the worker runs, want it created at start")
+				}
+				if got := promtest.WorkerPanicCount(name); got != 0 {
+					t.Errorf("worker_panics_total = %v, want 0", got)
+				}
+			})
+			if !called {
+				t.Fatal("worker was not called")
+			}
+		})
+	}
+}
+
 func TestRunReturnsWhenWorkerReturns(t *testing.T) {
 	const name = "test_returns"
 	w := newScriptedWorker() // 第一次就正常 return

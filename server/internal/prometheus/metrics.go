@@ -163,6 +163,12 @@ func RateLimited(rule string) {
 	rateLimitedTotal.WithLabelValues(rule).Inc()
 }
 
+// 把某個 worker 的 worker_panics_total 建成 0（已經存在就不動它的值），worker 啟動時呼叫
+// CounterVec 的 series 第一次 Inc 才會出現：直接以 1 出現的話 increase() 算出來是 0，第一次 panic 的 alert 不會響
+func InitWorkerPanicCount(worker string) {
+	workerPanicsTotal.WithLabelValues(worker)
+}
+
 // 背景 worker panic 被接住（之後會原地重啟，或超過上限讓 process 掛掉）
 func WorkerPanic(worker string) {
 	workerPanicsTotal.WithLabelValues(worker).Inc()

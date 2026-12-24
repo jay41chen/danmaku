@@ -86,6 +86,9 @@ func run(ctx context.Context, logger *slog.Logger, name string, worker func(cont
 	var startTime time.Time
 	var count int
 
+	// 在 worker 跑之前就讓 series 以 0 存在，WorkerPanic alert 才抓得到第一次 panic
+	prom.InitWorkerPanicCount(name)
+
 	for {
 		rec, stack := runOnce(ctx, worker)
 

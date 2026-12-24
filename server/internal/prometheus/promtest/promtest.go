@@ -72,6 +72,11 @@ func WorkerPanicCount(worker string) float64 {
 	return find("worker_panics_total", map[string]string{"worker": worker}).GetCounter().GetValue()
 }
 
+// worker_panics_total {worker} 這條 series 存不存在（值是 0 也算存在）
+func WorkerPanicSeriesExists(worker string) bool {
+	return find("worker_panics_total", map[string]string{"worker": worker}) != nil
+}
+
 // client_ip_fallback_total {reason}
 func ClientIPFallbackCount(reason string) float64 {
 	return find("client_ip_fallback_total", map[string]string{"reason": reason}).GetCounter().GetValue()
