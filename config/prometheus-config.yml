@@ -1,5 +1,11 @@
 global:
   scrape_interval: 15s
+  # 多久檢查一次 alert rule；預設 1m。實測 Redis 變慢後，1m 要約 2 分鐘才響，15s 約 48 秒
+  evaluation_interval: 15s
+
+# 相對路徑以這個設定檔所在的目錄為準（container 內是 /etc/prometheus），掛載見 docker-compose.yml
+rule_files:
+  - alert-rules.yml
 
 scrape_configs:
   - job_name: danmaku-server

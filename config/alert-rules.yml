@@ -1,0 +1,63 @@
+# Prometheus alert rule，unit test 在 alert-rules.test.yml（promtool test rules）
+# 沒有接 Alertmanager：alert 只看得到在 Prometheus 的 /alerts 頁面，不會通知任何人
+#
+# 每條都按 instance（每台 server）各自算：全部加在一起的話，一台壞掉的 server 會被其他健康的稀釋掉，
+# 例如一台全部指令都慢、另一台流量是它的幾十倍，整體比例還是很低
+#
+# 都不設 for：比例的兩條（RedisSlow、RedisFailing）5 分鐘的時間窗已經把一下子的抖動攤平；
+# 次數的兩條（PubSubDeaf、WorkerPanic）發生一次就要知道
+#
+# 比例用「超過 10%」而不是看 p99：半夜 5 分鐘大約只有 20 個 Redis 指令，卡一下就是 5%，
+# p99 會直接被那一個指令決定；10% 代表至少 3 個指令出問題才會響
+groups:
+  - name: danmaku
+    rules:
+      # 為什麼是 100ms：限流器等 Redis 最多 200ms，超過就放棄（大部分規則放行；登入、註冊改成擋下），
+      # 所以要在碰到 200ms 之前先警告
+      # 用 le="0.1" 的 bucket 算「超過 100ms 的比例」，不用 histogram_quantile（理由見最上面）
+      # le 的字串要跟 /metrics 吐出來的一模一樣，bucket 定義在 server/internal/prometheus/metrics.go
+      - alert: RedisSlow
+        expr: |
+          (
+              sum by (instance) (rate(redis_command_duration_seconds_count[5m]))
+            - sum by (instance) (rate(redis_command_duration_seconds_bucket{le="0.1"}[5m]))
+          )
+          / sum by (instance) (rate(redis_command_duration_seconds_count[5m]))
+          > 0.1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis is slow: more than 10% of commands took over 100 ms"
+          description: "Sending and loading messages may lag. If commands reach 200 ms, rate limiting gives up (most limits let requests through; login and register are rejected). Check Redis first (CPU, SLOWLOG, network), then redis_command_duration_seconds by cmd."
+
+      # redis_command_errors_total 第一次失敗才會出現那條 series，第一個 scrape 到的值不算增加量；
+      # 持續失敗的話第二次 scrape 起比例就會上升，所以不用預先建立
+      - alert: RedisFailing
+        expr: |
+          sum by (instance) (rate(redis_command_errors_total[5m]))
+          / sum by (instance) (rate(redis_command_duration_seconds_count[5m]))
+          > 0.1
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is failing: more than 10% of commands returned an error"
+          description: "Users may not see new messages live, login and register may be rejected, and rate limits may not be enforced. Check that Redis is up and reachable first, then redis_command_errors_total by cmd and kind and the server logs."
+
+      - alert: PubSubDeaf
+        expr: sum by (instance) (increase(redis_pubsub_deaf_total[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A server stopped receiving from Redis Pub/Sub and rebuilt the connection"
+          description: "Viewers on this server may have missed live messages for a while before clients were told to resync. Check the server log for 'pubsub judged deaf', then Redis and the network between them."
+
+      # 抓得到的只有「panic 之後 process 還活著」的情況：Escalate、或 Restart 第 3 次 panic 會讓 process 掛掉，
+      # 加上去的 1 通常來不及被 scrape 到，那種要看 log
+      # series 要先以 0 存在 increase 才算得到第一次，見 supervise.run
+      - alert: WorkerPanic
+        expr: sum by (instance, worker) (increase(worker_panics_total[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Background worker {{ $labels.worker }} panicked"
+          description: "Live features run by this worker may have dropped or delayed updates on this server. Check the server log for 'worker panic recovered' and its stacktrace first."

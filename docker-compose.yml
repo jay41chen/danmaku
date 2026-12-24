@@ -117,6 +117,7 @@ services:
         container_name: danmaku-prometheus
         volumes:
             - ./config/prometheus-config.yml:/etc/prometheus/prometheus.yml:ro
+            - ./config/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
             - /var/run/docker.sock:/var/run/docker.sock:ro
             - promdata:/prometheus
         group_add:

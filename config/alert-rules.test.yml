@@ -1,0 +1,237 @@
+# alert-rules.yml 的 unit test
+# 跑法（repo 根目錄，只用本機已有的 image）：
+#   docker run --rm --pull=never --entrypoint promtool -v "$PWD/config:/c:ro" prom/prometheus:v3.15.0 test rules /c/alert-rules.test.yml
+#
+# series 寫法：'0+10x20' = 從 0 開始每 15 秒加 10，共 21 個點（0m～5m）；'_' = 這個時間點 series 還不存在
+# alert 的 annotations 要跟 rule 完全一樣，promtool 才算符合
+rule_files:
+  - alert-rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: normal traffic fires nothing
+    interval: 15s
+    input_series:
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.1"}'
+        values: '0+100x40'
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.2"}'
+        values: '0+100x40'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="get"}'
+        values: '0+100x40'
+      - series: 'redis_command_errors_total{instance="a",cmd="get",kind="timeout"}'
+        values: '1x40'
+      - series: 'redis_pubsub_deaf_total{instance="a"}'
+        values: '0x40'
+      - series: 'worker_panics_total{instance="a",worker="presence"}'
+        values: '0x40'
+    alert_rule_test:
+      - { eval_time: 10m, alertname: RedisSlow, exp_alerts: [] }
+      - { eval_time: 10m, alertname: RedisFailing, exp_alerts: [] }
+      - { eval_time: 10m, alertname: PubSubDeaf, exp_alerts: [] }
+      - { eval_time: 10m, alertname: WorkerPanic, exp_alerts: [] }
+
+  - name: quiet night, 1 of 20 commands slow or failed does not fire
+    interval: 15s
+    input_series:
+      # 每 15 秒一個指令 = 5 分鐘 20 個；5m15s 那個指令超過 200ms 而且失敗
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.1"}'
+        values: '0+1x20 20+1x20'
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.2"}'
+        values: '0+1x20 20+1x20'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="get"}'
+        values: '0+1x41'
+      - series: 'redis_command_errors_total{instance="a",cmd="get",kind="other"}'
+        values: '0x20 1x20'
+    alert_rule_test:
+      - { eval_time: 6m, alertname: RedisSlow, exp_alerts: [] }
+      - { eval_time: 6m, alertname: RedisFailing, exp_alerts: [] }
+
+  - name: quiet night, all 20 commands slow fires
+    interval: 15s
+    input_series:
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.1"}'
+        values: '0x40'
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.2"}'
+        values: '0x40'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="get"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RedisSlow
+        exp_alerts:
+          - exp_labels: { instance: a, severity: warning }
+            exp_annotations: &slow
+              summary: "Redis is slow: more than 10% of commands took over 100 ms"
+              description: "Sending and loading messages may lag. If commands reach 200 ms, rate limiting gives up (most limits let requests through; login and register are rejected). Check Redis first (CPU, SLOWLOG, network), then redis_command_duration_seconds by cmd."
+      - { eval_time: 10m, alertname: RedisFailing, exp_alerts: [] }
+
+  - name: commands between 100 ms and 200 ms count as slow
+    interval: 15s
+    input_series:
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.1"}'
+        values: '0x40'
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.2"}'
+        values: '0+10x40'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="get"}'
+        values: '0+10x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RedisSlow
+        exp_alerts:
+          - exp_labels: { instance: a, severity: warning }
+            exp_annotations: *slow
+
+  - name: exactly 10 percent does not fire
+    interval: 15s
+    input_series:
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.1"}'
+        values: '0+9x40'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="get"}'
+        values: '0+10x40'
+      - series: 'redis_command_errors_total{instance="a",cmd="get",kind="timeout"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - { eval_time: 10m, alertname: RedisSlow, exp_alerts: [] }
+      - { eval_time: 10m, alertname: RedisFailing, exp_alerts: [] }
+
+  - name: Redis down with fast failures fires RedisFailing only, summed over cmd and kind
+    interval: 15s
+    input_series:
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.1"}'
+        values: '0+10x40'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="get"}'
+        values: '0+10x40'
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="publish",le="0.1"}'
+        values: '0+10x40'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="publish"}'
+        values: '0+10x40'
+      # 單看任何一條都不到 10%（2/20、1/20），加起來 15%
+      - series: 'redis_command_errors_total{instance="a",cmd="get",kind="timeout"}'
+        values: '0+2x40'
+      - series: 'redis_command_errors_total{instance="a",cmd="publish",kind="other"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RedisFailing
+        exp_alerts:
+          - exp_labels: { instance: a, severity: critical }
+            exp_annotations: &failing
+              summary: "Redis is failing: more than 10% of commands returned an error"
+              description: "Users may not see new messages live, login and register may be rejected, and rate limits may not be enforced. Check that Redis is up and reachable first, then redis_command_errors_total by cmd and kind and the server logs."
+      - { eval_time: 10m, alertname: RedisSlow, exp_alerts: [] }
+
+  - name: error series that appears late still fires
+    interval: 15s
+    input_series:
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.1"}'
+        values: '0+10x40'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="get"}'
+        values: '0+10x40'
+      # 前 5 分鐘沒失敗過，series 不存在；5m15s 第一次出現時就已經是 5
+      - series: 'redis_command_errors_total{instance="a",cmd="get",kind="timeout"}'
+        values: '_x20 5+5x19'
+    alert_rule_test:
+      - { eval_time: 5m15s, alertname: RedisFailing, exp_alerts: [] }
+      - eval_time: 10m
+        alertname: RedisFailing
+        exp_alerts:
+          - exp_labels: { instance: a, severity: critical }
+            exp_annotations: *failing
+
+  - name: slow and failing alerts clear after recovery
+    interval: 15s
+    input_series:
+      # 前 5 分鐘全部又慢又失敗，之後恢復
+      - series: 'redis_command_duration_seconds_bucket{instance="a",cmd="get",le="0.1"}'
+        values: '0x20 10+10x39'
+      - series: 'redis_command_duration_seconds_count{instance="a",cmd="get"}'
+        values: '0+10x60'
+      - series: 'redis_command_errors_total{instance="a",cmd="get",kind="timeout"}'
+        values: '0+10x20 200x39'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RedisSlow
+        exp_alerts:
+          - exp_labels: { instance: a, severity: warning }
+            exp_annotations: *slow
+      - eval_time: 5m
+        alertname: RedisFailing
+        exp_alerts:
+          - exp_labels: { instance: a, severity: critical }
+            exp_annotations: *failing
+      - { eval_time: 15m, alertname: RedisSlow, exp_alerts: [] }
+      - { eval_time: 15m, alertname: RedisFailing, exp_alerts: [] }
+
+  - name: one deaf event fires, then clears
+    interval: 15s
+    input_series:
+      - series: 'redis_pubsub_deaf_total{instance="a"}'
+        values: '0x20 1x40'
+      - series: 'redis_pubsub_deaf_total{instance="b"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PubSubDeaf
+        exp_alerts:
+          - exp_labels: { instance: a, severity: warning }
+            exp_annotations:
+              summary: "A server stopped receiving from Redis Pub/Sub and rebuilt the connection"
+              description: "Viewers on this server may have missed live messages for a while before clients were told to resync. Check the server log for 'pubsub judged deaf', then Redis and the network between them."
+      - { eval_time: 15m, alertname: PubSubDeaf, exp_alerts: [] }
+
+  - name: worker series going 0 to 1 fires with that worker, then clears
+    interval: 15s
+    input_series:
+      - series: 'worker_panics_total{instance="a",worker="presence"}'
+        values: '0x20 1x40'
+      - series: 'worker_panics_total{instance="a",worker="broadcast"}'
+        values: '0x60'
+      - series: 'worker_panics_total{instance="b",worker="presence"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: WorkerPanic
+        exp_alerts:
+          - exp_labels: { instance: a, worker: presence, severity: critical }
+            exp_annotations:
+              summary: "Background worker presence panicked"
+              description: "Live features run by this worker may have dropped or delayed updates on this server. Check the server log for 'worker panic recovered' and its stacktrace first."
+      - { eval_time: 15m, alertname: WorkerPanic, exp_alerts: [] }
+
+  # 這就是 supervise 要先把 series 建成 0 的原因：直接以 1 出現，increase 是 0
+  - name: worker series that appears already at 1 does not fire
+    interval: 15s
+    input_series:
+      - series: 'worker_panics_total{instance="a",worker="presence"}'
+        values: '_x20 1x20'
+    alert_rule_test:
+      - { eval_time: 6m, alertname: WorkerPanic, exp_alerts: [] }
+
+  - name: one bad server among two is not diluted by the healthy one
+    interval: 15s
+    input_series:
+      - series: 'redis_command_duration_seconds_bucket{instance="bad",cmd="get",le="0.1"}'
+        values: '0x40'
+      - series: 'redis_command_duration_seconds_count{instance="bad",cmd="get"}'
+        values: '0+1x40'
+      - series: 'redis_command_errors_total{instance="bad",cmd="get",kind="timeout"}'
+        values: '0+1x40'
+      # 健康那台的流量是壞掉那台的 100 倍：不分 instance 的話比例只剩約 1%
+      - series: 'redis_command_duration_seconds_bucket{instance="good",cmd="get",le="0.1"}'
+        values: '0+100x40'
+      - series: 'redis_command_duration_seconds_count{instance="good",cmd="get"}'
+        values: '0+100x40'
+      - series: 'redis_command_errors_total{instance="good",cmd="get",kind="timeout"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RedisSlow
+        exp_alerts:
+          - exp_labels: { instance: bad, severity: warning }
+            exp_annotations: *slow
+      - eval_time: 10m
+        alertname: RedisFailing
+        exp_alerts:
+          - exp_labels: { instance: bad, severity: critical }
+            exp_annotations: *failing
