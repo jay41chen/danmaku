@@ -16,6 +16,8 @@ export interface SessionSnapshot {
 }
 
 const REFRESH_KEY = "danmaku.refreshToken";
+// 不是憑證，只用來通知其他分頁「最後登入的是誰」；只有 logout() 會刪，殘留值下次登入覆蓋
+const USER_ID_KEY = "danmaku.userId";
 const REFRESH_LEEWAY_SEC = 300; // 到期前 5 分鐘主動 refresh
 const REFRESH_DEADLINE_MS = 10_000; // 總重試期限，見 withDeadline
 // 429 後剩餘期限不到這麼久就不再送：被自己的期限 abort 會當成非 429 失敗而登出，server 也可能已 rotate
@@ -56,6 +58,35 @@ function removeRefreshToken() {
     localStorage.removeItem(REFRESH_KEY);
   } catch {
     /* ignore */
+  }
+}
+function readUserId(): string | null {
+  try {
+    return localStorage.getItem(USER_ID_KEY);
+  } catch {
+    return null;
+  }
+}
+function writeUserId(id: number) {
+  try {
+    localStorage.setItem(USER_ID_KEY, String(id));
+  } catch {
+    /* 寫不進去：其他分頁收不到通知 */
+  }
+}
+function removeUserId() {
+  try {
+    localStorage.removeItem(USER_ID_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+// 連讀 window.localStorage 都可能 throw（網站資料被封鎖）
+function isLocalStorage(area: Storage | null): boolean {
+  try {
+    return area === localStorage;
+  } catch {
+    return false;
   }
 }
 
@@ -124,6 +155,12 @@ function dropMemorySession() {
 function clearAll() {
   removeRefreshToken(); // 先刪：dropMemorySession 會通知 listeners
   dropMemorySession();
+}
+
+// 共用的 session 是否已換成別的帳號：睡眠 / bfcache 醒來時，timer 可能比排隊中的 storage 事件先跑
+function isSessionTakenOver(): boolean {
+  const id = readUserId();
+  return snapshot.user !== null && id !== null && id !== String(snapshot.user.id);
 }
 
 interface TokenPair {
@@ -232,6 +269,11 @@ async function tryRefresh(
 function refresh(): Promise<boolean> {
   const existing = currentInflight();
   if (existing) return existing;
+  // storage 的 token 是別的帳號的：不能拿來換
+  if (isSessionTakenOver()) {
+    dropMemorySession();
+    return Promise.resolve(false);
+  }
   const rt = readRefreshToken();
   if (!rt) {
     clearAll();
@@ -249,7 +291,7 @@ function refresh(): Promise<boolean> {
       result = await withDeadline((s) => tryRefresh(rt, s));
     } catch (e) {
       // 理論上不會發生（withDeadline 自己會吞掉錯誤）；萬一發生，當成 refresh 失敗：
-      // 走下面 undefined → clearAll 的路，不要讓 promise reject（呼叫端多是 void，會變 unhandled rejection、狀態卡在 refreshing）
+      // 走下面 undefined 的失敗分支（這個分頁登出，storage 的 token 沒被換過才刪），不要讓 promise reject（呼叫端多是 void，會變 unhandled rejection、狀態卡在 refreshing）
       // 只印 name：錯誤物件的 message / stack / cause 內容不受控，可能夾帶 token
       console.error("refresh: unexpected error", e instanceof Error ? e.name : typeof e);
       result = undefined;
@@ -272,7 +314,14 @@ function refresh(): Promise<boolean> {
     if (result === undefined || result === "rejected") {
       // 超過 deadline（且不全是 429）也清掉：server 可能已 rotate 但回應掉了，
       // 拖過 server 的 grace 再拿舊 token 會被判定 duplicate use
-      clearAll();
+      // 只有 storage 裡還是送出的那顆才刪：不同代表其他分頁已換掉或刪掉，那份不歸這個分頁管
+      if (readRefreshToken() === rt) clearAll();
+      else dropMemorySession();
+      return false;
+    }
+    // 送出期間其他分頁換了帳號、storage 事件還沒跑到：寫下去會蓋掉那個帳號的 token
+    if (isSessionTakenOver()) {
+      dropMemorySession();
       return false;
     }
     applyTokens(result);
@@ -319,6 +368,7 @@ export function bootstrap(): Promise<void> {
       dropMemorySession();
     } else {
       reportAccepted(token);
+      writeUserId(me.id); // 改版前就登入的 session 還沒有 id；同值重寫不會觸發 storage 事件
       setSnapshot("authenticated", me);
     }
   })();
@@ -346,6 +396,7 @@ export async function login(username: string, password: string): Promise<void> {
   const data = (await res.json()) as TokenPair & { user: User };
   epoch++; // 讓任何進行中的舊 refresh 結果作廢
   applyTokens(data);
+  writeUserId(data.user.id);
   setSnapshot("authenticated", data.user);
 }
 
@@ -370,6 +421,7 @@ export async function register(
 }
 
 export async function logout(): Promise<void> {
+  const user = snapshot.user; // 要在 await 前記住：refresh 失敗會把它清掉
   // 先等進行中的 refresh 結束：否則 /refresh 與 /logout 會帶同一顆舊 token，
   // server 若先處理 /logout（撤銷原因 'logout'，不適用 rotated 的 grace），
   // 後到的 /refresh 會被判定 duplicate use，連帶登出該使用者所有裝置。
@@ -382,11 +434,28 @@ export async function logout(): Promise<void> {
       /* refresh 不會 reject；保險起見，無論如何都要繼續登出 */
     }
   }
+  // 這個分頁已經被登出（其他分頁的通知，或上面的 refresh 失敗）：
+  // storage 裡的 token 可能屬於別的帳號，繼續下去會把它刪掉並撤銷
+  if (accessToken === null) {
+    // 按登出時還在登入中、id 仍是自己的：照樣通知其他分頁
+    // token 也要刪：同帳號的其他分頁可能已存了新的，留著的話重新整理又會登入
+    if (user !== null && readUserId() === String(user.id)) {
+      removeUserId();
+      removeRefreshToken();
+    }
+    return;
+  }
+  // 別的帳號的 session 不歸這次登出管：只丟掉自己的 memory
+  if (isSessionTakenOver()) {
+    dropMemorySession();
+    return;
+  }
   const rt = readRefreshToken(); // refresh 成功時這已是 rotate 後的新 token
   // 整輪 429 的話 token 沒被用過、還在，照常送 /logout 沒有重複使用的問題。
-  // 其他 refresh 失敗（逾時 / 被拒）時這裡是 null → 故意不送 /logout：
+  // 其他 refresh 失敗（逾時 / 被拒）時上面已經 return → 故意不送 /logout：
   // 舊 token 的 /refresh 封包可能還在路上，再送 /logout(舊 token) 會讓它被判成 duplicate use、所有裝置登出
   // 代價是舊 token 在 server 留到過期（本機已刪，外洩面不變）
+  removeUserId(); // 只有 logout() 才通知其他分頁
   clearAll(); // 先清本地，不等 server
   if (!rt) return;
   try {
@@ -399,6 +468,25 @@ export async function logout(): Promise<void> {
     /* best-effort */
   }
 }
+
+// storage 事件只在「其他」分頁觸發。
+// 這裡不能寫或刪 localStorage、也不打 /logout：共用的資料現在屬於那個分頁（它可能已經又登入了）
+window.addEventListener("storage", (event) => {
+  if (!isLocalStorage(event.storageArea)) return;
+  // key 為 null 代表 localStorage.clear()
+  if (event.key !== USER_ID_KEY && event.key !== null) return;
+  if (snapshot.status === "anonymous") return;
+  if (event.key === null || event.newValue === null) {
+    dropMemorySession();
+    return;
+  }
+  // 還沒有 user（bootstrap 中）時看舊值：一個 id 換成另一個 = 換帳號；
+  // 舊值是 null 則可能只是改版前的 session 第一次補寫 id，忽略
+  const switched = snapshot.user
+    ? String(snapshot.user.id) !== event.newValue
+    : event.oldValue !== null;
+  if (switched) dropMemorySession();
+});
 
 export function reportAccepted(token: string) {
   if (token === accessToken) acceptedToken = token;
