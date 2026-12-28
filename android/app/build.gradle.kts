@@ -3,7 +3,6 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.kotlin.serialization) // Navigation 3 的 NavKey（back stack 存檔）用 @Serializable
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
 }
@@ -76,29 +75,14 @@ android {
 }
 
 dependencies {
-    implementation(project(":domain"))
+    implementation(project(":ui"))
+    // app 自己不用 repository；但 Hilt 組 DI 圖時要看得到 :data 的實作
     implementation(project(":data"))
+    implementation(project(":domain"))
+    // 沒有直接 import；拿掉的話 APK 裡的 androidx.core 會從 1.17 降回 1.16
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.webkit) // 在背景啟動 WebView、captcha 頁和 app 之間的訊息通道
-    implementation(libs.kotlinx.serialization.json) // 解析 captcha 頁傳回的訊息
-    implementation(libs.androidx.navigation3.runtime)
-    implementation(libs.androidx.navigation3.ui)
-    implementation(libs.androidx.lifecycle.viewmodel.navigation3)
-    implementation(libs.androidx.paging.compose)
     implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
-    implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
-    debugImplementation(libs.androidx.compose.ui.tooling)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
-    testImplementation(libs.junit)
-    testImplementation(libs.kotlinx.coroutines.test)
 }
