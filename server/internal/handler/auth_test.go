@@ -19,6 +19,7 @@ import (
 	middleware "github.com/jay41chen/danmaku/server/internal/middleware"
 	"github.com/jay41chen/danmaku/server/internal/model"
 	"github.com/jay41chen/danmaku/server/internal/prometheus/promtest"
+	"github.com/jay41chen/danmaku/server/internal/usecase"
 )
 
 func TestHandleRegister(t *testing.T) {
@@ -59,6 +60,23 @@ func TestHandleRegister(t *testing.T) {
 			}
 		})
 	}
+
+	// 本地清單沒有、但出現在外洩資料的密碼：跟常見密碼回同一個 code
+	t.Run("leaked password returns password_too_common", func(t *testing.T) {
+		uc := usecase.NewAuthUseCase(&fakeDBStore{createID: 7}, &fakeRateLimiter{}, testTokens, &fakeLeakedPasswordChecker{leaked: true})
+		h := NewAuthHandler(uc)
+		req := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(validBody))
+		rec := httptest.NewRecorder()
+
+		serveWithClientIP(h.HandleRegister, rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d (body: %q)", rec.Code, http.StatusBadRequest, rec.Body.String())
+		}
+		if got := decodeErrorBody(t, rec).Code; got != "password_too_common" {
+			t.Errorf("code = %q, want %q", got, "password_too_common")
+		}
+	})
 
 	// 成功的 case 要多驗 response body 和存進去的 hash，形狀不同，單獨寫
 	t.Run("success returns 201 and stores hash", func(t *testing.T) {

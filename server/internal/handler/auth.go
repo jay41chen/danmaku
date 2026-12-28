@@ -83,7 +83,7 @@ type refreshRequest struct {
 // flow:
 // 問 IP 限流（use case）
 // 解析 body
-// 交給 use case（檢查帳密格式、hash、建立 user）
+// 交給 use case（檢查帳密格式、查外洩、hash、建立 user）
 // 回 201
 func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	// 做ip的429 check（在 bcrypt 之前擋，不讓攻擊者讓 server 做白工）

@@ -40,10 +40,10 @@ func withoutURL(err error) error {
 	return err
 }
 
-// IsBreached 查詢密碼是否出現在 HIBP 的外洩資料。
+// IsLeaked 查詢密碼是否出現在 HIBP 的外洩資料。
 // ctx 是呼叫端的 context；password 是明文密碼。
-// breached 為 true 代表密碼外洩過。回傳 false 加 error 代表查詢沒有完成，要怎麼處理由呼叫端決定。
-func (c *Client) IsBreached(ctx context.Context, password string) (bool, error) {
+// leaked 為 true 代表密碼外洩過。回傳 false 加 error 代表查詢沒有完成，要怎麼處理由呼叫端決定。
+func (c *Client) IsLeaked(ctx context.Context, password string) (bool, error) {
 	prefix, suffix := splitHash(password)
 	// 只送 prefix，HIBP 不會知道完整的 hash
 	rangeURL := c.baseURL + "/range/" + prefix

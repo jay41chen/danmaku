@@ -35,9 +35,10 @@ var (
 
 // 驗證失敗回傳的 sentinel：帶 code，handler 用 httpx.WriteCodedError 直接寫成錯誤回應
 var (
-	errUsernameInvalid   = &model.CodedError{Code: "username_invalid", Message: "username must be 3-32 characters of letters, digits or _"}
-	errPasswordLength    = &model.CodedError{Code: "password_length", Message: "password must be 8-72 bytes"}
-	errPasswordTooCommon = &model.CodedError{Code: "password_too_common", Message: "password is too common"}
+	errUsernameInvalid = &model.CodedError{Code: "username_invalid", Message: "username must be 3-32 characters of letters, digits or _"}
+	errPasswordLength  = &model.CodedError{Code: "password_length", Message: "password must be 8-72 bytes"}
+	// 查到密碼出現在外洩資料時也回這個（use case 用，所以匯出）
+	ErrPasswordTooCommon = &model.CodedError{Code: "password_too_common", Message: "password is too common"}
 )
 
 // 只允許3~32位的英數；失敗回 errUsernameInvalid
@@ -48,13 +49,13 @@ func ValidateUsername(username string) error {
 	return nil
 }
 
-// 只允許8~72byte的任意輸入；長度不符回 errPasswordLength，太常見回 errPasswordTooCommon
+// 只允許8~72byte的任意輸入；長度不符回 errPasswordLength，太常見回 ErrPasswordTooCommon
 func ValidatePassword(password string) error {
 	if len(password) < 8 || len(password) > 72 {
 		return errPasswordLength
 	}
 	if _, inList := commonPasswords[strings.ToLower(password)]; inList {
-		return errPasswordTooCommon
+		return ErrPasswordTooCommon
 	}
 	return nil
 }

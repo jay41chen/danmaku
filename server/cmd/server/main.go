@@ -13,6 +13,7 @@ import (
 	"github.com/jay41chen/danmaku/server/internal/auth"
 	"github.com/jay41chen/danmaku/server/internal/config"
 	"github.com/jay41chen/danmaku/server/internal/handler"
+	"github.com/jay41chen/danmaku/server/internal/hibp"
 	"github.com/jay41chen/danmaku/server/internal/httpx"
 	"github.com/jay41chen/danmaku/server/internal/loadtiming"
 	logging "github.com/jay41chen/danmaku/server/internal/logging"
@@ -60,7 +61,9 @@ func main() {
 	redis := initRedis(cfg.RedisURL)
 
 	roomUseCase := usecase.NewRoomUseCase(db, redis)
-	authUseCase := usecase.NewAuthUseCase(db, redis, tokens) // WS auth frame 和 auth handler 共用
+	// 逾時在 hibp client 裡面用 context 控制，http.Client 不另外設
+	leakChecker := hibp.NewClient(&http.Client{}, hibp.DefaultBaseURL)
+	authUseCase := usecase.NewAuthUseCase(db, redis, tokens, leakChecker) // WS auth frame 和 auth handler 共用
 
 	// RedisStore 同時實作 Pub/Sub 和限流器（use case 的 limiter），同一條連線共用
 	wsHandler := handler.NewWebsocketHandler(redis, roomUseCase, authUseCase, tokens, handler.WithMaxClients(cfg.WSMaxClients), handler.WithMaxClientsPerIP(cfg.WSMaxClientsPerIP))

@@ -63,23 +63,30 @@ type tokenIssuer interface {
 	IssueAccessToken(userID int64) (token string, expiresIn time.Duration, err error)
 }
 
+// 查密碼有沒有外洩過：*hibp.Client 自動符合；回 error 代表查詢沒有完成
+type leakedPasswordChecker interface {
+	IsLeaked(ctx context.Context, password string) (bool, error)
+}
+
 // 帳號的業務操作（註冊、登入、refresh、登出、查目前 user）：不知道 HTTP 和 SQL
 type AuthUseCase struct {
-	store   authStore
-	limiter authLimiter
-	tokens  tokenIssuer
-	logger  *slog.Logger
+	store       authStore
+	limiter     authLimiter
+	tokens      tokenIssuer
+	leakChecker leakedPasswordChecker
+	logger      *slog.Logger
 	// 可替換只為了 test：要能確認「未知帳號」那條路也真的跑了 bcrypt，
 	// 否則 timing 防帳號列舉沒有回歸保護。正式環境永遠是 auth.CheckPassword
 	checkPassword func(hash, password string) (bool, error)
 }
 
 // constructor
-func NewAuthUseCase(store authStore, limiter authLimiter, tokens tokenIssuer) *AuthUseCase {
+func NewAuthUseCase(store authStore, limiter authLimiter, tokens tokenIssuer, leakChecker leakedPasswordChecker) *AuthUseCase {
 	return &AuthUseCase{
 		store:         store,
 		limiter:       limiter,
 		tokens:        tokens,
+		leakChecker:   leakChecker,
 		logger:        slog.Default().With("component", "auth"),
 		checkPassword: auth.CheckPassword,
 	}
@@ -116,8 +123,9 @@ func (u *AuthUseCase) checkIP(ctx context.Context, rule ratelimit.Rule, ip strin
 	return nil
 }
 
-// 註冊：檢查 username → 檢查 password → hash → 建立 user，回新 user 的 id
-// 格式不合法回 *model.CodedError；帳號已存在回 model.ErrUsernameTaken；其他錯誤帶步驟名稱包起來
+// 註冊：檢查 username → 檢查 password → 查外洩 → hash → 建立 user，回新 user 的 id
+// 格式不合法或密碼外洩過回 *model.CodedError；帳號已存在回 model.ErrUsernameTaken；其他錯誤帶步驟名稱包起來
+// 查外洩失敗時放行並記 WARN；client 取消回包著 context.Canceled 的 error（handler 走 499）
 // 不把 password 放進任何 error 或 log
 // 用途：POST /register
 func (u *AuthUseCase) Register(ctx context.Context, username, password string) (int64, error) {
@@ -126,6 +134,19 @@ func (u *AuthUseCase) Register(ctx context.Context, username, password string) (
 	}
 	if err := auth.ValidatePassword(password); err != nil {
 		return 0, err
+	}
+
+	// 放在 bcrypt 之前：外洩的密碼不用花時間算 hash
+	leaked, err := u.leakChecker.IsLeaked(ctx, password)
+	if err != nil {
+		if model.CanceledByClient(ctx, err) {
+			return 0, fmt.Errorf("check leaked password: %w", err)
+		}
+		// HIBP 沒回答就放行：第三方服務掛掉不該讓人不能註冊，最常見的密碼仍有內建清單擋
+		u.logger.WarnContext(ctx, "leaked password check failed, fail open", "error", err)
+	}
+	if leaked {
+		return 0, auth.ErrPasswordTooCommon
 	}
 
 	hash, err := auth.HashPassword(password)

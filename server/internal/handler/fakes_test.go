@@ -260,7 +260,16 @@ var testTokens = func() *auth.TokenIssuer {
 func newTestAuthHandler(db *fakeDBStore, limiter *fakeRateLimiter, tokens interface {
 	IssueAccessToken(userID int64) (token string, expiresIn time.Duration, err error)
 }) *AuthHandler {
-	return NewAuthHandler(usecase.NewAuthUseCase(db, limiter, tokens))
+	return NewAuthHandler(usecase.NewAuthUseCase(db, limiter, tokens, &fakeLeakedPasswordChecker{}))
+}
+
+// 假的外洩查詢：unit test 不打真的 HIBP；零值代表「沒外洩」
+type fakeLeakedPasswordChecker struct {
+	leaked bool
+}
+
+func (f *fakeLeakedPasswordChecker) IsLeaked(ctx context.Context, password string) (bool, error) {
+	return f.leaked, nil
 }
 
 // 一定簽失敗的 issuer：真的 HS256 不會失敗，只能用 fake 走到這條路

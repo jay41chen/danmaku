@@ -63,7 +63,7 @@ func TestNewClient(t *testing.T) {
 	}
 }
 
-func TestIsBreached(t *testing.T) {
+func TestIsLeaked(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
@@ -80,17 +80,17 @@ func TestIsBreached(t *testing.T) {
 			})
 
 			// When
-			got, err := c.IsBreached(context.Background(), testPassword)
+			got, err := c.IsLeaked(context.Background(), testPassword)
 
 			// Then
 			if got != tc.want || err != nil {
-				t.Errorf("IsBreached() with body %q: got (%v, %v), want (%v, nil)", tc.body, got, err, tc.want)
+				t.Errorf("IsLeaked() with body %q: got (%v, %v), want (%v, nil)", tc.body, got, err, tc.want)
 			}
 		})
 	}
 }
 
-func TestIsBreachedSendsOnlyPrefix(t *testing.T) {
+func TestIsLeakedSendsOnlyPrefix(t *testing.T) {
 	// Given：假 server 記下收到的 request
 	type received struct {
 		method, uri, everything string
@@ -106,14 +106,15 @@ func TestIsBreachedSendsOnlyPrefix(t *testing.T) {
 		case requests <- received{r.Method, r.RequestURI, all.String()}:
 		default:
 		}
+		io.WriteString(w, otherLine)
 	})
 
 	// When
-	_, err := c.IsBreached(context.Background(), testPassword)
+	_, err := c.IsLeaked(context.Background(), testPassword)
 
 	// Then
 	if err != nil {
-		t.Fatalf("IsBreached(): got error %v, want nil", err)
+		t.Fatalf("IsLeaked(): got error %v, want nil", err)
 	}
 	var got received
 	select {
@@ -131,7 +132,23 @@ func TestIsBreachedSendsOnlyPrefix(t *testing.T) {
 	}
 }
 
-func TestIsBreachedBadStatus(t *testing.T) {
+// proxy 之類的回 200 錯誤頁：不能當成「沒外洩」
+func TestIsLeakedHTMLBody(t *testing.T) {
+	// Given
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "<html><body style=\"color: red\">blocked</body></html>")
+	})
+
+	// When
+	got, err := c.IsLeaked(context.Background(), testPassword)
+
+	// Then
+	if got || err == nil {
+		t.Errorf("IsLeaked() with HTML body: got (%v, %v), want (false, error)", got, err)
+	}
+}
+
+func TestIsLeakedBadStatus(t *testing.T) {
 	cases := []struct {
 		name     string
 		status   int
@@ -153,17 +170,17 @@ func TestIsBreachedBadStatus(t *testing.T) {
 			})
 
 			// When
-			got, err := c.IsBreached(context.Background(), testPassword)
+			got, err := c.IsLeaked(context.Background(), testPassword)
 
 			// Then
 			if got || err == nil || !strings.Contains(err.Error(), tc.wantCode) {
-				t.Errorf("IsBreached() with status %d: got (%v, %v), want (false, error mentioning %s)", tc.status, got, err, tc.wantCode)
+				t.Errorf("IsLeaked() with status %d: got (%v, %v), want (false, error mentioning %s)", tc.status, got, err, tc.wantCode)
 			}
 		})
 	}
 }
 
-func TestIsBreachedTimeout(t *testing.T) {
+func TestIsLeakedTimeout(t *testing.T) {
 	cases := []struct {
 		name string
 		// sent 是卡住之前就送出去的內容；空字串代表連 header 都沒送
@@ -185,15 +202,15 @@ func TestIsBreachedTimeout(t *testing.T) {
 
 			// When
 			start := time.Now()
-			got, err := c.IsBreached(context.Background(), testPassword)
+			got, err := c.IsLeaked(context.Background(), testPassword)
 			elapsed := time.Since(start)
 
 			// Then
 			if got || !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("IsBreached(): got (%v, %v), want (false, error wrapping %v)", got, err, context.DeadlineExceeded)
+				t.Fatalf("IsLeaked(): got (%v, %v), want (false, error wrapping %v)", got, err, context.DeadlineExceeded)
 			}
 			if elapsed > maxElapsed {
-				t.Errorf("IsBreached() with timeout %v: got return after %v, want under %v", c.timeout, elapsed, maxElapsed)
+				t.Errorf("IsLeaked() with timeout %v: got return after %v, want under %v", c.timeout, elapsed, maxElapsed)
 			}
 			if strings.Contains(err.Error(), testPrefix) {
 				t.Errorf("error: got %q, want it not to contain the prefix %s", err, testPrefix)
@@ -202,7 +219,7 @@ func TestIsBreachedTimeout(t *testing.T) {
 	}
 }
 
-func TestIsBreachedCallerCancels(t *testing.T) {
+func TestIsLeakedCallerCancels(t *testing.T) {
 	// Given：request 送到之後，呼叫端取消
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -214,26 +231,29 @@ func TestIsBreachedCallerCancels(t *testing.T) {
 	c.timeout = stallLimit
 
 	// When
-	got, err := c.IsBreached(ctx, testPassword)
+	got, err := c.IsLeaked(ctx, testPassword)
 
 	// Then
 	if got || !errors.Is(err, context.Canceled) {
-		t.Errorf("IsBreached() with cancelled ctx: got (%v, %v), want (false, error wrapping %v)", got, err, context.Canceled)
+		t.Fatalf("IsLeaked() with cancelled ctx: got (%v, %v), want (false, error wrapping %v)", got, err, context.Canceled)
+	}
+	if strings.Contains(err.Error(), testPrefix) {
+		t.Errorf("error: got %q, want it not to contain the prefix %s", err, testPrefix)
 	}
 }
 
-func TestIsBreachedConnectionError(t *testing.T) {
+func TestIsLeakedConnectionError(t *testing.T) {
 	// Given：server 已經關掉
 	srv := httptest.NewServer(http.NotFoundHandler())
 	c := NewClient(srv.Client(), srv.URL)
 	srv.Close()
 
 	// When
-	got, err := c.IsBreached(context.Background(), testPassword)
+	got, err := c.IsLeaked(context.Background(), testPassword)
 
 	// Then
 	if got || err == nil {
-		t.Fatalf("IsBreached() with closed server: got (%v, %v), want (false, error)", got, err)
+		t.Fatalf("IsLeaked() with closed server: got (%v, %v), want (false, error)", got, err)
 	}
 	if strings.Contains(err.Error(), testPrefix) {
 		t.Errorf("error: got %q, want it not to contain the prefix %s", err, testPrefix)
@@ -255,7 +275,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestIsBreachedClosesBody(t *testing.T) {
+func TestIsLeakedClosesBody(t *testing.T) {
 	cases := []struct {
 		name   string
 		status int
@@ -274,7 +294,7 @@ func TestIsBreachedClosesBody(t *testing.T) {
 			c := NewClient(httpClient, "http://hibp.test")
 
 			// When
-			c.IsBreached(context.Background(), testPassword)
+			c.IsLeaked(context.Background(), testPassword)
 
 			// Then
 			if !body.closed {
