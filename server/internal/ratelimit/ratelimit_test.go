@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,22 +214,34 @@ func (f *fakeCleanup) do(ctx context.Context, key string) error {
 	return f.err
 }
 
-type fakeResetter struct{ fakeCleanup }
+// Reset 另外記下呼叫次數和整批 keys
+type fakeResetter struct {
+	fakeCleanup
+	calls   int
+	gotKeys []string
+}
 
-func (f *fakeResetter) Reset(ctx context.Context, key string) error { return f.do(ctx, key) }
+func (f *fakeResetter) Reset(ctx context.Context, keys []string) error {
+	f.calls++
+	f.gotKeys = keys
+	return f.do(ctx, strings.Join(keys, ","))
+}
+
+var testResetRules = []Rule{testRule, {Name: "test:other", Limit: 1, Window: time.Minute}}
 
 type fakeRefunder struct{ fakeCleanup }
 
 func (f *fakeRefunder) Refund(ctx context.Context, key string) error { return f.do(ctx, key) }
 
-func TestResetCallsRuleKey(t *testing.T) {
+func TestResetSendsAllKeysInOneCall(t *testing.T) {
 	l := &fakeResetter{}
 	logger, buf := newBufLogger()
 
-	Reset(context.Background(), l, logger, testRule, "v")
+	Reset(context.Background(), l, logger, testResetRules, "v")
 
-	if l.gotKey != "rl:test:rule:v" {
-		t.Errorf("key = %q, want rl:test:rule:v", l.gotKey)
+	want := []string{"rl:test:rule:v", "rl:test:other:v"}
+	if l.calls != 1 || !slices.Equal(l.gotKeys, want) {
+		t.Errorf("calls = %d, keys = %q, want 1, %q", l.calls, l.gotKeys, want)
 	}
 	if buf.Len() != 0 {
 		t.Errorf("unexpected log %q", buf.String())
@@ -250,13 +263,16 @@ func TestRefundCallsRuleKey(t *testing.T) {
 }
 
 func TestResetLogsWarnOnError(t *testing.T) {
-	l := &fakeResetter{fakeCleanup{err: errors.New("redis down")}}
+	l := &fakeResetter{fakeCleanup: fakeCleanup{err: errors.New("redis down")}}
 	logger, buf := newBufLogger()
 
-	Reset(context.Background(), l, logger, testRule, "v")
+	Reset(context.Background(), l, logger, testResetRules, "v")
 
 	out := buf.String()
-	for _, want := range []string{"level=WARN", "rate limit reset failed", "rule=test:rule", "redis down"} {
+	if got := strings.Count(out, "level=WARN"); got != 1 {
+		t.Errorf("WARN count = %d, want 1 (log %q)", got, out)
+	}
+	for _, want := range []string{"rate limit reset failed", `rules="[test:rule test:other]"`, "redis down"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log %q missing %q", out, want)
 		}
@@ -279,20 +295,21 @@ func TestRefundLogsWarnOnError(t *testing.T) {
 
 // Redis 不回應時，Reset / Refund 要在 checkTimeout 內放棄並記 warn，不能卡住
 func TestResetAndRefundTimeoutWithinBudget(t *testing.T) {
-	resetter := &fakeResetter{fakeCleanup{block: true}}
+	resetter := &fakeResetter{fakeCleanup: fakeCleanup{block: true}}
 	refunder := &fakeRefunder{fakeCleanup{block: true}}
 	cases := []struct {
 		name string
 		f    *fakeCleanup
 		run  func(logger *slog.Logger)
 		msg  string
+		attr string
 	}{
 		{"reset", &resetter.fakeCleanup, func(logger *slog.Logger) {
-			Reset(context.Background(), resetter, logger, testRule, "v")
-		}, "rate limit reset failed"},
+			Reset(context.Background(), resetter, logger, testResetRules, "v")
+		}, "rate limit reset failed", `rules="[test:rule test:other]"`},
 		{"refund", &refunder.fakeCleanup, func(logger *slog.Logger) {
 			Refund(context.Background(), refunder, logger, testRule, "v")
-		}, "rate limit refund failed"},
+		}, "rate limit refund failed", "rule=test:rule"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -308,8 +325,11 @@ func TestResetAndRefundTimeoutWithinBudget(t *testing.T) {
 			if elapsed < checkTimeout-20*time.Millisecond || elapsed > time.Second {
 				t.Errorf("took %v, want about %v (< 1s)", elapsed, checkTimeout)
 			}
+			if tc.name == "reset" && resetter.calls != 1 {
+				t.Errorf("Reset calls = %d, want 1", resetter.calls)
+			}
 			out := buf.String()
-			for _, want := range []string{tc.msg, "rule=test:rule", "context deadline exceeded"} {
+			for _, want := range []string{tc.msg, tc.attr, "context deadline exceeded"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("log %q missing %q", out, want)
 				}

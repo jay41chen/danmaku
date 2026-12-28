@@ -236,8 +236,8 @@ func (f *fakeRateLimiter) Allow(ctx context.Context, key string, limit int, wind
 	return true, 0, nil
 }
 
-func (f *fakeRateLimiter) Reset(ctx context.Context, key string) error {
-	f.resetKeys = append(f.resetKeys, key) // spy：只記錄，不真的清什麼
+func (f *fakeRateLimiter) Reset(ctx context.Context, keys []string) error {
+	f.resetKeys = append(f.resetKeys, keys...) // spy：只記錄，不真的清什麼
 	return nil
 }
 
@@ -260,7 +260,7 @@ var testTokens = func() *auth.TokenIssuer {
 func newTestAuthHandler(db *fakeDBStore, limiter *fakeRateLimiter, tokens interface {
 	IssueAccessToken(userID int64) (token string, expiresIn time.Duration, err error)
 }) *AuthHandler {
-	return NewAuthHandler(usecase.NewAuthUseCase(db, limiter, tokens, &fakeLeakedPasswordChecker{}))
+	return NewAuthHandler(usecase.NewAuthUseCase(db, limiter, tokens, &fakeLeakedPasswordChecker{}, nil), "")
 }
 
 // 假的外洩查詢：unit test 不打真的 HIBP；零值代表「沒外洩」

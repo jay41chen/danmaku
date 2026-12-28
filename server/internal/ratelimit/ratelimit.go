@@ -65,7 +65,7 @@ type Limiter interface {
 // err 包著 context.Canceled，呼叫端會把它當 client 取消處理（499）；這不算 limiter 壞掉，不記 metric、不記 ERROR
 // 所以 err 非 nil 的情況有兩種：fail closed 的規則（ErrRateLimiterUnavailable），或 client 取消
 // 沒出錯時 err 一定是 nil
-// （login 一條規則擋住就直接回；POST /rooms/{public_id}/messages 兩條都要問，取比較長的等待時間）
+// （login 的 IP 規則擋住就直接回；帳號規則擋住時由 requireCaptcha 決定；POST /rooms/{public_id}/messages 兩條都要問，取比較長的等待時間）
 // logAttrs 附加在「被擋」的 warn log 上（例如 HTTP 層傳 "client_ip", ip）
 func Check(ctx context.Context, limiter Limiter, logger *slog.Logger, rule Rule, value string, logAttrs ...any) (allowed bool, retryAfter time.Duration, err error) {
 	key := rule.Key(value)
@@ -103,8 +103,8 @@ func Check(ctx context.Context, limiter Limiter, logger *slog.Logger, rule Rule,
 
 // Reset / Refund 需要的最小 interface，同 Limiter，定義在使用方；由 *redisstore.RedisStore 實作
 type Resetter interface {
-	// 清掉 key 的計數（登入成功時用，避免使用者自己打錯幾次後被鎖）
-	Reset(ctx context.Context, key string) error
+	// 一次清掉 keys 的計數（登入成功時用，避免使用者自己打錯幾次後被鎖）
+	Reset(ctx context.Context, keys []string) error
 }
 
 type Refunder interface {
@@ -112,15 +112,21 @@ type Refunder interface {
 	Refund(ctx context.Context, key string) error
 }
 
-// 把這條規則下 value 的計數歸零（例如登入成功後清掉帳號的失敗次數）
-// best effort：限流的附屬功能，失敗或超時只記 warn log，不回 error、不影響呼叫端的結果
-// 跟 Check 共用 checkTimeout（200ms）：Redis 不回應時最多卡這麼久
-func Reset(ctx context.Context, limiter Resetter, logger *slog.Logger, rule Rule, value string) {
+// 把 rules 這幾條規則下 value 的計數一次歸零（例如登入成功後清掉帳號的失敗次數）
+// best effort：限流的附屬功能，失敗或超時只記一筆 warn log，不回 error、不影響呼叫端的結果
+// 只呼叫 limiter 一次，全部規則共用一份 checkTimeout（200ms）：Redis 不回應時最多卡這麼久
+func Reset(ctx context.Context, limiter Resetter, logger *slog.Logger, rules []Rule, value string) {
+	keys := make([]string, len(rules))
+	names := make([]string, len(rules))
+	for i, rule := range rules {
+		keys[i] = rule.Key(value)
+		names[i] = rule.Name
+	}
 	resetCtx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	if err := limiter.Reset(resetCtx, rule.Key(value)); err != nil {
+	if err := limiter.Reset(resetCtx, keys); err != nil {
 		logger.WarnContext(ctx, "rate limit reset failed",
-			"rule", rule.Name, "error", err)
+			"rules", names, "error", err)
 	}
 }
 

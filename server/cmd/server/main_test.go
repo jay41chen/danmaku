@@ -50,7 +50,7 @@ func newTestMux() *http.ServeMux {
 		rooms:    handler.NewRoomHandler(nil),
 		roles:    handler.NewRoleHandler(nil),
 		health:   handler.NewHealthHandler(healthyDB{}, healthyRedis{}),
-		auth:     handler.NewAuthHandler(nil),
+		auth:     handler.NewAuthHandler(nil, ""),
 		ws:       handler.NewWebsocketHandler(nil, nil, nil, nil),
 	})
 	return mux
@@ -400,8 +400,8 @@ func (f *fakeLimiter) Allow(ctx context.Context, key string, limit int, window t
 	time.Sleep(f.delay)
 	return true, 0, f.err
 }
-func (f *fakeLimiter) Reset(ctx context.Context, key string) error  { f.resets++; return nil }
-func (f *fakeLimiter) Refund(ctx context.Context, key string) error { return nil }
+func (f *fakeLimiter) Reset(ctx context.Context, keys []string) error { f.resets++; return nil }
+func (f *fakeLimiter) Refund(ctx context.Context, key string) error   { return nil }
 
 type fakePublisher struct {
 	delay time.Duration
@@ -425,7 +425,7 @@ func TestTimedLimiterAndPublisherObserve(t *testing.T) {
 			t.Fatalf("Allow = %v, %v; want passthrough true, nil", ok, err)
 		}
 	}
-	lim.Reset(context.Background(), "k") // 沒覆寫的方法照轉給底下
+	lim.Reset(context.Background(), []string{"k"}) // 沒覆寫的方法照轉給底下
 	fl.err = errors.New("redis down")
 	if _, _, err := lim.Allow(context.Background(), "k", 1, time.Second); err == nil {
 		t.Error("Allow error was swallowed")
@@ -592,4 +592,14 @@ func TestCloseConnsThenPushMetrics(t *testing.T) {
 			t.Errorf("push ctx: err = %v, remaining = %v, want nil and %v", pushCtxErr, remaining, metricsPushStopTimeout)
 		}
 	})
+}
+
+// 沒設 secret key 要拿到真的 nil interface，use case 才知道功能沒開
+func TestCaptchaVerifierFor(t *testing.T) {
+	if got := captchaVerifierFor(""); got != nil {
+		t.Errorf("captchaVerifierFor(\"\") = %#v, want nil", got)
+	}
+	if got := captchaVerifierFor("secret-key"); got == nil {
+		t.Error("captchaVerifierFor(\"secret-key\") = nil, want a client")
+	}
 }

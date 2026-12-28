@@ -51,6 +51,10 @@ type Config struct {
 	APIRatePerIP      int        // 每個 client IP 每秒補幾個 request 額度
 	APIBurstPerIP     int        // 每個 client IP 最多累積幾個 request 額度
 	LoadtestTimingLog bool       // 壓測用：每 5 秒 log 一行 DB 計時（見 internal/loadtiming），預設關
+
+	// Turnstile 的兩把 key：都空 = captcha 功能關閉
+	TurnstileSiteKey   string
+	TurnstileSecretKey string
 }
 
 // 讀一個「正整數」env：沒設用預設值；不是整數、<= 0、超過上限都回 error（錯誤訊息帶 env 名稱，但不帶使用者輸入以外的東西）
@@ -136,6 +140,16 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, fmt.Errorf("JWT_SECRET: %w", err))
 	}
 
+	// 只設一個多半是漏設；錯誤訊息只帶 env 名稱，不帶值
+	turnstileSiteKey := getenv("TURNSTILE_SITE_KEY")
+	turnstileSecretKey := getenv("TURNSTILE_SECRET_KEY")
+	if turnstileSiteKey != "" && turnstileSecretKey == "" {
+		errs = append(errs, errors.New("TURNSTILE_SECRET_KEY: required when TURNSTILE_SITE_KEY is set"))
+	}
+	if turnstileSiteKey == "" && turnstileSecretKey != "" {
+		errs = append(errs, errors.New("TURNSTILE_SITE_KEY: required when TURNSTILE_SECRET_KEY is set"))
+	}
+
 	logLevel := slog.LevelInfo
 	if raw := getenv("LOG_LEVEL"); raw != "" {
 		if err := logLevel.UnmarshalText([]byte(raw)); err != nil {
@@ -184,5 +198,8 @@ func Load(getenv func(string) string) (Config, error) {
 		APIRatePerIP:      apiRatePerIP,
 		APIBurstPerIP:     apiBurstPerIP,
 		LoadtestTimingLog: timingLog,
+
+		TurnstileSiteKey:   turnstileSiteKey,
+		TurnstileSecretKey: turnstileSecretKey,
 	}, nil
 }

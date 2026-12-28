@@ -157,25 +157,37 @@ func TestAllowReplySlowerThanReadTimeoutCountsOnce(t *testing.T) {
 }
 
 func TestReset(t *testing.T) {
-	t.Run("clears count", func(t *testing.T) {
+	t.Run("deletes all given keys and leaves others", func(t *testing.T) {
 		s, key := newTestRateLimiter(t)
-		s.Allow(t.Context(), key, 1, time.Minute)
+		second, other := key+":second", key+":other"
+		for _, k := range []string{key, second, other} {
+			t.Cleanup(func() { s.client.Del(context.Background(), k) })
+			if _, _, err := s.Allow(t.Context(), k, 1, time.Minute); err != nil {
+				t.Fatalf("Allow(%s) error = %v", k, err)
+			}
+		}
 
-		if err := s.Reset(t.Context(), key); err != nil {
+		if err := s.Reset(t.Context(), []string{key, second}); err != nil {
 			t.Fatalf("Reset error = %v", err)
 		}
 
-		allowed, _, err := s.Allow(t.Context(), key, 1, time.Minute)
-		if err != nil || !allowed {
-			t.Errorf("Allow after Reset = (%v, %v), want (true, nil)", allowed, err)
+		if n, err := s.client.Exists(t.Context(), key, second).Result(); err != nil || n != 0 {
+			t.Errorf("Exists(reset keys) = (%d, %v), want (0, nil)", n, err)
+		}
+		if n, err := s.client.Exists(t.Context(), other).Result(); err != nil || n != 1 {
+			t.Errorf("Exists(other) = (%d, %v), want (1, nil)", n, err)
 		}
 	})
 
 	t.Run("missing key is not an error", func(t *testing.T) {
 		s, key := newTestRateLimiter(t)
+		s.Allow(t.Context(), key, 1, time.Minute)
 
-		if err := s.Reset(t.Context(), key); err != nil {
-			t.Errorf("Reset(missing) error = %v, want nil", err)
+		if err := s.Reset(t.Context(), []string{key, key + ":missing"}); err != nil {
+			t.Errorf("Reset(with missing) error = %v, want nil", err)
+		}
+		if n, err := s.client.Exists(t.Context(), key).Result(); err != nil || n != 0 {
+			t.Errorf("Exists(existing) = (%d, %v), want (0, nil)", n, err)
 		}
 	})
 }

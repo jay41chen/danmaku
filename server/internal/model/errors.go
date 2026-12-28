@@ -112,12 +112,23 @@ var ErrRateLimiterUnavailable = errors.New("rate limiter unavailable")
 
 // 限流規則擋住時，use case 回傳這個；handler 翻成 429 + Retry-After
 // RetryAfter 是「所有被擋的規則裡最長的等待時間」，只回短的 client 馬上重試又會被另一條擋
+// 例外：登入的券用完時回帳號額度的等待時間（見 requireCaptcha）
 type RateLimitedError struct {
 	RetryAfter time.Duration
 }
 
 func (e *RateLimitedError) Error() string {
 	return fmt.Sprintf("rate limited, retry after %v", e.RetryAfter)
+}
+
+// 需要通過 captcha 才能再試；有兩條路：通過 captcha 現在就能再試；不做 captcha 就等 RetryWithoutCaptchaAfter 之後一般額度恢復
+// handler 翻成 429 captcha_required，Retry-After 帶的是 RetryWithoutCaptchaAfter
+type CaptchaRequiredError struct {
+	RetryWithoutCaptchaAfter time.Duration
+}
+
+func (e *CaptchaRequiredError) Error() string {
+	return fmt.Sprintf("captcha required, retry without captcha after %v", e.RetryWithoutCaptchaAfter)
 }
 
 // 判斷這個錯誤是不是「client 自己斷線 / 取消」造成的，ctx 要傳 request 的 context

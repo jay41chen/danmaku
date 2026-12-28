@@ -24,6 +24,7 @@ import (
 	"github.com/jay41chen/danmaku/server/internal/ratelimit"
 	"github.com/jay41chen/danmaku/server/internal/redisstore"
 	"github.com/jay41chen/danmaku/server/internal/supervise"
+	"github.com/jay41chen/danmaku/server/internal/turnstile"
 	"github.com/jay41chen/danmaku/server/internal/usecase"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -63,7 +64,7 @@ func main() {
 	roomUseCase := usecase.NewRoomUseCase(db, redis)
 	// 逾時在 hibp client 裡面用 context 控制，http.Client 不另外設
 	leakChecker := hibp.NewClient(&http.Client{}, hibp.DefaultBaseURL)
-	authUseCase := usecase.NewAuthUseCase(db, redis, tokens, leakChecker) // WS auth frame 和 auth handler 共用
+	authUseCase := usecase.NewAuthUseCase(db, redis, tokens, leakChecker, captchaVerifierFor(cfg.TurnstileSecretKey)) // WS auth frame 和 auth handler 共用
 
 	// RedisStore 同時實作 Pub/Sub 和限流器（use case 的 limiter），同一條連線共用
 	wsHandler := handler.NewWebsocketHandler(redis, roomUseCase, authUseCase, tokens, handler.WithMaxClients(cfg.WSMaxClients), handler.WithMaxClientsPerIP(cfg.WSMaxClientsPerIP))
@@ -77,7 +78,7 @@ func main() {
 		rooms:    handler.NewRoomHandler(roomUseCase),
 		roles:    handler.NewRoleHandler(usecase.NewRoleUseCase(db, handler.NewRoomNotifier(resyncPub))),
 		health:   handler.NewHealthHandler(db, redis),
-		auth:     handler.NewAuthHandler(authUseCase),
+		auth:     handler.NewAuthHandler(authUseCase, cfg.TurnstileSiteKey),
 		ws:       wsHandler,
 	})
 	// 全站共用的 worker，依「能不能安全重啟」選策略（ADR 0023）：
@@ -103,6 +104,19 @@ func main() {
 	startServer(mux, cfg.Port, cfg.MetricsPort, cfg.CORSOrigins, cfg.ClientIPHeader, ipLimiter, wsHandler.CloseAll, stopMetricsPush)
 }
 
+type captchaVerifier interface {
+	Verify(ctx context.Context, token string) (bool, error)
+}
+
+// secretKey 空字串 = captcha 功能關閉，回 nil
+// 回傳型別要是 interface：回 nil 的 *turnstile.Client 的話，use case 的 == nil 會判斷成「有開」
+func captchaVerifierFor(secretKey string) captchaVerifier {
+	if secretKey == "" {
+		return nil
+	}
+	return turnstile.NewClient(&http.Client{}, turnstile.DefaultVerifyURL, secretKey)
+}
+
 // 訊息 use case / notifier 需要的三個依賴；型別是 usecase 的 messageStore、handler 的 messagePublisher、ratelimit.Limiter 的超集合，
 // 所以可以直接傳給 NewMessageUseCase / NewMessageNotifier
 type messageStoreAPI interface {
@@ -122,7 +136,7 @@ type messagePublisherAPI interface {
 
 type messageLimiterAPI interface {
 	Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, time.Duration, error)
-	Reset(ctx context.Context, key string) error
+	Reset(ctx context.Context, keys []string) error
 	Refund(ctx context.Context, key string) error
 }
 

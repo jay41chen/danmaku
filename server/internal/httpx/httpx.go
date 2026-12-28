@@ -19,9 +19,11 @@ import (
 type ErrorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// 只有 captcha_required 帶：client 用它顯示 captcha
+	CaptchaSiteKey string `json:"captcha_site_key,omitempty"`
 }
 
-// 錯誤回應的外層，輸出 {"error": {"code": ..., "message": ...}}；只有 WriteError 用，所以不 export
+// 錯誤回應的外層，輸出 {"error": {"code": ..., "message": ...}}；只有 writeErrorDetail 用，所以不 export
 type errorResponse struct {
 	Error ErrorDetail `json:"error"`
 }
@@ -97,19 +99,22 @@ func WriteUnauthorized(w http.ResponseWriter) {
 	WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 }
 
-// 寫出統一格式的 HTTP 錯誤，所有 handler 和 middleware 都走這裡
+// 寫出統一格式的 HTTP 錯誤（不帶額外欄位）
 // 用途：取代 http.Error；不收 logger，因為 WriteUnauthorized 和 panic recovery 手上沒有
 func WriteError(w http.ResponseWriter, status int, code, message string) {
+	writeErrorDetail(w, status, ErrorDetail{Code: code, Message: message})
+}
+
+// WriteError 的本體；要多帶欄位的錯誤直接傳 ErrorDetail
+// 所有 handler 和 middleware 的錯誤回應都走這裡
+func writeErrorDetail(w http.ResponseWriter, status int, detail ErrorDetail) {
 	// 錯誤回應一律不快取，不管先前成功路徑設了什麼：GET messages 會先設 s-maxage=1 才寫 body，
 	// 之後 marshal 失敗或 panic 走到這裡，要覆蓋掉才不會讓 CDN / 共用快取存起這個錯誤；
 	// /me 和 /me/rooms 則是刻意一開始就設 no-store，這裡的值與它們一致
 	w.Header().Set("Cache-Control", "no-store")
 	// http.Error 原本就會設 nosniff，換成 WriteError 後維持這個行為
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	errResponse := errorResponse{Error: ErrorDetail{
-		Code:    code,
-		Message: message,
-	}}
+	errResponse := errorResponse{Error: detail}
 	// marshal 在 WriteHeader 之前做，失敗時還能改回 500；欄位都是字串，正常不會失敗
 	b, err := json.Marshal(errResponse)
 	if err != nil {
@@ -124,14 +129,28 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 	_, _ = w.Write(b)
 }
 
-// 回 429 + Retry-After；所有限流（use case 的規則、每 IP 的 request 上限）都走這裡
+// 回 429 + Retry-After；所有限流（use case 的規則、每 IP 的 request 上限）都走這裡；captcha_required 除外，見 WriteCaptchaRequired
 func WriteTooManyRequests(w http.ResponseWriter, retryAfter time.Duration) {
+	setRetryAfter(w, retryAfter)
+	WriteError(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
+}
+
+// 回 429 captcha_required + Retry-After；siteKey 是 Turnstile 的 site key（公開值）
+func WriteCaptchaRequired(w http.ResponseWriter, retryAfter time.Duration, siteKey string) {
+	// header 仍叫 Retry-After（HTTP 標準名稱），看不懂 captcha_required 的舊 client 靠它知道要等多久
+	setRetryAfter(w, retryAfter)
+	writeErrorDetail(w, http.StatusTooManyRequests, ErrorDetail{
+		Code:           "captcha_required",
+		Message:        "captcha required",
+		CaptchaSiteKey: siteKey,
+	})
+}
+
+// 要在寫出 status 之前呼叫，之後設的 header 會被忽略
+func setRetryAfter(w http.ResponseWriter, retryAfter time.Duration) {
 	// 無條件進位到秒，至少 1 秒：剩 0.4 秒不能回 0（client 會以為現在就能再試）
 	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
-
-	// header 要在 WriteError 之前設，WriteError 一寫出 status 就把 header 送出去了
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	WriteError(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
 }
 
 // 把驗證函式回傳的 error 寫成錯誤回應，文字來自 CodedError，不會洩漏其他內部錯誤

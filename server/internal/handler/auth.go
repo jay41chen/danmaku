@@ -21,7 +21,7 @@ type authUseCase interface {
 	CheckRegisterIP(ctx context.Context, ip string) error
 	Register(ctx context.Context, username, password string) (int64, error)
 	CheckLoginIP(ctx context.Context, ip string) error
-	Login(ctx context.Context, ip, username, password string) (model.User, model.TokenPair, error)
+	Login(ctx context.Context, ip, username, password, captchaToken string) (model.User, model.TokenPair, error)
 	CheckRefreshIP(ctx context.Context, ip string) error
 	Refresh(ctx context.Context, refreshToken string) (model.TokenPair, error)
 	Logout(ctx context.Context, refreshToken string) error
@@ -29,15 +29,18 @@ type authUseCase interface {
 }
 
 type AuthHandler struct {
-	auth       authUseCase
-	logger     *slog.Logger
-	ipResolver clientIPResolver
+	auth authUseCase
+	// Turnstile 的 site key（公開值），回 captcha_required 時帶給 client；功能沒開是空字串
+	captchaSiteKey string
+	logger         *slog.Logger
+	ipResolver     clientIPResolver
 }
 
-func NewAuthHandler(auth authUseCase) *AuthHandler {
+func NewAuthHandler(auth authUseCase, captchaSiteKey string) *AuthHandler {
 	return &AuthHandler{
-		auth:   auth,
-		logger: slog.Default().With("component", "auth"),
+		auth:           auth,
+		captchaSiteKey: captchaSiteKey,
+		logger:         slog.Default().With("component", "auth"),
 	}
 }
 
@@ -50,6 +53,12 @@ func (h *AuthHandler) clientIP(w http.ResponseWriter, r *http.Request) (string, 
 type credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+}
+
+// login 的 request body：比 register 多一個選填的 captcha token
+type loginRequest struct {
+	credentials
+	CaptchaToken string `json:"captcha_token"`
 }
 
 // 回給 client 的 user：只放能公開的欄位（不含 hash）
@@ -127,7 +136,7 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 // flow:
 // 問 IP 限流（use case；ip 存起來，登入成功時 use case 用同一個 key 退還）
 // 解析 body
-// 交給 use case（格式、帳號限流、驗密碼、簽 token、調整限流計數）
+// 交給 use case（格式、帳號限流（用完時驗 captcha）、驗密碼、簽 token、調整限流計數）
 // 回 200
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// 放在最前面：被擋的 IP 連 body 都不用 decode
@@ -144,13 +153,18 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req credentials
+	var req loginRequest
 	if err := httpx.DecodeJSONBody(w, r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_json", "invalid JSON body")
 		return
 	}
 
-	user, pair, err := h.auth.Login(r.Context(), ip, req.Username, req.Password)
+	user, pair, err := h.auth.Login(r.Context(), ip, req.Username, req.Password, req.CaptchaToken)
+	var captchaRequired *model.CaptchaRequiredError
+	if errors.As(err, &captchaRequired) {
+		httpx.WriteCaptchaRequired(w, captchaRequired.RetryWithoutCaptchaAfter, h.captchaSiteKey)
+		return
+	}
 	if writeIfRateLimited(w, err) {
 		return
 	}

@@ -63,8 +63,8 @@ func TestHandleRegister(t *testing.T) {
 
 	// 本地清單沒有、但出現在外洩資料的密碼：跟常見密碼回同一個 code
 	t.Run("leaked password returns password_too_common", func(t *testing.T) {
-		uc := usecase.NewAuthUseCase(&fakeDBStore{createID: 7}, &fakeRateLimiter{}, testTokens, &fakeLeakedPasswordChecker{leaked: true})
-		h := NewAuthHandler(uc)
+		uc := usecase.NewAuthUseCase(&fakeDBStore{createID: 7}, &fakeRateLimiter{}, testTokens, &fakeLeakedPasswordChecker{leaked: true}, nil)
+		h := NewAuthHandler(uc, "")
 		req := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(validBody))
 		rec := httptest.NewRecorder()
 
@@ -227,6 +227,7 @@ func TestHandleLoginRateLimit(t *testing.T) {
 	const (
 		ipKey       = "rl:login:ip:192.0.2.1"
 		usernameKey = "rl:login:username:jay"
+		captchaKey  = "rl:login:captcha:jay"
 	)
 	// 用大寫登入：帳號的 key 要轉小寫，換大小寫才不能多猜
 	body := `{"username":"JAY","password":"` + password + `"}`
@@ -253,8 +254,8 @@ func TestHandleLoginRateLimit(t *testing.T) {
 		{"limiter error fails closed", http.MethodPost, body, &fakeRateLimiter{err: errors.New("redis down")}, http.StatusServiceUnavailable, "", []string{ipKey}, nil, nil},
 		// 只有帳號那關的 limiter 壞掉：IP 過了、帳號 Allow 回 err → 一樣 fail closed（LoginUsernameRule.FailClosed）
 		{"username limiter error fails closed", http.MethodPost, body, &fakeRateLimiter{errKey: usernameKey, err: errors.New("redis down")}, http.StatusServiceUnavailable, "", []string{ipKey, usernameKey}, nil, nil},
-		// 成功：帳號 reset、IP 只退還一次（reset IP 的話，攻擊者用自己的帳號登入一次就能把 IP 計數歸零）
-		{"success resets username and refunds ip", http.MethodPost, body, &fakeRateLimiter{}, http.StatusOK, "", []string{ipKey, usernameKey}, []string{usernameKey}, []string{ipKey}},
+		// 成功：帳號和 captcha 券 reset、IP 只退還一次（reset IP 的話，攻擊者用自己的帳號登入一次就能把 IP 計數歸零）
+		{"success resets username and refunds ip", http.MethodPost, body, &fakeRateLimiter{}, http.StatusOK, "", []string{ipKey, usernameKey}, []string{usernameKey, captchaKey}, []string{ipKey}},
 		// 失敗的不退：IP 規則等於只數失敗
 		{"wrong password no reset or refund", http.MethodPost, `{"username":"JAY","password":"wrong-password"}`, &fakeRateLimiter{}, http.StatusBadRequest, "", []string{ipKey, usernameKey}, nil, nil},
 	}
@@ -695,6 +696,61 @@ func TestAuthHandlerWithoutClientIPMiddleware(t *testing.T) {
 			}
 			if len(limiter.allowKeys) != 0 {
 				t.Errorf("Allow keys = %q, want none", limiter.allowKeys)
+			}
+		})
+	}
+}
+
+// 只回固定結果的假 use case：只測 handler 怎麼翻譯，跟 requireCaptcha 的邏輯無關
+type stubLoginUseCase struct {
+	authUseCase // 沒覆寫的 method 不該被呼叫
+	err         error
+	gotToken    string
+}
+
+func (s *stubLoginUseCase) CheckLoginIP(ctx context.Context, ip string) error { return nil }
+
+func (s *stubLoginUseCase) Login(ctx context.Context, ip, username, password, captchaToken string) (model.User, model.TokenPair, error) {
+	s.gotToken = captchaToken
+	return model.User{}, model.TokenPair{}, s.err
+}
+
+func TestHandleLoginCaptcha(t *testing.T) {
+	const body = `{"username":"jay","password":"kq7vz2mx","captcha_token":"tok-123"}`
+	cases := []struct {
+		name     string
+		err      error
+		wantBody string
+	}{
+		{
+			"captcha required", &model.CaptchaRequiredError{RetryWithoutCaptchaAfter: 30400 * time.Millisecond},
+			`{"error":{"code":"captcha_required","message":"captcha required","captcha_site_key":"site-key"}}` + "\n",
+		},
+		// 一般的限流回應不能多出欄位
+		{
+			"rate limited body unchanged", &model.RateLimitedError{RetryAfter: 30400 * time.Millisecond},
+			`{"error":{"code":"rate_limited","message":"too many requests"}}` + "\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubLoginUseCase{err: tc.err}
+			h := NewAuthHandler(stub, "site-key")
+			rec := httptest.NewRecorder()
+
+			serveWithClientIP(h.HandleLogin, rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body)))
+
+			if rec.Code != http.StatusTooManyRequests {
+				t.Errorf("status = %d, want 429", rec.Code)
+			}
+			if got := rec.Result().Header.Get("Retry-After"); got != "31" {
+				t.Errorf("Retry-After = %q, want 31", got)
+			}
+			if got := rec.Body.String(); got != tc.wantBody {
+				t.Errorf("body = %q, want %q", got, tc.wantBody)
+			}
+			if stub.gotToken != "tok-123" {
+				t.Errorf("Login captchaToken = %q, want tok-123", stub.gotToken)
 			}
 		})
 	}

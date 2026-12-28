@@ -57,8 +57,8 @@ func (s *RedisStore) Refund(ctx context.Context, key string) error {
 	return refundScript.Run(ctx, s.client, []string{key}).Err()
 }
 
-// 清掉 key 的計數（登入成功時用，避免使用者自己打錯幾次後被鎖）
-func (s *RedisStore) Reset(ctx context.Context, key string) error {
-	// key 不存在時 DEL 回 0，不算錯誤
-	return s.client.Del(ctx, key).Err()
+// 用一個 DEL 清掉 keys 的計數（登入成功時用，避免使用者自己打錯幾次後被鎖）
+func (s *RedisStore) Reset(ctx context.Context, keys []string) error {
+	// key 不存在不算錯誤（DEL 只回實際刪掉幾個）
+	return s.client.Del(ctx, keys...).Err()
 }

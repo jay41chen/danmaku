@@ -20,6 +20,8 @@ var (
 	LoginUsernameRule = ratelimit.Rule{Name: "login:username", Limit: 10, Window: 15 * time.Minute, FailClosed: true} // 很多 IP 一起猜同一個帳號
 	RegisterIPRule    = ratelimit.Rule{Name: "register:ip", Limit: 5, Window: time.Hour, FailClosed: true}            // 一台機器狂註冊垃圾帳號
 	RefreshIPRule     = ratelimit.Rule{Name: "refresh:ip", Limit: 10, Window: time.Minute}                            // 一台機器狂猜 refresh token
+	// 帳號額度用完後，靠 captcha 換到的嘗試次數（一張券 = 試一次密碼）
+	LoginCaptchaRule = ratelimit.Rule{Name: "login:captcha", Limit: 10, Window: 15 * time.Minute, FailClosed: true}
 )
 
 const (
@@ -68,12 +70,18 @@ type leakedPasswordChecker interface {
 	IsLeaked(ctx context.Context, password string) (bool, error)
 }
 
+// 驗 captcha token：*turnstile.Client 自動符合；false 加 nil 代表 token 不能用，回 error 代表驗證沒有完成
+type captchaVerifier interface {
+	Verify(ctx context.Context, token string) (bool, error)
+}
+
 // 帳號的業務操作（註冊、登入、refresh、登出、查目前 user）：不知道 HTTP 和 SQL
 type AuthUseCase struct {
 	store       authStore
 	limiter     authLimiter
 	tokens      tokenIssuer
 	leakChecker leakedPasswordChecker
+	captcha     captchaVerifier // nil = captcha 功能沒開
 	logger      *slog.Logger
 	// 可替換只為了 test：要能確認「未知帳號」那條路也真的跑了 bcrypt，
 	// 否則 timing 防帳號列舉沒有回歸保護。正式環境永遠是 auth.CheckPassword
@@ -81,12 +89,13 @@ type AuthUseCase struct {
 }
 
 // constructor
-func NewAuthUseCase(store authStore, limiter authLimiter, tokens tokenIssuer, leakChecker leakedPasswordChecker) *AuthUseCase {
+func NewAuthUseCase(store authStore, limiter authLimiter, tokens tokenIssuer, leakChecker leakedPasswordChecker, captcha captchaVerifier) *AuthUseCase {
 	return &AuthUseCase{
 		store:         store,
 		limiter:       limiter,
 		tokens:        tokens,
 		leakChecker:   leakChecker,
+		captcha:       captcha,
 		logger:        slog.Default().With("component", "auth"),
 		checkPassword: auth.CheckPassword,
 	}
@@ -166,10 +175,12 @@ func (u *AuthUseCase) Register(ctx context.Context, username, password string) (
 }
 
 // 登入：回 DB 存的 user（用 jay 登入、註冊時存 Jay，前端要顯示 Jay）和一組新的 token
-// 帳號格式不合法 / 不存在 / 密碼錯都回 model.ErrInvalidCredentials；被帳號限流擋住回 *model.RateLimitedError
+// 帳號格式不合法 / 不存在 / 密碼錯都回 model.ErrInvalidCredentials
+// 帳號額度用完時由 requireCaptcha 決定能不能再試一次密碼，不能的話回它的 error（*model.RateLimitedError、*model.CaptchaRequiredError 等）
 // 其他錯誤帶步驟名稱包起來；ip 用來退還 IP 限流額度（IP 本身的限流在 CheckLoginIP）
+// captchaToken 是 client 附的 captcha token（沒附傳空字串），額度還沒用完時不看它
 // 用途：POST /login（CheckLoginIP 通過、decode body 之後）
-func (u *AuthUseCase) Login(ctx context.Context, ip, username, password string) (model.User, model.TokenPair, error) {
+func (u *AuthUseCase) Login(ctx context.Context, ip, username, password, captchaToken string) (model.User, model.TokenPair, error) {
 	// 格式規則是公開的（register 會回 400 告知），格式不合法的帳號不可能存在，所以直接回、不洩漏帳號是否存在
 	// 放在 username 限流之前：不讓超長字串變成 Redis key；也不跑 bcrypt、不查 DB
 	if err := auth.ValidateUsername(username); err != nil {
@@ -183,7 +194,9 @@ func (u *AuthUseCase) Login(ctx context.Context, ip, username, password string) 
 		return model.User{}, model.TokenPair{}, err
 	}
 	if !allowed {
-		return model.User{}, model.TokenPair{}, &model.RateLimitedError{RetryAfter: retryAfter}
+		if err := u.requireCaptcha(ctx, ip, lowerName, captchaToken, retryAfter); err != nil {
+			return model.User{}, model.TokenPair{}, err
+		}
 	}
 
 	user, err := u.store.GetUser(ctx, username)
@@ -220,8 +233,9 @@ func (u *AuthUseCase) Login(ctx context.Context, ip, username, password string) 
 	// 失敗只記 log：限流的附屬功能壞掉，不該讓登入失敗
 	// WithoutCancel：密碼是對的，這個事實不會因為 client 在收到回應前斷線而改變，計數照樣要清；
 	// ratelimit.Reset / Refund 自己有 200ms 的預算，不會因此卡住
+	// 券也一起歸零：這次登入已經證明是本人
 	cleanupCtx := context.WithoutCancel(ctx)
-	ratelimit.Reset(cleanupCtx, u.limiter, u.logger, LoginUsernameRule, lowerName)
+	ratelimit.Reset(cleanupCtx, u.limiter, u.logger, []ratelimit.Rule{LoginUsernameRule, LoginCaptchaRule}, lowerName)
 	// IP 只退還這一次（-1），等於只數失敗：共用出口 IP 的人（公司 NAT）正常登入不會互相擋到
 	// 不 reset IP：否則攻擊者用自己的帳號登入一次，就能把 IP 計數歸零
 	// key 要跟 CheckLoginIP 扣額度的那個一樣，否則扣在 /64、退到完整位址，等於沒退
@@ -232,6 +246,45 @@ func (u *AuthUseCase) Login(ctx context.Context, ip, username, password string) 
 		ExpiresIn:    expiresIn,
 		RefreshToken: plain,
 	}, nil
+}
+
+// 帳號的登入額度用完時，決定這次能不能靠 captcha 再試一次密碼
+// ip 是 client IP（記 log 用）；lowerName 是轉小寫的 username；captchaToken 是 client 附的 token（沒附是空字串）；
+// retryAfter 是帳號額度還要多久恢復
+// 回 nil = 可以繼續檢查密碼；回 error = 這次登入到此為止
+func (u *AuthUseCase) requireCaptcha(ctx context.Context, ip, lowerName, captchaToken string, retryAfter time.Duration) error {
+	if u.captcha == nil {
+		return &model.RateLimitedError{RetryAfter: retryAfter}
+	}
+
+	// 不用問 Turnstile：額度用完後的第一次登入都還沒有 token
+	if captchaToken == "" {
+		return &model.CaptchaRequiredError{RetryWithoutCaptchaAfter: retryAfter}
+	}
+
+	success, err := u.captcha.Verify(ctx, captchaToken)
+	if err != nil {
+		if model.CanceledByClient(ctx, err) {
+			return fmt.Errorf("verify captcha: %w", err)
+		}
+		// 沒回答時維持限流：放行的話，Turnstile 一掛，每個帳號的次數上限就沒了
+		u.logger.WarnContext(ctx, "captcha verification failed, keep rate limit", "error", err)
+		return &model.RateLimitedError{RetryAfter: retryAfter}
+	}
+	if !success {
+		return &model.CaptchaRequiredError{RetryWithoutCaptchaAfter: retryAfter}
+	}
+
+	// 驗證通過才扣券：先扣的話，亂寫的 token 就能把別人的券用光
+	// 不用券的等待時間：帳號額度恢復後就不需要券
+	allowed, _, err := ratelimit.Check(ctx, u.limiter, u.logger, LoginCaptchaRule, lowerName, "client_ip", ip)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return &model.RateLimitedError{RetryAfter: retryAfter}
+	}
+	return nil
 }
 
 // 用 refresh token 換一組新的（rotation：舊的作廢，回傳新的 refresh token）

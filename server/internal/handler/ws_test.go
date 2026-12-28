@@ -173,7 +173,7 @@ func newAuthTestServer(t *testing.T) (*WebsocketHandler, string) {
 func newAuthTestServerWithDB(t *testing.T) (*WebsocketHandler, string, *wsFakeDB) {
 	t.Helper()
 	db := &wsFakeDB{users: map[int64]string{7: "jay", 8: "amy"}}
-	h := NewWebsocketHandler(&fakeRedis{}, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil, nil), fakeClaimsParser{})
+	h := NewWebsocketHandler(&fakeRedis{}, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil, nil, nil), fakeClaimsParser{})
 	srv := httptest.NewServer(serveWS(h))
 	t.Cleanup(srv.Close)
 	return h, "ws" + strings.TrimPrefix(srv.URL, "http"), db
@@ -435,7 +435,7 @@ func (panicOnAuthDB) GetUserByID(ctx context.Context, id int64) (model.User, err
 func TestWebsocketReadLoopPanicStillCleansUp(t *testing.T) {
 	redis := &fakeRedis{}
 	db := &wsFakeDB{users: map[int64]string{7: "jay"}, rooms: map[string]bool{"abcDEF12345": true}}
-	h := NewWebsocketHandler(redis, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(panicOnAuthDB{db}, nil, nil, nil), fakeClaimsParser{})
+	h := NewWebsocketHandler(redis, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(panicOnAuthDB{db}, nil, nil, nil, nil), fakeClaimsParser{})
 	// 跟 prod 一樣包 RecoverPanic（沒包的話 net/http 自己也會 recover，但那不是 prod 的路徑）
 	srv := httptest.NewServer(middleware.RecoverPanic(serveWS(h)))
 	t.Cleanup(srv.Close)
@@ -459,7 +459,7 @@ func TestWebsocketReadLoopPanicStillCleansUp(t *testing.T) {
 func newKeepaliveTestServer(t *testing.T, pingPeriod, pongWait time.Duration) (*WebsocketHandler, string) {
 	t.Helper()
 	db := &wsFakeDB{users: map[int64]string{7: "jay", 8: "amy"}}
-	h := NewWebsocketHandler(&fakeRedis{}, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil, nil), fakeClaimsParser{})
+	h := NewWebsocketHandler(&fakeRedis{}, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil, nil, nil), fakeClaimsParser{})
 	h.pingPeriod = pingPeriod
 	h.pongWait = pongWait
 	srv := httptest.NewServer(serveWS(h))
@@ -565,7 +565,7 @@ func TestWebsocketMessageExtendsDeadline(t *testing.T) {
 
 func newRoomTestServer(t *testing.T, redis *fakeRedis, db *wsFakeDB) (*WebsocketHandler, string) {
 	t.Helper()
-	h := NewWebsocketHandler(redis, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil, nil), fakeClaimsParser{})
+	h := NewWebsocketHandler(redis, usecase.NewRoomUseCase(db, nil), usecase.NewAuthUseCase(db, nil, nil, nil, nil), fakeClaimsParser{})
 	srv := httptest.NewServer(serveWS(h))
 	t.Cleanup(srv.Close)
 	return h, "ws" + strings.TrimPrefix(srv.URL, "http")

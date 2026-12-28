@@ -35,6 +35,9 @@ func TestLoad(t *testing.T) {
 			APIRatePerIP:      20,
 			APIBurstPerIP:     100,
 			LoadtestTimingLog: false,
+			// 預設不開 captcha
+			TurnstileSiteKey:   "",
+			TurnstileSecretKey: "",
 		}
 		assertConfig(t, cfg, want)
 	})
@@ -56,6 +59,9 @@ func TestLoad(t *testing.T) {
 			"API_BURST_PER_IP":      "9000",
 
 			"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com/otlp",
+
+			"TURNSTILE_SITE_KEY":   "site-key",
+			"TURNSTILE_SECRET_KEY": "secret-key",
 		}))
 
 		if err != nil {
@@ -77,6 +83,9 @@ func TestLoad(t *testing.T) {
 			JWTSecret:         validSecret,
 
 			MetricsPushEndpoint: "https://otlp.example.com/otlp",
+
+			TurnstileSiteKey:   "site-key",
+			TurnstileSecretKey: "secret-key",
 		}
 		assertConfig(t, cfg, want)
 	})
@@ -194,6 +203,28 @@ func TestLoadErrors(t *testing.T) {
 			}
 		}
 	})
+}
+
+// 兩把 key 只設一個是啟動錯誤：訊息要指出缺哪個 env，而且不能帶出已設的值
+func TestLoadTurnstileKeyPair(t *testing.T) {
+	cases := []struct {
+		set, missing string
+	}{
+		{"TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"},
+		{"TURNSTILE_SECRET_KEY", "TURNSTILE_SITE_KEY"},
+	}
+	for _, tc := range cases {
+		t.Run("only "+tc.set, func(t *testing.T) {
+			_, err := Load(fakeEnv(map[string]string{"JWT_SECRET": validSecret, tc.set: "s3kr1t-value"}))
+
+			if err == nil || !strings.Contains(err.Error(), tc.missing+":") {
+				t.Fatalf("Load() error = %v, want it to name %s", err, tc.missing)
+			}
+			if strings.Contains(err.Error(), "s3kr1t") {
+				t.Errorf("error = %q, want it without the value", err)
+			}
+		})
+	}
 }
 
 // 假的 getenv：從 map 查，沒有的 key 回空字串（跟 os.Getenv 一樣）

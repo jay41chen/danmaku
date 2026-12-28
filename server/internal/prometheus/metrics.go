@@ -161,6 +161,7 @@ func HTTPRequest(method, path string, status int, d time.Duration) {
 }
 
 // 請求被 rate limit 規則擋下
+// 注意：login:username 的計數也包含之後靠 captcha 放行的請求（帳號規則擋下就計一次，過了 captcha 不會扣回）；Help 字串維持原樣
 func RateLimited(rule string) {
 	rateLimitedTotal.WithLabelValues(rule).Inc()
 }
