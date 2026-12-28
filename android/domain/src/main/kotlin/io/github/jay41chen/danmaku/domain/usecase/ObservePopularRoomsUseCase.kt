@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
 
 class ObservePopularRoomsUseCase @Inject constructor(private val repo: RoomRepository) {
-    fun run(): Flow<ApiResult<List<PopularRoom>>> {
+    fun execute(): Flow<ApiResult<List<PopularRoom>>> {
         return repo.popularRooms()
     }
 }

@@ -17,7 +17,7 @@ class WakeServerUseCase @Inject constructor(private val repo: ServerRepository) 
     /**
      * @return true = server 在 deadline 內回應了；false = 超時（deadline 也會取消還在等的那一次 ping）
      */
-    suspend fun run(): Boolean {
+    suspend fun execute(): Boolean {
         return withTimeoutOrNull(DEADLINE_MILLIS) {
             while (!repo.ping()) delay(PING_INTERVAL_MILLIS)
             true

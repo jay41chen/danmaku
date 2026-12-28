@@ -26,7 +26,7 @@ class ObserveRoomMessagesUseCase @Inject constructor(
      * @return [MessageRepository.roomMessages] 的結果；第一次拿到 accountState 之前不會有任何 emission。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun run(publicId: String, commands: Flow<RoomMessagesCommand>): Flow<RoomMessagesState> {
+    fun execute(publicId: String, commands: Flow<RoomMessagesCommand>): Flow<RoomMessagesState> {
         return userRepo.accountState
             // Guest：沒有身分，selfId = null（不會把任何 user_hidden 當成關於自己）
             .map { it.userId }

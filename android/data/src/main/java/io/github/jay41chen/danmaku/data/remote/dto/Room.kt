@@ -5,7 +5,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-class RoomListResponse(
+internal class RoomListResponse(
     @SerialName("rooms")
     val rooms: List<RoomDto>,
     // 沒有下一頁時 server 會省略這個欄位
@@ -14,7 +14,7 @@ class RoomListResponse(
 )
 
 @Serializable
-class RoomDto(
+internal class RoomDto(
     @SerialName("room_name")
     val roomName: String,
     @SerialName("public_id")
@@ -22,10 +22,10 @@ class RoomDto(
 )
 
 // DTO → domain 的轉換放在 data 層，domain 不知道 DTO
-fun RoomDto.toRoom(): Room = Room(publicId = publicId, name = roomName)
+internal fun RoomDto.toRoom(): Room = Room(publicId = publicId, name = roomName)
 
 @Serializable
-class RoomDetailDto(
+internal class RoomDetailDto(
     @SerialName("public_id")
     val publicId: String,
     @SerialName("room_name")
@@ -39,7 +39,7 @@ class RoomDetailDto(
 
 // POST /rooms 的 request body
 @Serializable
-class CreateRoomRequest(
+internal class CreateRoomRequest(
     @SerialName("room_name")
     val roomName: String
 )

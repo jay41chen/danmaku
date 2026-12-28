@@ -8,14 +8,14 @@ import java.time.Duration
 
 // POST /refresh 的 request body
 @Serializable
-class RefreshRequest(
+internal class RefreshRequest(
     @SerialName("refresh_token")
     val refreshToken: String,
 )
 
 // POST /refresh 的 response：新的 token 組
 @Serializable
-class TokenResponse(
+internal class TokenResponse(
     @SerialName("access_token")
     val accessToken: String,
     @SerialName("refresh_token")

@@ -64,7 +64,7 @@ class LoginViewModel @Inject constructor(private val loginUseCase: LoginUseCase)
         }
         viewModelScope.launch {
             try {
-                when (val result = loginUseCase.run(username, password, captchaToken)) {
+                when (val result = loginUseCase.execute(username, password, captchaToken)) {
                     // 標記成功；LoginRoute 觀察到後送 LoginSucceeded 給導航
                     is LoginResult.Success -> _uiState.update { it.copy(loginSucceeded = true) }
 

@@ -6,7 +6,7 @@ import javax.inject.Inject
 
 // app 在前景還是背景的 Flow；WakeGate 用它判斷「回到前景」
 class ObserveAppForegroundUseCase @Inject constructor(private val repo: AppForegroundRepository) {
-    fun run(): Flow<Boolean> {
+    fun execute(): Flow<Boolean> {
         return repo.isForeground
     }
 }

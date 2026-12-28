@@ -6,7 +6,7 @@ import javax.inject.Inject
 
 // 依 publicId 取得單一房間的詳細資料
 class GetRoomUseCase @Inject constructor(private val repo: RoomRepository) {
-    suspend fun run(publicId: String): RoomResult {
+    suspend fun execute(publicId: String): RoomResult {
         return repo.room(publicId)
     }
 }

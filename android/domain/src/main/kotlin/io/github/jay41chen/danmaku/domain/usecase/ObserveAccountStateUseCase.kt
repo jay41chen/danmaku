@@ -7,7 +7,7 @@ import javax.inject.Inject
 
 // 目前登入者狀態的 Flow（Guest / LoggedIn）
 class ObserveAccountStateUseCase @Inject constructor(private val repo: UserRepository) {
-    fun run(): Flow<AccountState> {
+    fun execute(): Flow<AccountState> {
         return repo.accountState
     }
 }

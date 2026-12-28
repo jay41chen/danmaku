@@ -7,7 +7,7 @@ import javax.inject.Inject
 
 // 目前使用中的帳號登入過期的提示狀態；沒有待顯示的提示時是 null
 class ObserveExpiredLoginUseCase @Inject constructor(private val repo: AuthRepository) {
-    fun run(): StateFlow<ExpiredLogin?> {
+    fun execute(): StateFlow<ExpiredLogin?> {
         return repo.expiredLogin
     }
 }

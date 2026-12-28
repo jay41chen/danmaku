@@ -71,7 +71,7 @@ internal class RoomRepositoryImpl @Inject constructor(
     override suspend fun room(publicId: String): RoomResult {
         var result = fetchRoom(publicId)
         for (retry in 0 until GET_MAX_RETRIES) {
-            val error = (result as? RoomResult.Failure)?.error as? ApiError.RateLimited ?: break
+            val error = (result as? RoomResult.Other)?.error as? ApiError.RateLimited ?: break
             // 用 delay 所以可取消：呼叫端的 coroutine 被取消（離開房間）就不會再打
             delay(rateLimitWaitMillis(error, config.rateLimitJitterMillis()).milliseconds)
             result = fetchRoom(publicId)
@@ -80,7 +80,7 @@ internal class RoomRepositoryImpl @Inject constructor(
     }
 
     // 打一次 GET：404 room_not_found 轉成 NotFound，其他失敗原樣帶上去；
-    // created_at 解析失敗當成 Failure（這裡在 CallAdapter 之後，不能丟例外否則會 crash）
+    // created_at 解析失敗當成 Other（這裡在 CallAdapter 之後，不能丟例外否則會 crash）
     private suspend fun fetchRoom(publicId: String): RoomResult {
         return when (val result = remoteSource.getRoom(publicId)) {
             is ApiResult.Success -> {
@@ -96,7 +96,7 @@ internal class RoomRepositoryImpl @Inject constructor(
                         )
                     )
                 } catch (e: DateTimeParseException) {
-                    RoomResult.Failure(ApiError.Other(null))
+                    RoomResult.Other(ApiError.Other(null))
                 }
             }
 
@@ -105,7 +105,7 @@ internal class RoomRepositoryImpl @Inject constructor(
                 if (error is ApiError.Other && error.code == "room_not_found") {
                     RoomResult.NotFound
                 } else {
-                    RoomResult.Failure(error)
+                    RoomResult.Other(error)
                 }
             }
         }

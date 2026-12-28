@@ -4,12 +4,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-class ErrorResponse(
+internal class ErrorResponse(
     val error: ErrorDetail,
 )
 
 @Serializable
-class ErrorDetail(
+internal class ErrorDetail(
     val code: String,
     val message: String,
     // 只有 captcha_required 帶

@@ -4,7 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-class LoginRequest(
+internal class LoginRequest(
     val username: String,
     val password: String,
     // null 時整個欄位不送（Json 的 encodeDefaults 是 false）
@@ -13,7 +13,7 @@ class LoginRequest(
 )
 
 @Serializable
-class LoginResponse(
+internal class LoginResponse(
     @SerialName("access_token")
     val accessToken: String,
     @SerialName("refresh_token")

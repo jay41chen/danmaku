@@ -14,6 +14,6 @@ class ObserveAppForegroundUseCaseTest {
         val repo = object : AppForegroundRepository {
             override val isForeground: Flow<Boolean> = flowOf(true, false, true)
         }
-        assertEquals(listOf(true, false, true), ObserveAppForegroundUseCase(repo).run().toList())
+        assertEquals(listOf(true, false, true), ObserveAppForegroundUseCase(repo).execute().toList())
     }
 }

@@ -77,7 +77,7 @@ class ObserveRoomMessagesUseCaseTest {
     @Test
     fun loaded_callsWithUserIdAndForwardsEmissions() = runTest {
         val received = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { useCase(user(7)).run("p1", emptyFlow()).collect { received += it } }
+        backgroundScope.launch { useCase(user(7)).execute("p1", emptyFlow()).collect { received += it } }
         runCurrent()
 
         assertEquals(listOf<Pair<String, Long?>>("p1" to 7L), messageRepo.calls)
@@ -88,7 +88,7 @@ class ObserveRoomMessagesUseCaseTest {
 
     @Test
     fun guest_callsWithNull() = runTest {
-        backgroundScope.launch { useCase(AccountState.Guest).run("p1", emptyFlow()).collect { } }
+        backgroundScope.launch { useCase(AccountState.Guest).execute("p1", emptyFlow()).collect { } }
         runCurrent()
 
         assertEquals(listOf<Pair<String, Long?>>("p1" to null), messageRepo.calls)
@@ -97,7 +97,7 @@ class ObserveRoomMessagesUseCaseTest {
     @Test
     fun identityChange_resubscribesAndOldFlowNoLongerForwarded() = runTest {
         val received = mutableListOf<RoomMessagesState>()
-        backgroundScope.launch { useCase(user(7)).run("p1", emptyFlow()).collect { received += it } }
+        backgroundScope.launch { useCase(user(7)).execute("p1", emptyFlow()).collect { received += it } }
         runCurrent()
 
         userRepo.current.value = AccountState.Guest
@@ -115,7 +115,7 @@ class ObserveRoomMessagesUseCaseTest {
 
     @Test
     fun sameIdDifferentUsername_calledOnce() = runTest {
-        backgroundScope.launch { useCase(user(7, "a")).run("p1", emptyFlow()).collect { } }
+        backgroundScope.launch { useCase(user(7, "a")).execute("p1", emptyFlow()).collect { } }
         runCurrent()
 
         userRepo.current.value = user(7, "b")
@@ -128,7 +128,7 @@ class ObserveRoomMessagesUseCaseTest {
     @Test
     fun commands_passedThrough() = runTest {
         val commands = MutableSharedFlow<RoomMessagesCommand>()
-        backgroundScope.launch { useCase(user(7)).run("p1", commands).collect { } }
+        backgroundScope.launch { useCase(user(7)).execute("p1", commands).collect { } }
         runCurrent()
 
         assertSame(commands, messageRepo.commandFlows.single())

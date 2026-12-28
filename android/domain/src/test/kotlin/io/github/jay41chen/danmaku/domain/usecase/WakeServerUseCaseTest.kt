@@ -33,7 +33,7 @@ class WakeServerUseCaseTest {
     fun run_firstPingOk_returnsTrueImmediately() = runTest {
         val repo = FakeServerRepository(results = listOf(true))
 
-        assertEquals(true, WakeServerUseCase(repo).run())
+        assertEquals(true, WakeServerUseCase(repo).execute())
         assertEquals(1, repo.calls)
         assertEquals(0L, testScheduler.currentTime)
     }
@@ -42,7 +42,7 @@ class WakeServerUseCaseTest {
     fun run_failTwiceThenOk_waitsTwoSecondsBetweenPings() = runTest {
         val repo = FakeServerRepository(results = listOf(false, false, true))
 
-        assertEquals(true, WakeServerUseCase(repo).run())
+        assertEquals(true, WakeServerUseCase(repo).execute())
         assertEquals(3, repo.calls)
         assertEquals(4_000L, testScheduler.currentTime)
     }
@@ -52,7 +52,7 @@ class WakeServerUseCaseTest {
     fun run_alwaysFails_givesUpAtDeadline() = runTest {
         val repo = FakeServerRepository(whenExhausted = false)
 
-        assertEquals(false, WakeServerUseCase(repo).run())
+        assertEquals(false, WakeServerUseCase(repo).execute())
         assertEquals(90_000L, testScheduler.currentTime)
         // t = 0, 2, …, 88 秒各 ping 一次共 45 次；90 秒時 deadline 在 delay 中觸發
         assertEquals(45, repo.calls)
@@ -63,7 +63,7 @@ class WakeServerUseCaseTest {
     fun run_pingNeverReturns_givesUpAtDeadline() = runTest {
         val repo = FakeServerRepository(hang = true)
 
-        assertEquals(false, WakeServerUseCase(repo).run())
+        assertEquals(false, WakeServerUseCase(repo).execute())
         assertEquals(90_000L, testScheduler.currentTime)
     }
 }

@@ -63,7 +63,7 @@ class WakeGateViewModel @Inject constructor(
     private fun watchForeground() {
         viewModelScope.launch {
             var backgroundedAtMillis: Long? = null
-            observeAppForeground.run().collect { foreground ->
+            observeAppForeground.execute().collect { foreground ->
                 if (!foreground) {
                     backgroundedAtMillis = clock.millis()
                 } else {
@@ -90,7 +90,7 @@ class WakeGateViewModel @Inject constructor(
                     if (it.gate is WakeGateState.Checking) it.copy(gate = WakeGateState.Checking(true)) else it
                 }
             }
-            val ok = wakeServer.run()
+            val ok = wakeServer.execute()
             // 計時器 lambda 裡的 `if (it is Checking)` 守衛才是保證晚到的計時器不會蓋掉 Ready / Failed 的關鍵；
             // cancel() 只是讓計時器不用再白等
             quiet.cancel()

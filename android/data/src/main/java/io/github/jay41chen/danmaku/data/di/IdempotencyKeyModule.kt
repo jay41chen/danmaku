@@ -7,7 +7,7 @@ import dagger.hilt.components.SingletonComponent
 import java.util.UUID
 
 // 產生 Idempotency-Key；注入而不是直接呼叫 UUID.randomUUID()，test 才能給固定值（同 Clock 的做法）
-fun interface IdempotencyKeyGenerator {
+internal fun interface IdempotencyKeyGenerator {
     fun newKey(): String
 }
 
@@ -15,6 +15,6 @@ fun interface IdempotencyKeyGenerator {
 @InstallIn(SingletonComponent::class)
 object IdempotencyKeyModule {
     @Provides
-    fun provideIdempotencyKeyGenerator(): IdempotencyKeyGenerator =
+    internal fun provideIdempotencyKeyGenerator(): IdempotencyKeyGenerator =
         IdempotencyKeyGenerator { UUID.randomUUID().toString() }
 }

@@ -22,7 +22,7 @@ class MainViewModel @Inject constructor(
     private val dismissExpiredLogin: DismissExpiredLoginUseCase,
 ) : ViewModel() {
     val session: StateFlow<SessionState> =
-        observeAccountState.run().map { stateMapper(it) }
+        observeAccountState.execute().map { stateMapper(it) }
             .stateIn(
                 scope = viewModelScope,
                 initialValue = SessionState
@@ -31,11 +31,11 @@ class MainViewModel @Inject constructor(
             )
 
     // 使用中帳號的登入過期提示；UI 顯示完呼叫 onExpiredLoginShown 才會清掉
-    val expiredLogin: StateFlow<ExpiredLogin?> = observeExpiredLogin.run()
+    val expiredLogin: StateFlow<ExpiredLogin?> = observeExpiredLogin.execute()
 
     // UI 已經顯示完這個帳號的過期提示：把它清掉
     fun onExpiredLoginShown(userId: Long) {
-        dismissExpiredLogin.run(userId)
+        dismissExpiredLogin.execute(userId)
     }
 
     private fun stateMapper(accountState: AccountState): SessionState {

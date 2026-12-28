@@ -5,7 +5,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-class UserResponse(
+internal class UserResponse(
     @SerialName("id")
     val id: Long,
     @SerialName("username")
@@ -13,4 +13,4 @@ class UserResponse(
 )
 
 // DTO → domain 的轉換放在 data 層，domain 不知道 DTO
-fun UserResponse.toUser(): User = User(id = id, username = username)
+internal fun UserResponse.toUser(): User = User(id = id, username = username)

@@ -265,20 +265,20 @@ class RoomRepositoryImplTest {
         assertEquals(RoomResult.NotFound, repo(api).room("p1"))
     }
 
-    // 其他 code 的 Other → Failure 原樣帶上去
+    // 其他 code 的 ApiError.Other → RoomResult.Other 原樣帶上去
     @Test
     fun room_otherCode_returnsFailure() = runTest {
         val api = FakeDetailApi(ApiResult.Failure(ApiError.Other("boom")))
 
-        assertEquals(RoomResult.Failure(ApiError.Other("boom")), repo(api).room("p1"))
+        assertEquals(RoomResult.Other(ApiError.Other("boom")), repo(api).room("p1"))
     }
 
-    // 網路錯誤 → Failure(NetworkError)
+    // 網路錯誤 → Other(NetworkError)
     @Test
     fun room_networkError_returnsFailure() = runTest {
         val api = FakeDetailApi(ApiResult.Failure(ApiError.NetworkError))
 
-        assertEquals(RoomResult.Failure(ApiError.NetworkError), repo(api).room("p1"))
+        assertEquals(RoomResult.Other(ApiError.NetworkError), repo(api).room("p1"))
     }
 
     // --- 429 的重試：只有 RateLimited 重打，第一次之後最多 3 次，每次等 Retry-After＋jitter ---
@@ -304,7 +304,7 @@ class RoomRepositoryImplTest {
         assertTrue(result is RoomResult.Success)
     }
 
-    // 每次都 429：1 + 3 次後回 Failure(RateLimited)，之後不再打
+    // 每次都 429：1 + 3 次後回 Other(RateLimited)，之後不再打
     @Test
     fun room_rateLimitedAllAttempts_returnsFailureAfterMaxRetries() = runTest {
         val api = FakeDetailApi(ApiResult.Failure(ApiError.RateLimited(5)))
@@ -319,7 +319,7 @@ class RoomRepositoryImplTest {
         advanceTimeBy(1)
         runCurrent()
         assertEquals(4, api.calls)
-        assertEquals(RoomResult.Failure(ApiError.RateLimited(5)), result)
+        assertEquals(RoomResult.Other(ApiError.RateLimited(5)), result)
 
         advanceTimeBy(60_000)
         runCurrent()
@@ -335,7 +335,7 @@ class RoomRepositoryImplTest {
             backgroundScope.launch { result = repo(api).room("p1") }
 
             runCurrent()
-            assertEquals(RoomResult.Failure(error), result)
+            assertEquals(RoomResult.Other(error), result)
 
             advanceTimeBy(60_000)
             runCurrent()
@@ -359,12 +359,12 @@ class RoomRepositoryImplTest {
         assertEquals(1, api.calls)
     }
 
-    // created_at 格式錯誤 → 不丟例外，回 Failure(Other(null))
+    // created_at 格式錯誤 → 不丟例外，回 RoomResult.Other(ApiError.Other(null))
     @Test
     fun room_malformedCreatedAt_returnsFailure() = runTest {
         val api = FakeDetailApi(ApiResult.Success(detailDto("not-a-date")))
 
-        assertEquals(RoomResult.Failure(ApiError.Other(null)), repo(api).room("p1"))
+        assertEquals(RoomResult.Other(ApiError.Other(null)), repo(api).room("p1"))
     }
 
     // 要求的 publicId 會原樣傳給 API
@@ -447,7 +447,7 @@ class RoomRepositoryImplTest {
         assertFailureMapping(ApiError.Other("invalid_json"), CreateRoomResult.Other(ApiError.Other("invalid_json")))
     }
 
-    // 網路錯誤 → Failure(NetworkError)
+    // 網路錯誤 → Other(NetworkError)
     @Test
     fun createRoom_networkError_returnsFailure() = runTest {
         assertFailureMapping(ApiError.NetworkError, CreateRoomResult.Other(ApiError.NetworkError))

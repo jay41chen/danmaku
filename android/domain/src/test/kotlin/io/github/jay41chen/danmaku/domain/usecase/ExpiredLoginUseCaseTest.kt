@@ -25,13 +25,13 @@ class ExpiredLoginUseCaseTest {
     fun observe_returnsRepositoryStateFlow() {
         val repo = FakeRepo()
         repo.expired.value = ExpiredLogin(1, "A")
-        assertEquals(ExpiredLogin(1, "A"), ObserveExpiredLoginUseCase(repo).run().value)
+        assertEquals(ExpiredLogin(1, "A"), ObserveExpiredLoginUseCase(repo).execute().value)
     }
 
     @Test
     fun dismiss_forwardsUserIdToRepository() {
         val repo = FakeRepo()
-        DismissExpiredLoginUseCase(repo).run(5)
+        DismissExpiredLoginUseCase(repo).execute(5)
         assertEquals(listOf(5L), repo.dismissed)
     }
 }

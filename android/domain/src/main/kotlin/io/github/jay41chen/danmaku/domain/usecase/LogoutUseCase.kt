@@ -5,7 +5,7 @@ import javax.inject.Inject
 
 // 登出目前使用中的帳號：作廢 server 端 refresh token 並從本機移除
 class LogoutUseCase @Inject constructor(private val repo: AuthRepository) {
-    suspend fun run() {
+    suspend fun execute() {
         return repo.logout()
     }
 }

@@ -6,13 +6,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-class PopularRoomListResponse(
+internal class PopularRoomListResponse(
     @SerialName("rooms")
     val rooms: List<PopularRoomDto>
 )
 
 @Serializable
-class PopularRoomDto(
+internal class PopularRoomDto(
     @SerialName("room_name")
     val roomName: String,
     @SerialName("public_id")
@@ -22,5 +22,5 @@ class PopularRoomDto(
 )
 
 // DTO → domain 的轉換放在 data 層，domain 不知道 DTO
-fun PopularRoomDto.toPopularRoom(): PopularRoom =
+internal fun PopularRoomDto.toPopularRoom(): PopularRoom =
     PopularRoom(room = Room(publicId = publicId, name = roomName), viewerCount = viewerCount)

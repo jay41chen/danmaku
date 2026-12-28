@@ -89,7 +89,7 @@ class RoomViewModel @AssistedInject constructor(
                 .collect { dispatch(RoomMsg.ContentChanged(it)) }
         }
         launch {
-            observeAccountState.run().collect { dispatch(RoomMsg.AccountChanged(it)) }
+            observeAccountState.execute().collect { dispatch(RoomMsg.AccountChanged(it)) }
         }
         launch {
             pendingSendsOfCurrentAccount().collect { dispatch(RoomMsg.PendingChanged(it)) }
@@ -170,17 +170,17 @@ class RoomViewModel @AssistedInject constructor(
             when (command) {
                 // 只是建立待送紀錄，馬上返回；送出的結果由 pendingSends 的更新經 PendingChanged 回到 reducer
                 is RoomCommand.SendMessage -> viewModelScope.launch {
-                    sendMessage.run(
+                    sendMessage.execute(
                         publicId = publicId,
                         content = command.content,
                         ownerUserId = command.ownerUserId,
                     )
                 }
 
-                is RoomCommand.ResendPending -> viewModelScope.launch { resendMessage.run(command.key) }
+                is RoomCommand.ResendPending -> viewModelScope.launch { resendMessage.execute(command.key) }
 
                 is RoomCommand.DiscardPending -> viewModelScope.launch {
-                    discardPendingSend.run(
+                    discardPendingSend.execute(
                         command.key
                     )
                 }
@@ -222,22 +222,22 @@ class RoomViewModel @AssistedInject constructor(
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun pendingSendsOfCurrentAccount(): Flow<List<PendingSend>> {
-        return observeAccountState.run()
+        return observeAccountState.execute()
             // Guest 要轉成 null 往下傳、不能過濾掉：登出時下游要收到 null 才會切到空的 list，過濾掉會留著上一個帳號的待送列
             .map { it.userId }
             // 比對的是 id：同一個人的 AccountState 再 emit（例如改暱稱）不重新訂閱
             .distinctUntilChanged()
             // 換人時取消舊帳號的訂閱再訂新的（RxJava 的 switchMap）；flatMapMerge 會讓兩個帳號的 list 同時活著、互相蓋掉
             .flatMapLatest { id ->
-                observePendingSends.run(publicId = publicId, userId = id)
+                observePendingSends.execute(publicId = publicId, userId = id)
             }
     }
 
     private fun loadContent(): Flow<RoomContent> =
         combine(
-            flow { emit(getRoom.run(publicId)) },
+            flow { emit(getRoom.execute(publicId)) },
             // 放在 combine 之前：combine 在房間資料回來前只留最新一次 emission，放後面會漏掉中間的 Launch
-            flow2 = observeRoomMessages.run(publicId, commands = roomMessagesCommands.receiveAsFlow())
+            flow2 = observeRoomMessages.execute(publicId, commands = roomMessagesCommands.receiveAsFlow())
                 .onEach { result ->
                     // effects 是 List，整包一次交給 reducer（它會逐個處理）
                     if (result is RoomMessagesState.Loaded && result.effects.isNotEmpty()) {

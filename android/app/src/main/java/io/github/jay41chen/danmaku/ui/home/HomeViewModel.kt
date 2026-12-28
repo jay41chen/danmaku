@@ -32,9 +32,9 @@ class HomeViewModel @Inject constructor(
     private val observeAccounts: ObserveAccountsUseCase,
     private val switchAccountUseCase: SwitchAccountUseCase,
 ) : ViewModel() {
-    val rooms: Flow<PagingData<Room>> = observeRooms.run().cachedIn(viewModelScope)
+    val rooms: Flow<PagingData<Room>> = observeRooms.execute().cachedIn(viewModelScope)
 
-    val popularRooms: StateFlow<PopularRoomsUiState> = observePopularRooms.run()
+    val popularRooms: StateFlow<PopularRoomsUiState> = observePopularRooms.execute()
         .mapNotNull { apiResult ->
             when (apiResult) {
                 // 因為希望失敗時可以保留上一次成功的state，所以failure就傳null
@@ -51,7 +51,7 @@ class HomeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), PopularRoomsUiState.Hidden)
 
     // Home 畫面的使用者區塊狀態；HomeRoute 訂閱
-    val uiState: StateFlow<HomeUiState> = combine(observeAccountState.run(), observeAccounts.run()) { accountState, accounts ->
+    val uiState: StateFlow<HomeUiState> = combine(observeAccountState.execute(), observeAccounts.execute()) { accountState, accounts ->
         when (accountState) {
             AccountState.Guest -> HomeUiState.Guest
             is AccountState.LoggedIn -> HomeUiState.Loaded(user = accountState.user, accounts = accounts)
@@ -63,11 +63,11 @@ class HomeViewModel @Inject constructor(
     )
 
     fun logout() {
-        viewModelScope.launch { logoutUseCase.run() }
+        viewModelScope.launch { logoutUseCase.execute() }
     }
 
     // 切換使用中的帳號；current user 的 Flow 會跟著變，畫面自動更新
     fun switchAccount(userId: Long) {
-        viewModelScope.launch { switchAccountUseCase.run(userId) }
+        viewModelScope.launch { switchAccountUseCase.execute(userId) }
     }
 }

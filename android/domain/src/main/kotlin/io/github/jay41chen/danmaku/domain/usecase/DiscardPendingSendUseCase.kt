@@ -5,7 +5,7 @@ import javax.inject.Inject
 
 // 刪掉一筆待送紀錄
 class DiscardPendingSendUseCase @Inject constructor(private val repo: MessageRepository) {
-    suspend fun run(key: String) {
+    suspend fun execute(key: String) {
         repo.discard(key)
     }
 }
