@@ -104,6 +104,7 @@
 | Android 房間頁的 ViewModel 有兩個 `MutableStateFlow`、一個擋重複送出的 `Job`，送出前的檢查要從好幾個來源臨時組出畫面狀態，規則散在五個 method | 只有這個畫面改成 MVI：單一狀態加一個純函式 reducer `(狀態, 訊息) → (狀態, commands)`；使用者操作、外部 Flow、非同步結果（送出完成）都是訊息，commands（送出、重新載入）由 `dispatch` 在 `StateFlow.update` 之後執行，因為 `update` 可能重跑 lambda，lambda 裡只計算。檢查放在 reducer 裡（同一步設 `isSending`），不需要 `Job`。狀態維持扁平，原本 41 個 ViewModel 測試一行沒改就通過 | [0036](docs/design/0036-android-room-mvi-reducer.md) |
 | Android 的名字和行為漸漸對不上：狀態型別取得像實體（`CurrentUser` 的 `Loaded` 其實是「已登入」）、只剩失敗的型別還叫 Result、「pending」和「retry」各自代表兩件事 | 定下專案命名規則：sealed 狀態以 `State`/`Status` 結尾，一次性結果叫 `XxxResult`、失敗的父型別叫 `Failure`、兜底叫 `Other`，只有失敗的型別叫 `XxxError`；同一個動作從 UI 到 repository 用同一個字（頁面重新載入 `reload`、重送一則 `resend`）；一個字只代表一件事。分批純改名，每批 test 數量不變 | [0038](docs/design/0038-android-naming-conventions.md) |
 | Android 往上捲載入舊訊息時，新訊息還一直進來：畫面給的 id 可能已經過期（最舊的幾則剛被上限擠掉），中間就永久少一段；整頁的作者都被隱藏時，則會一直拿同一頁 | 從哪一則往前拿，由 list 的 reducer 決定，不由畫面決定：用過濾前收到的最小 id。reducer 也記住正在等哪一頁，所以「載入中」一定會結束；接不上 list 的那一頁就丟掉、重新拿。上限在開始拿的時候就放寬，不等結果回來 | [0045](docs/design/0045-android-list-owns-older-page-cursor.md) |
+| Android 有些架構規則只寫在文件裡：畫面和 DI 接線在同一個 module，可以 import server 的 JSON 型別；`loginUseCase.run { }` 編譯會過，卻沒有登入 | 每條規則交給擋得住它的最嚴格工具：`:ui` 獨立成 module、只依賴 `:domain`；`:data` 用 `internal`；剩下的寫成四條 Android Lint 自訂規則 | [0050](docs/design/0050-android-architecture-rules-enforced-by-tools.md) |
 
 ## 架構
 
@@ -209,6 +210,7 @@ flowchart LR
 ```
 
 - **`:ui`**：所有畫面和 ViewModel，只依賴 `:domain`，UI 要碰 `:data` 會被編譯器擋下。**`:app`** 只負責啟動和接線；它另外依賴 `:data`，是因為 Hilt 要看得到實作
+- **`:lint`**：專案自己的 Android Lint 規則（use case 只有一個公開的 `execute`、不能對它呼叫 `run`，ViewModel 只能從 `onIntent` 進入，`:data` 的 `@Serializable` 類別要是 `internal`／`private`）；在 `android/` 執行 `./gradlew lint`
 - **`:domain`**：model、repository 介面、一個動作一個 use case，不依賴 Android。ViewModel 只呼叫 use case。repository 不注入別的 repository：一個功能需要兩個時（房間訊息需要目前使用者的 id），由 use case 組合、把值往下傳
 - **`:data`**：在 Retrofit 裡把每種 API 結果轉成 `ApiResult`（[0026](docs/design/0026-android-apiresult-call-adapter.md)），token refresh 在 OkHttp interceptor（[0025](docs/design/0025-android-auth-refresh-and-session-navigation.md)）
 - **狀態從存著的 session 推出來**：目前使用者、導航、即時連線都跟著它（[0027](docs/design/0027-android-navigation3-and-nav-reducer.md)、[0028](docs/design/0028-android-realtime-manager.md)、[0029](docs/design/0029-android-guest-mode-and-current-user.md)）。socket 只在有畫面訂閱、而且 app 在前景時開著（[0031](docs/design/0031-android-realtime-connection-lifetime.md)）

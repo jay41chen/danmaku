@@ -115,6 +115,7 @@ client is slow, or when old and new code run at the same time. The non-trivial d
 | On Android, the Room ViewModel had two `MutableStateFlow`s, a `Job` guarding double sends and a send check that assembled a temporary UI state from several sources, with the rules spread over five methods | Only this screen moved to MVI: one state and a pure reducer `(state, message) → (state, commands)`; UI actions, external flows and async results (a send finishing) are all messages, and commands (send, reload) are run by `dispatch` after `StateFlow.update`, which may re-run its lambda, so the lambda only computes. Guards live in the reducer (`isSending` set in the same step), so no `Job` is needed. The state stayed flat so the 41 existing ViewModel tests passed unchanged | [0036](docs/design/0036-android-room-mvi-reducer.md) |
 | Names had drifted from behaviour on Android: a state type named like an entity (`CurrentUser` with a `Loaded` case meaning "logged in"), a result type with only failures left, and "pending" and "retry" each meaning two different things | Project naming rules: sealed states end in `State`/`Status`, one-shot results are `XxxResult` with a `Failure` parent and an `Other` catch-all, failure-only types are `XxxError`; one action keeps one word from UI to repository (`reload` for the page, `resend` for a message); one word means one thing. Applied as pure renames in batches with unchanged test counts | [0038](docs/design/0038-android-naming-conventions.md) |
 | On Android, loading older messages while live ones keep arriving could leave a permanent gap (the id sent by the screen was out of date once the cap had dropped messages), or request the same page forever when all its authors were hidden | The list's reducer, not the screen, decides where the next page starts: the smallest id received before filtering. It also remembers which page it is waiting for, so loading always ends, and a page that no longer connects to the list is dropped and requested again. The cap is raised when the request starts, not when the page arrives | [0045](docs/design/0045-android-list-owns-older-page-cursor.md) |
+| On Android, some architecture rules existed only in documents: screens shared a module with the DI wiring and could import the server's JSON classes, and `loginUseCase.run { }` compiled without logging in | Each rule is checked by the strictest tool that can express it: a separate `:ui` module that depends on `:domain` only, `internal` in `:data`, and four custom Android Lint rules for the rest | [0050](docs/design/0050-android-architecture-rules-enforced-by-tools.md) |
 
 ## Architecture
 
@@ -252,6 +253,9 @@ flowchart LR
 - **`:ui`** holds every screen and ViewModel and depends only on `:domain`, so the compiler stops the UI from
   reaching `:data`. **`:app`** only starts the app and wires it: it also depends on `:data` because Hilt has to
   see the implementations.
+- **`:lint`** holds the project's own Android Lint rules (a use case has a single public `execute` and is never
+  `run`, a ViewModel is entered only through `onIntent`, `@Serializable` classes in `:data` stay
+  `internal`/`private`); run them from `android/` with `./gradlew lint`.
 - **`:domain`** has the models, repository interfaces and one use case per action, with no Android
   dependency. ViewModels only call use cases. A repository never injects another one: when a feature needs
   two (the room's messages need the viewer's id), a use case combines them and passes values down.
