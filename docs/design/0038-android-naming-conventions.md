@@ -33,7 +33,7 @@ After the outbox work (0037) several names no longer matched what the code did, 
 | Failure words | `Failure` inside results, `Error` in UI state (`RoomContent.Error`), `Failed` for status transitions (`PendingSendStatus.Failed`, `RoomMessagesState.Failed`). |
 | One action, one word | The same word from UI method → reducer message → command → use case → repository: reloading the Room page is `reload`, resending one message is `resend`. `send` stays `send` even though it now enqueues and returns; the KDoc says so. |
 | One word, one meaning | Check for collisions before adding a name. "pending" now only means the outbox. |
-| Conventions | Use cases expose `run()`; DTO mappers are `toXxx()`; Retrofit interfaces and their providers are `internal` to the data module. |
+| Conventions | Use cases expose `execute()` (was `run()` until 2026-12-28, see the last section); DTO mappers are `toXxx()`; Retrofit interfaces and their providers are `internal` to the data module, and so are the DTOs and their mappers. |
 
 General principles (name says behaviour, one action one word, one word one meaning) are also in the author's global
 assistant instructions; this ADR holds the project-specific rules.
@@ -108,3 +108,14 @@ the ViewModel would not remove this gap (the GET still takes a round trip); hidi
 the send button or clearing the list to `Loading`, both worse for the common case where the two lists are identical.
 Recorded in the ROADMAP backlog: clear the list on identity change once content depends on identity (e.g. private
 rooms) or devices are shared between people.
+
+## Follow-up: `run()` becomes `execute()` (2026-12-28)
+
+This reverses one row of the rename table. Kotlin has a built-in scope function `run` on every type, so
+`loginUseCase.run { ... }` compiles and never calls the use case.
+
+- **`operator fun invoke()`**, which the official architecture guide uses, was considered. It avoids the collision too,
+  but `loginUseCase(username, password)` looks like a plain function call and hides which method runs.
+- **DTOs and their mappers are now `internal`.** The app module could import the server's JSON types without the
+  compiler objecting. Nothing did.
+- **`RoomResult` now follows the one-shot result rule**: `NotFound` and `Other(error)` are both `Failure`.
