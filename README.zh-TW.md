@@ -61,6 +61,7 @@
 | 註冊、登入、refresh 的每 IP 限流有兩種繞法：直接連 server 偽造 IP header，或一直換自己真的擁有的 IPv6 位址；access log 也看不出 server 把 request 算在哪個 IP 上 | header 要「proxy 會覆蓋」**且**「沒有路能繞過 proxy」才可信，所以 Compose 除了 nginx 都只綁 `127.0.0.1`。IPv6 按 /64 計數，再短會讓一戶人家把別戶鎖在外面。IP 由 middleware 算一次，限流和 access log 共用，log 記完整位址 | [0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md) |
 | 一個 client 就能佔滿一台 server 的 100 條 WebSocket，或狂打沒有限流的 API；而且 server 滿了只會直接斷線，看起來跟網路壞掉一樣（`1006`） | 每台 server 在自己的記憶體裡按 IP 計數：10 條 WebSocket，加上每秒 20 個、可連續 100 個 request 的 token bucket。不放 Redis，因為要保護的是這個 process，而且「現在開著幾條」放 Redis 的話，server 當掉後會留下幽靈計數。被拒絕的 WebSocket 先完成 upgrade，再用 `1013`（滿了）或 `1008`（這個 IP 開太多）關閉，因為瀏覽器會隱藏握手失敗的原因。client 照 `Retry-After` 加隨機時間重試；換 token 全程只收到 `429` 時不再登出 | [0044](docs/design/0044-per-ip-limits-in-server-memory.md) |
 | 註冊只用內建的小清單擋常見密碼，`P@ssw0rd2024` 這種在外洩資料裡出現過 21,000 多次的密碼照樣能用 | 註冊時查 Have I Been Pwned，只送 SHA-1 的前 5 碼，其餘在本機比對。最多等 1 秒；查詢失敗就放行並記 WARN，跟註冊限流的 fail closed 相反，因為內建清單還在，而且攻擊者弄壞這個查詢也得不到好處 | [0048](docs/design/0048-leaked-password-check-fails-open.md) |
+| 知道帳號名稱的人就能把帳號鎖住：亂試 10 次密碼，本人 15 分鐘內都不能登入，而且攻擊者不用付出任何代價 | 額度用完後，通過一次 Cloudflare Turnstile 驗證剛好換 1 次密碼機會，15 分鐘最多 10 次，所以每個帳號還是有硬上限。Cloudflare 沒回答時維持原本的 429。Android 用 WebView 跑驗證，頁面包在 App 裡 | [0049](docs/design/0049-captcha-buys-one-login-attempt.md) |
 
 ### 資料庫與 API
 
@@ -300,7 +301,7 @@ npm run dev
 
 ### Git hooks
 
-每個 clone 設定一次。pre-commit 檢查 `gofmt`、`go vet` 和前端 lint；pre-push 依 `server/`、`client/` 有沒有變動，跑全部測試和前端 build。測試用獨立的 DB，以及被 gitignore 的 `server/.env.test`（從 `.env.test.example` 複製），也要設定一次：
+每個 clone 設定一次。pre-commit 檢查 `gofmt`、`go vet`、server 的 import 規則（要先 `brew install golangci-lint`，規則在 `server/.golangci.yml`）和前端 lint；pre-push 依 `server/`、`client/` 有沒有變動，跑全部測試和前端 build。測試用獨立的 DB，以及被 gitignore 的 `server/.env.test`（從 `.env.test.example` 複製），也要設定一次：
 
 ```bash
 git config core.hooksPath .githooks

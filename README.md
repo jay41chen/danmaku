@@ -72,6 +72,7 @@ client is slow, or when old and new code run at the same time. The non-trivial d
 | Per-IP limits on register, login and refresh could be avoided two ways: connect to a server directly and forge the IP header, or rotate real IPv6 addresses. The access log also did not show which IP the server used | A header is trusted only if the proxy overwrites it **and** nothing can bypass the proxy, so Compose publishes everything except nginx on `127.0.0.1` only. IPv6 is limited per /64; a shorter prefix would let one household lock out others. A middleware computes the IP once for both the limits and the access log, which keeps the full address | [0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md) |
 | One client could take all 100 WebSocket slots of a server or flood any unlimited endpoint, and a full server just dropped the connection, which looks like a network failure (1006) | Each server counts per IP in its own memory: 10 WebSockets and a token bucket of 20 requests/s with bursts of 100. In memory, because the limits protect that process, and a Redis count of open connections would keep ghosts after a crash. Rejected sockets are upgraded first and then closed with `1013` (full) or `1008` (too many from this IP), because browsers hide the reason of a failed handshake. Clients wait for `Retry-After` plus jitter, and a token refresh that only ever got 429 no longer logs the user out | [0044](docs/design/0044-per-ip-limits-in-server-memory.md) |
 | Registration only knew a small embedded list of common passwords, so `P@ssw0rd2024`, seen more than 21,000 times in leaked data, was accepted | Registration asks Have I Been Pwned, sending only the first 5 characters of the SHA-1 hash and comparing the rest locally. The lookup may take 1 second; if it fails, registration goes through with a WARN, the opposite of the register rate limit, because the embedded list still works and an attacker gains nothing by breaking the lookup | [0048](docs/design/0048-leaked-password-check-fails-open.md) |
+| Anyone who knows a username could lock its owner out: 10 junk passwords use up the account's login quota for 15 minutes, for free | When the quota is used up, one solved Cloudflare Turnstile captcha buys exactly one more password attempt, at most 10 per 15 minutes, so the account keeps a hard cap. If Cloudflare does not answer, the old 429 stays. The Android app runs the check in a WebView with a page bundled in the app | [0049](docs/design/0049-captcha-buys-one-login-attempt.md) |
 
 ### Database and API
 
@@ -332,7 +333,7 @@ cd client && npm install && npm run dev                                    # htt
 
 ### Git hooks
 
-Run once per clone. Pre-commit checks `gofmt`, `go vet` and the client lint; pre-push runs all tests and the
+Run once per clone. Pre-commit checks `gofmt`, `go vet`, the server's import rules (`brew install golangci-lint`, rules in `server/.golangci.yml`) and the client lint; pre-push runs all tests and the
 client build, for whichever of `server/` and `client/` changed. Tests use a separate database and a gitignored
 `server/.env.test` (copied from `.env.test.example`), so set those up too:
 
