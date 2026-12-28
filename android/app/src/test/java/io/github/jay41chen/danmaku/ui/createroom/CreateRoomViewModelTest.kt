@@ -16,9 +16,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
-// CreateRoomViewModel 的規格（使用者實作 onNameChange、onSubmit，測試照這張表）：
-//   onNameChange(name)：Submitting 時忽略（輸入框 disabled）；其他情況更新 name；status 只有 Failed 會改回 Idle（打字就清掉錯誤），Idle / Created 不動
-//   onSubmit()：
+// CreateRoomViewModel 的規格（使用者實作 NameChanged、SubmitClicked，測試照這張表）：
+//   NameChanged(name)：Submitting 時忽略（輸入框 disabled）；其他情況更新 name；status 只有 Failed 會改回 Idle（打字就清掉錯誤），Idle / Created 不動
+//   SubmitClicked：
 //     !buttonEnabled（名稱空白、Submitting、Created）→ 直接 return，不呼叫 use case
 //     否則 status = Submitting，呼叫 use case（傳入目前的 name）；Failed 時不用先打字，直接再按就是重試
 //       Success → status = Created(room.publicId)
@@ -44,10 +44,10 @@ class CreateRoomViewModelTest {
 
     // 打字 → name 更新
     @Test
-    fun onNameChange_updatesName() = runTest(mainDispatcherRule.testDispatcher) {
+    fun nameChanged_updatesName() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
 
-        viewModel.onNameChange("聊天室")
+        viewModel.onIntent(CreateRoomIntent.NameChanged("聊天室"))
 
         assertEquals("聊天室", viewModel.uiState.value.name)
         assertTrue(viewModel.uiState.value.buttonEnabled)
@@ -55,32 +55,32 @@ class CreateRoomViewModelTest {
 
     // 打字 → status 從 Failed 改回 Idle
     @Test
-    fun onNameChange_clearsError() = runTest(mainDispatcherRule.testDispatcher) {
+    fun nameChanged_clearsError() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("a")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("a"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
         repo.completeCreateRoom(CreateRoomResult.LimitReached)
         advanceUntilIdle()
         assertEquals(SubmitStatus.Failed(CreateRoomResult.LimitReached), viewModel.uiState.value.status)
 
-        viewModel.onNameChange("ab")
+        viewModel.onIntent(CreateRoomIntent.NameChanged("ab"))
 
         assertEquals(SubmitStatus.Idle, viewModel.uiState.value.status)
     }
 
     // Created 之後打字 → status 維持 Created、按鈕仍不能按
     @Test
-    fun onNameChange_afterCreated_keepsCreated() = runTest(mainDispatcherRule.testDispatcher) {
+    fun nameChanged_afterCreated_keepsCreated() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("a")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("a"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
         repo.completeCreateRoom(created)
         advanceUntilIdle()
         assertEquals(SubmitStatus.Created("new1"), viewModel.uiState.value.status)
 
-        viewModel.onNameChange("ab")
+        viewModel.onIntent(CreateRoomIntent.NameChanged("ab"))
 
         val state = viewModel.uiState.value
         assertEquals(SubmitStatus.Created("new1"), state.status)
@@ -89,13 +89,13 @@ class CreateRoomViewModelTest {
 
     // 送出中打字 → 忽略（name 與 status 都不變）
     @Test
-    fun onNameChange_whileSubmitting_isIgnored() = runTest(mainDispatcherRule.testDispatcher) {
+    fun nameChanged_whileSubmitting_isIgnored() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("a")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("a"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
 
-        viewModel.onNameChange("ab")
+        viewModel.onIntent(CreateRoomIntent.NameChanged("ab"))
 
         val state = viewModel.uiState.value
         assertEquals("a", state.name)
@@ -107,7 +107,7 @@ class CreateRoomViewModelTest {
     fun submit_blankName_makesNoCall() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
 
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         advanceUntilIdle()
 
         assertTrue(repo.createRoomCalls.isEmpty())
@@ -118,9 +118,9 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_whitespaceName_makesNoCall() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("   ")
+        viewModel.onIntent(CreateRoomIntent.NameChanged("   "))
 
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         advanceUntilIdle()
 
         assertTrue(repo.createRoomCalls.isEmpty())
@@ -130,8 +130,8 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_success_setsCreated() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("聊天室")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("聊天室"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
         repo.completeCreateRoom(created)
         advanceUntilIdle()
@@ -145,8 +145,8 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_invalidName_setsError() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("聊天室")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("聊天室"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
         repo.completeCreateRoom(CreateRoomResult.InvalidName("room_name_length"))
         advanceUntilIdle()
@@ -159,8 +159,8 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_limitReached_setsError() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("聊天室")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("聊天室"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
         repo.completeCreateRoom(CreateRoomResult.LimitReached)
         advanceUntilIdle()
@@ -173,8 +173,8 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_failure_setsError() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("聊天室")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("聊天室"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
         repo.completeCreateRoom(CreateRoomResult.Other(ApiError.NetworkError))
         advanceUntilIdle()
@@ -187,8 +187,8 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_inFlight_isSubmitting() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("聊天室")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("聊天室"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
 
         val state = viewModel.uiState.value
@@ -200,11 +200,11 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_whileInFlight_callsOnce() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("聊天室")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("聊天室"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
 
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
 
         assertEquals(1, repo.createRoomCalls.size)
@@ -212,16 +212,16 @@ class CreateRoomViewModelTest {
 
     // Failed 之後不打字直接再按 → 重試（再打一次、status = Submitting）
     @Test
-    fun onSubmit_afterFailed_withoutTyping_retries() = runTest(mainDispatcherRule.testDispatcher) {
+    fun submitClicked_afterFailed_withoutTyping_retries() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("a")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("a"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
         repo.completeCreateRoom(CreateRoomResult.Other(ApiError.NetworkError))
         advanceUntilIdle()
         assertEquals(SubmitStatus.Failed(CreateRoomResult.Other(ApiError.NetworkError)), viewModel.uiState.value.status)
 
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
 
         assertEquals(2, repo.createRoomCalls.size)
@@ -232,13 +232,13 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_afterSuccess_makesNoSecondCall() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange("聊天室")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged("聊天室"))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
         repo.completeCreateRoom(created)
         advanceUntilIdle()
 
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         advanceUntilIdle()
 
         assertEquals(1, repo.createRoomCalls.size)
@@ -248,8 +248,8 @@ class CreateRoomViewModelTest {
     @Test
     fun submit_passesExactNameToUseCase() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
-        viewModel.onNameChange(" a  b ")
-        viewModel.onSubmit()
+        viewModel.onIntent(CreateRoomIntent.NameChanged(" a  b "))
+        viewModel.onIntent(CreateRoomIntent.SubmitClicked)
         runCurrent()
 
         assertEquals(listOf(" a  b "), repo.createRoomCalls)

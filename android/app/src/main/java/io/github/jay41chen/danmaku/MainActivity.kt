@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
                 ExpiredLoginSnackbar(
                     notice = expiredLogin,
                     snackbarHostState = snackbarHostState,
-                    onShown = viewModel::onExpiredLoginShown,
+                    onShown = { viewModel.onIntent(MainIntent.ExpiredLoginShown(it)) },
                 )
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
                         // 畫面會出現零散的錯誤；改成這裡統一顯示一個狀態，Ready 之後才走原本的流程
                         // 第一次 Ready 之前：閘門「取代」內容，NavHost 不會被組合
                         if (wakeUi.replacesContent) {
-                            WakeGateScreen(state = wakeUi.gate, onRetry = wakeGateViewModel::retry)
+                            WakeGateScreen(state = wakeUi.gate, onIntent = wakeGateViewModel::onIntent)
                         } else {
                             // 曾經 Ready 之後內容一直留在組合裡：背景重檢時閘門只是蓋上去，back stack 和房間不會被拆掉
                             when (session) {
@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
                             if (wakeUi.showsOverlay) {
                                 WakeGateScreen(
                                     state = wakeUi.gate,
-                                    onRetry = wakeGateViewModel::retry,
+                                    onIntent = wakeGateViewModel::onIntent,
                                     modifier = Modifier
                                         .background(MaterialTheme.colorScheme.background)
                                         .pointerInput(Unit) {},

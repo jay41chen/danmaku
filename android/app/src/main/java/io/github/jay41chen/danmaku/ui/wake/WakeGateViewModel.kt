@@ -54,8 +54,15 @@ class WakeGateViewModel @Inject constructor(
             WakeGateUiState(gate = WakeGateState.Checking(showText = false), gateOpenedOnce = false),
         )
 
+    /** 閘門畫面唯一的輸入入口。 */
+    fun onIntent(intent: WakeGateIntent) {
+        when (intent) {
+            WakeGateIntent.RetryClicked -> retry()
+        }
+    }
+
     // 只有失敗畫面有重試鈕；其他狀態下忽略，避免同時跑兩輪
-    fun retry() {
+    private fun retry() {
         if (_state.value.gate !is WakeGateState.Failed) return
         check(quietMillis = 0L)
     }

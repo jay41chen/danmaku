@@ -62,12 +62,11 @@ class HomeViewModel @Inject constructor(
         initialValue = HomeUiState.Loading,
     )
 
-    fun logout() {
-        viewModelScope.launch { logoutUseCase.execute() }
-    }
-
-    // 切換使用中的帳號；current user 的 Flow 會跟著變，畫面自動更新
-    fun switchAccount(userId: Long) {
-        viewModelScope.launch { switchAccountUseCase.execute(userId) }
+    /** 首頁唯一的輸入入口。 */
+    fun onIntent(intent: HomeIntent) {
+        when (intent) {
+            HomeIntent.LogoutClicked -> viewModelScope.launch { logoutUseCase.execute() }
+            is HomeIntent.AccountSelected -> viewModelScope.launch { switchAccountUseCase.execute(intent.userId) }
+        }
     }
 }

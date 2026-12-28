@@ -37,18 +37,18 @@ class RoomReducerTest {
 
     @Test
     fun inputChanged_setsInput() {
-        val update = reduce(sendable("a"), RoomMsg.InputChanged("ab"))
+        val update = reduce(sendable("a"), RoomIntent.InputChanged("ab"))
 
         assertEquals(sendable("ab"), update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
-    // ---- SendRequested ----
+    // ---- SendClicked ----
 
     // 新行為：輸入框當下就清掉，並發出 SendMessage 命令（不再設 isSending）
     @Test
-    fun sendRequested_sendable_clearsInputAndEmitsSendMessage() {
-        val update = reduce(sendable("hi"), RoomMsg.SendRequested)
+    fun sendClicked_sendable_clearsInputAndEmitsSendMessage() {
+        val update = reduce(sendable("hi"), RoomIntent.SendClicked)
 
         assertEquals(sendable(""), update.state)
         assertEquals(listOf<RoomCommand>(RoomCommand.SendMessage("hi", 7)), update.commands)
@@ -56,9 +56,9 @@ class RoomReducerTest {
 
     // selfId 不知道（null）時不送：沒有帳號可以記在待送紀錄上
     @Test
-    fun sendRequested_noSelfId_isNoOp() {
+    fun sendClicked_noSelfId_isNoOp() {
         val state = sendable("hi").copy(selfId = null)
-        val update = reduce(state, RoomMsg.SendRequested)
+        val update = reduce(state, RoomIntent.SendClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
@@ -66,9 +66,9 @@ class RoomReducerTest {
 
     // 新行為：有 Sending 的待送紀錄時不能再送（取代舊的 isSending）
     @Test
-    fun sendRequested_whilePendingSending_isNoOp() {
+    fun sendClicked_whilePendingSending_isNoOp() {
         val state = sendable("hi").copy(pendingSends = listOf(pending("k1", PendingSendStatus.Sending)))
-        val update = reduce(state, RoomMsg.SendRequested)
+        val update = reduce(state, RoomIntent.SendClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
@@ -76,51 +76,51 @@ class RoomReducerTest {
 
     // Failed 的待送紀錄不擋送出
     @Test
-    fun sendRequested_whilePendingFailed_stillSends() {
+    fun sendClicked_whilePendingFailed_stillSends() {
         val failed = pending("k1", PendingSendStatus.Failed(SendError.RoomNotFound))
-        val update = reduce(sendable("hi").copy(pendingSends = listOf(failed)), RoomMsg.SendRequested)
+        val update = reduce(sendable("hi").copy(pendingSends = listOf(failed)), RoomIntent.SendClicked)
 
         assertEquals(sendable("").copy(pendingSends = listOf(failed)), update.state)
         assertEquals(listOf<RoomCommand>(RoomCommand.SendMessage("hi", 7)), update.commands)
     }
 
     @Test
-    fun sendRequested_blank_noCommands() {
+    fun sendClicked_blank_noCommands() {
         val state = sendable("   ")
-        val update = reduce(state, RoomMsg.SendRequested)
+        val update = reduce(state, RoomIntent.SendClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
     @Test
-    fun sendRequested_overLimit_noCommands() {
+    fun sendClicked_overLimit_noCommands() {
         val state = sendable("😀".repeat(MAX_MESSAGE_CODE_POINTS + 1))
-        val update = reduce(state, RoomMsg.SendRequested)
+        val update = reduce(state, RoomIntent.SendClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
     @Test
-    fun sendRequested_contentNotLoaded_noCommands() {
+    fun sendClicked_contentNotLoaded_noCommands() {
         val state = sendable("hi").copy(content = RoomContent.Loading)
-        val update = reduce(state, RoomMsg.SendRequested)
+        val update = reduce(state, RoomIntent.SendClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
     @Test
-    fun sendRequested_loginRequired_noCommands() {
+    fun sendClicked_loginRequired_noCommands() {
         val state = sendable("hi").copy(availability = SendAvailability.LoginRequired)
-        val update = reduce(state, RoomMsg.SendRequested)
+        val update = reduce(state, RoomIntent.SendClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
-    // ---- PendingChanged / ResendRequested / DiscardRequested ----
+    // ---- PendingChanged / ResendClicked / DiscardClicked ----
 
     @Test
     fun pendingChanged_replacesPendingSends_keepsOtherFields() {
@@ -132,32 +132,32 @@ class RoomReducerTest {
     }
 
     @Test
-    fun resendRequested_emitsResendPending_stateUnchanged() {
+    fun resendClicked_emitsResendPending_stateUnchanged() {
         val state = sendable("draft")
-        val update = reduce(state, RoomMsg.ResendRequested("k1"))
+        val update = reduce(state, RoomIntent.ResendClicked("k1"))
 
         assertEquals(state, update.state)
         assertEquals(listOf<RoomCommand>(RoomCommand.ResendPending("k1")), update.commands)
     }
 
     @Test
-    fun resendRequested_whileAnotherSending_isNoOp() {
+    fun resendClicked_whileAnotherSending_isNoOp() {
         val state = sendable("draft").copy(
             pendingSends = listOf(
                 pending("k1", PendingSendStatus.Sending),
                 pending("k2", PendingSendStatus.Failed(SendError.RoomNotFound)),
             ),
         )
-        val update = reduce(state, RoomMsg.ResendRequested("k2"))
+        val update = reduce(state, RoomIntent.ResendClicked("k2"))
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
     @Test
-    fun discardRequested_emitsDiscardPending_stateUnchanged() {
+    fun discardClicked_emitsDiscardPending_stateUnchanged() {
         val state = sendable("draft")
-        val update = reduce(state, RoomMsg.DiscardRequested("k1"))
+        val update = reduce(state, RoomIntent.DiscardClicked("k1"))
 
         assertEquals(state, update.state)
         assertEquals(listOf<RoomCommand>(RoomCommand.DiscardPending("k1")), update.commands)
@@ -214,38 +214,38 @@ class RoomReducerTest {
         assertEquals(false, state.sendEnabled)
     }
 
-    // ---- ReloadRequested ----
+    // ---- ReloadClicked ----
 
     @Test
-    fun reloadRequested_onError_loadingAndReload() {
-        val update = reduce(sendable("draft").copy(content = RoomContent.Error), RoomMsg.ReloadRequested)
+    fun reloadClicked_onError_loadingAndReload() {
+        val update = reduce(sendable("draft").copy(content = RoomContent.Error), RoomIntent.ReloadClicked)
 
         assertEquals(sendable("draft").copy(content = RoomContent.Loading), update.state)
         assertEquals(listOf<RoomCommand>(RoomCommand.Reload), update.commands)
     }
 
     @Test
-    fun reloadRequested_onLoading_isNoOp() {
+    fun reloadClicked_onLoading_isNoOp() {
         val state = sendable().copy(content = RoomContent.Loading)
-        val update = reduce(state, RoomMsg.ReloadRequested)
+        val update = reduce(state, RoomIntent.ReloadClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
     @Test
-    fun reloadRequested_onLoaded_noCommands() {
+    fun reloadClicked_onLoaded_noCommands() {
         val state = sendable()
-        val update = reduce(state, RoomMsg.ReloadRequested)
+        val update = reduce(state, RoomIntent.ReloadClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
     }
 
     @Test
-    fun reloadRequested_onNotFound_isNoOp() {
+    fun reloadClicked_onNotFound_isNoOp() {
         val state = sendable().copy(content = RoomContent.NotFound)
-        val update = reduce(state, RoomMsg.ReloadRequested)
+        val update = reduce(state, RoomIntent.ReloadClicked)
 
         assertEquals(state, update.state)
         assertEquals(emptyList<RoomCommand>(), update.commands)
@@ -345,7 +345,7 @@ class RoomReducerTest {
     @Test
     fun launched_knownId_removesItem() {
         val state = RoomUiState(launchQueue = listOf(QueuedDanmaku(msg(1), 100L), QueuedDanmaku(msg(2), 100L)))
-        val update = reduce(state, RoomMsg.Launched(1))
+        val update = reduce(state, RoomIntent.Launched(1))
 
         assertEquals(listOf(QueuedDanmaku(msg(2), 100L)), update.state.launchQueue)
         assertEquals(emptyList<RoomCommand>(), update.commands)
@@ -354,7 +354,7 @@ class RoomReducerTest {
     @Test
     fun launched_unknownId_unchanged() {
         val state = RoomUiState(launchQueue = listOf(QueuedDanmaku(msg(1), 100L)))
-        val update = reduce(state, RoomMsg.Launched(99))
+        val update = reduce(state, RoomIntent.Launched(99))
 
         assertEquals(state, update.state)
     }

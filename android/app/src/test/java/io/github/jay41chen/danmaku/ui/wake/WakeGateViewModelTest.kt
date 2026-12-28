@@ -158,7 +158,7 @@ class WakeGateViewModelTest {
 
         repo.ok = true
         repo.pingDelayMillis = 100
-        viewModel.retry()
+        viewModel.onIntent(WakeGateIntent.RetryClicked)
         // state 經 stateIn 多一次分派才更新，所以要 runCurrent；ping 設 100 ms 延遲，才看得到 Checking(true)
         runCurrent()
         assertEquals(WakeGateState.Checking(true), viewModel.state.value.gate)
@@ -193,7 +193,7 @@ class WakeGateViewModelTest {
         recordStates()
         assertEquals(1, repo.pingCalls)
 
-        viewModel.retry()
+        viewModel.onIntent(WakeGateIntent.RetryClicked)
         runCurrent()
 
         assertEquals(WakeGateState.Checking(false), viewModel.state.value.gate)

@@ -103,7 +103,7 @@ class HomeViewModelTest {
     fun switchAccount_callsRepositoryWithUserId() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
 
-        viewModel.switchAccount(2L)
+        viewModel.onIntent(HomeIntent.AccountSelected(2L))
         advanceUntilIdle()
 
         assertEquals(listOf(2L), repo.switchCalls)
@@ -129,7 +129,7 @@ class HomeViewModelTest {
     fun logout_callsRepositoryOnce() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = newViewModel()
 
-        viewModel.logout()
+        viewModel.onIntent(HomeIntent.LogoutClicked)
         advanceUntilIdle()
 
         assertEquals(1, repo.logoutCalls)

@@ -52,8 +52,7 @@ fun HomeRoute(
         state = state,
         rooms = rooms,
         popular = popular,
-        onLogout = { viewModel.logout() },
-        onSwitchAccount = { id -> viewModel.switchAccount(id) },
+        onIntent = viewModel::onIntent,
         onAddAccount = onAddAccount,
         onRoomClick = onRoomClick,
         onCreateRoomClick = onCreateRoomClick,
@@ -67,8 +66,7 @@ fun HomeScreen(
     state: HomeUiState,
     rooms: LazyPagingItems<Room>,
     popular: PopularRoomsUiState,
-    onLogout: () -> Unit,
-    onSwitchAccount: (userId: Long) -> Unit,
+    onIntent: (HomeIntent) -> Unit,
     onAddAccount: () -> Unit,
     onRoomClick: (publicId: String) -> Unit,
     onCreateRoomClick: () -> Unit,
@@ -87,15 +85,15 @@ fun HomeScreen(
             HomeUiState.Loading -> CircularProgressIndicator()
             is HomeUiState.Loaded -> AccountMenu(
                 state = state,
-                onSwitchAccount = onSwitchAccount,
+                onSwitchAccount = { onIntent(HomeIntent.AccountSelected(it)) },
                 onAddAccount = onAddAccount,
-                onLogout = onLogout,
+                onLogout = { onIntent(HomeIntent.LogoutClicked) },
             )
         }
         Button(onClick = onCreateRoomClick) { Text(stringResource(R.string.home_create_room)) }
         // Loaded 的登出在帳號選單裡；Loading 維持原本的登出按鈕
         if (state == HomeUiState.Loading) {
-            Button(onClick = onLogout) { Text(stringResource(R.string.home_logout)) }
+            Button(onClick = { onIntent(HomeIntent.LogoutClicked) }) { Text(stringResource(R.string.home_logout)) }
         }
         PopularRooms(state = popular, onRoomClick = onRoomClick, modifier = Modifier.fillMaxWidth())
         RoomList(
@@ -176,8 +174,7 @@ private fun HomeScreenLoadingPreview() {
             state = HomeUiState.Loading,
             rooms = previewRooms(),
             popular = PopularRoomsUiState.Hidden,
-            onLogout = {},
-            onSwitchAccount = {},
+            onIntent = {},
             onAddAccount = {},
             onRoomClick = {},
             onCreateRoomClick = {},
@@ -193,8 +190,7 @@ private fun HomeScreenLoadedPreview() {
             state = HomeUiState.Loaded(User(1, "Jay"), listOf(User(1, "Jay"), User(2, "Amy"))),
             rooms = previewRooms(),
             popular = PopularRoomsUiState.Hidden,
-            onLogout = {},
-            onSwitchAccount = {},
+            onIntent = {},
             onAddAccount = {},
             onRoomClick = {},
             onCreateRoomClick = {},
@@ -210,8 +206,7 @@ private fun HomeScreenGuestPreview() {
             state = HomeUiState.Guest,
             rooms = previewRooms(),
             popular = PopularRoomsUiState.Hidden,
-            onLogout = {},
-            onSwitchAccount = {},
+            onIntent = {},
             onAddAccount = {},
             onRoomClick = {},
             onCreateRoomClick = {},

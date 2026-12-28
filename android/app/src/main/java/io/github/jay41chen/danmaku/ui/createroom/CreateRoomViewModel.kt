@@ -19,7 +19,15 @@ class CreateRoomViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(CreateRoomUiState())
     val uiState: StateFlow<CreateRoomUiState> = _uiState.asStateFlow()
 
-    fun onNameChange(name: String) {
+    /** 建立房間頁唯一的輸入入口。 */
+    fun onIntent(intent: CreateRoomIntent) {
+        when (intent) {
+            is CreateRoomIntent.NameChanged -> onNameChange(intent.name)
+            CreateRoomIntent.SubmitClicked -> onSubmit()
+        }
+    }
+
+    private fun onNameChange(name: String) {
         if (!uiState.value.inputEnabled) {
             return
         }
@@ -33,7 +41,7 @@ class CreateRoomViewModel @Inject constructor(
         }
     }
 
-    fun onSubmit() {
+    private fun onSubmit() {
         if (!uiState.value.buttonEnabled) {
             return
         }

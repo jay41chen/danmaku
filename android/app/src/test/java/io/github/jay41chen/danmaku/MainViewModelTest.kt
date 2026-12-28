@@ -98,7 +98,7 @@ class MainViewModelTest {
     // UI 顯示完提示：用同一個 userId 呼叫 dismiss
     @Test
     fun onExpiredLoginShown_callsDismissWithThatId() = runTest(mainDispatcherRule.testDispatcher) {
-        viewModel.onExpiredLoginShown(7)
+        viewModel.onIntent(MainIntent.ExpiredLoginShown(7))
 
         assertEquals(listOf(7L), repo.dismissCalls)
     }

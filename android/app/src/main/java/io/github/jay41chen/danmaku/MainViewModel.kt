@@ -30,12 +30,14 @@ class MainViewModel @Inject constructor(
                 started = SharingStarted.Lazily,
             )
 
-    // 使用中帳號的登入過期提示；UI 顯示完呼叫 onExpiredLoginShown 才會清掉
+    // 使用中帳號的登入過期提示；UI 顯示完送 MainIntent.ExpiredLoginShown 才會清掉
     val expiredLogin: StateFlow<ExpiredLogin?> = observeExpiredLogin.execute()
 
-    // UI 已經顯示完這個帳號的過期提示：把它清掉
-    fun onExpiredLoginShown(userId: Long) {
-        dismissExpiredLogin.execute(userId)
+    /** App 外殼唯一的輸入入口。 */
+    fun onIntent(intent: MainIntent) {
+        when (intent) {
+            is MainIntent.ExpiredLoginShown -> dismissExpiredLogin.execute(intent.userId)
+        }
     }
 
     private fun stateMapper(accountState: AccountState): SessionState {

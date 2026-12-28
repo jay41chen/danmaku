@@ -21,7 +21,7 @@ import io.github.jay41chen.danmaku.R
 @Composable
 fun WakeGateScreen(
     state: WakeGateState,
-    onRetry: () -> Unit,
+    onIntent: (WakeGateIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -57,7 +57,7 @@ fun WakeGateScreen(
                     text = stringResource(R.string.wake_failed),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Button(onClick = onRetry) {
+                Button(onClick = { onIntent(WakeGateIntent.RetryClicked) }) {
                     Text(stringResource(R.string.wake_retry))
                 }
             }

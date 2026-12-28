@@ -6,31 +6,11 @@ import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.userId
 
-// 房間頁收到的所有事件：使用者操作、資料來源更新、送出結果、舞台回報
-internal sealed interface RoomMsg {
-    // 輸入框文字改變
-    data class InputChanged(val text: String) : RoomMsg
-
-    // 按送出
-    data object SendRequested : RoomMsg
-
+// 房間頁收到的所有事件：使用者和畫面的操作（RoomIntent）、資料來源更新。
+// public 是因為 public 的 RoomIntent 繼承它
+sealed interface RoomMsg {
     // 這間房的待送紀錄有變動（整份 list）
     data class PendingChanged(val pendingSends: List<PendingSend>) : RoomMsg
-
-    // 在失敗的待送列按重送
-    data class ResendRequested(val key: String) : RoomMsg
-
-    // 在待送列按刪除
-    data class DiscardRequested(val key: String) : RoomMsg
-
-    // 要抓更舊的一頁（捲到最舊那端附近，或在失敗列按重試）
-    data object LoadOlderRequested : RoomMsg
-
-    // 使用者離開過最新一則附近之後又回來了
-    data object ReturnToNewestRequested : RoomMsg
-
-    // 在錯誤畫面按重新載入
-    data object ReloadRequested : RoomMsg
 
     // 房間內容（載入狀態）更新
     data class ContentChanged(val content: RoomContent) : RoomMsg
@@ -40,9 +20,6 @@ internal sealed interface RoomMsg {
 
     // 這一次 emission 的彈幕 effects；atMillis 是收到當下的時間，Launch 進佇列時蓋上去
     data class DanmakuEffects(val effects: List<DanmakuEffect>, val atMillis: Long) : RoomMsg
-
-    // 舞台處理完一則等著飛的訊息（飛出去或被丟掉）
-    data class Launched(val id: Long) : RoomMsg
 }
 
 // reducer 要求外面去做的事（副作用）；reducer 本身不執行
@@ -81,18 +58,18 @@ internal data class RoomUpdate(
  */
 internal fun reduceRoom(state: RoomUiState, msg: RoomMsg): RoomUpdate {
     return when (msg) {
-        is RoomMsg.InputChanged -> state.onInputChanged(msg.text)
-        RoomMsg.SendRequested -> state.onSendRequested()
+        is RoomIntent.InputChanged -> state.onInputChanged(msg.text)
+        RoomIntent.SendClicked -> state.onSendClicked()
         is RoomMsg.PendingChanged -> RoomUpdate(state.copy(pendingSends = msg.pendingSends))
-        is RoomMsg.ResendRequested -> state.onResendRequested(msg.key)
-        is RoomMsg.DiscardRequested -> RoomUpdate(state, listOf(RoomCommand.DiscardPending(msg.key)))
-        RoomMsg.LoadOlderRequested -> RoomUpdate(state, listOf(RoomCommand.LoadOlder))
-        RoomMsg.ReturnToNewestRequested -> RoomUpdate(state, listOf(RoomCommand.ReturnToNewest))
-        RoomMsg.ReloadRequested -> state.onReloadRequested()
+        is RoomIntent.ResendClicked -> state.onResendClicked(msg.key)
+        is RoomIntent.DiscardClicked -> RoomUpdate(state, listOf(RoomCommand.DiscardPending(msg.key)))
+        RoomIntent.LoadOlderRequested -> RoomUpdate(state, listOf(RoomCommand.LoadOlder))
+        RoomIntent.ReturnToNewestRequested -> RoomUpdate(state, listOf(RoomCommand.ReturnToNewest))
+        RoomIntent.ReloadClicked -> state.onReloadClicked()
         is RoomMsg.ContentChanged -> state.onContentChanged(msg.content)
         is RoomMsg.AccountChanged -> state.onAccountChanged(msg.accountState)
         is RoomMsg.DanmakuEffects -> state.onDanmakuEffects(msg.effects, msg.atMillis)
-        is RoomMsg.Launched -> state.onLaunched(msg.id)
+        is RoomIntent.Launched -> state.onLaunched(msg.id)
     }
 }
 
@@ -113,7 +90,7 @@ private fun RoomUiState.onInputChanged(text: String): RoomUpdate {
  *
  * @param key 要重送的待送紀錄 key。
  */
-private fun RoomUiState.onResendRequested(key: String): RoomUpdate {
+private fun RoomUiState.onResendClicked(key: String): RoomUpdate {
     // 一次只送一則：已有傳送中的就忽略重送（同 sendEnabled 的規則）
     return if (pendingSends.any { it.status is PendingSendStatus.Sending }) {
         RoomUpdate(this)
@@ -123,7 +100,7 @@ private fun RoomUiState.onResendRequested(key: String): RoomUpdate {
 }
 
 /** 按下送出。 */
-private fun RoomUiState.onSendRequested(): RoomUpdate {
+private fun RoomUiState.onSendClicked(): RoomUpdate {
     // 沿用 sendEnabled（和送出鈕同一條規則）；輸入框當下就清掉，內容交給命令送出，之後的狀態由待送紀錄呈現
     // selfId 是按下當下的使用者；null（訪客或還不知道）不送，和 sendEnabled 的 Allowed 一致
     val owner = selfId
@@ -141,7 +118,7 @@ private fun RoomUiState.onSendRequested(): RoomUpdate {
 }
 
 /** 在錯誤畫面按重新載入。 */
-private fun RoomUiState.onReloadRequested(): RoomUpdate {
+private fun RoomUiState.onReloadClicked(): RoomUpdate {
     // 這裡自己把 content 設成 Loading，所以載入中再按一次會被忽略
     return if (content is RoomContent.Error) {
         RoomUpdate(copy(content = RoomContent.Loading), listOf(RoomCommand.Reload))

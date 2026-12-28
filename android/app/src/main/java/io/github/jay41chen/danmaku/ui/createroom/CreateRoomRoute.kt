@@ -52,8 +52,7 @@ fun CreateRoomRoute(
 
     CreateRoomScreen(
         state = state,
-        onNameChange = viewModel::onNameChange,
-        onSubmit = viewModel::onSubmit,
+        onIntent = viewModel::onIntent,
         onBack = onBack,
         modifier = modifier,
     )
@@ -64,8 +63,7 @@ fun CreateRoomRoute(
 @Composable
 fun CreateRoomScreen(
     state: CreateRoomUiState,
-    onNameChange: (String) -> Unit,
-    onSubmit: () -> Unit,
+    onIntent: (CreateRoomIntent) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -95,14 +93,14 @@ fun CreateRoomScreen(
         ) {
             OutlinedTextField(
                 value = state.name,
-                onValueChange = onNameChange,
+                onValueChange = { onIntent(CreateRoomIntent.NameChanged(it)) },
                 label = { Text(stringResource(R.string.create_room_name_label)) },
                 singleLine = true,
                 // 規則在 CreateRoomUiState.inputEnabled：送出中不能改名稱，避免欄位顯示的名字跟送出的不一致
                 enabled = state.inputEnabled,
                 isError = error != null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+                keyboardActions = KeyboardActions(onDone = { onIntent(CreateRoomIntent.SubmitClicked) }),
                 modifier = Modifier.fillMaxWidth(),
             )
             error?.let {
@@ -112,7 +110,7 @@ fun CreateRoomScreen(
                 )
             }
             Button(
-                onClick = onSubmit,
+                onClick = { onIntent(CreateRoomIntent.SubmitClicked) },
                 enabled = state.buttonEnabled,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -145,7 +143,7 @@ private fun errorMessageRes(error: CreateRoomResult.Failure): Int = when (error)
 @Composable
 private fun CreateRoomScreenEmptyPreview() {
     DanmakuTheme {
-        CreateRoomScreen(state = CreateRoomUiState(), onNameChange = {}, onSubmit = {}, onBack = {})
+        CreateRoomScreen(state = CreateRoomUiState(), onIntent = {}, onBack = {})
     }
 }
 
@@ -158,8 +156,7 @@ private fun CreateRoomScreenErrorPreview() {
                 name = " 聊天室",
                 status = SubmitStatus.Failed(CreateRoomResult.InvalidName("room_name_surrounding_space")),
             ),
-            onNameChange = {},
-            onSubmit = {},
+            onIntent = {},
             onBack = {},
         )
     }
@@ -174,8 +171,7 @@ private fun CreateRoomScreenFailurePreview() {
                 name = "聊天室",
                 status = SubmitStatus.Failed(CreateRoomResult.Other(ApiError.NetworkError)),
             ),
-            onNameChange = {},
-            onSubmit = {},
+            onIntent = {},
             onBack = {},
         )
     }
@@ -187,8 +183,7 @@ private fun CreateRoomScreenSubmittingPreview() {
     DanmakuTheme {
         CreateRoomScreen(
             state = CreateRoomUiState(name = "聊天室", status = SubmitStatus.Submitting),
-            onNameChange = {},
-            onSubmit = {},
+            onIntent = {},
             onBack = {},
         )
     }

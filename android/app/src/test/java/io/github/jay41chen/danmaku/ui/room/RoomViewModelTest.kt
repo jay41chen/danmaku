@@ -238,7 +238,7 @@ class RoomViewModelTest {
         advanceUntilIdle()
         assertEquals(RoomContent.Error, viewModel.uiState.value.content)
 
-        viewModel.reload()
+        viewModel.onIntent(RoomIntent.ReloadClicked)
         runCurrent()
         assertEquals(RoomContent.Loading, viewModel.uiState.value.content)
 
@@ -255,7 +255,7 @@ class RoomViewModelTest {
         collectUiState(viewModel)
         runCurrent()
 
-        viewModel.reload()
+        viewModel.onIntent(RoomIntent.ReloadClicked)
         runCurrent()
 
         assertEquals(1, roomRepo.roomCalls.size)
@@ -272,10 +272,10 @@ class RoomViewModelTest {
         messageRepo.emitMessages(RoomMessagesState.Loaded(emptyList()))
         advanceUntilIdle()
         assertEquals(RoomContent.Error, viewModel.uiState.value.content)
-        viewModel.onInputChange("draft")
+        viewModel.onIntent(RoomIntent.InputChanged("draft"))
         runCurrent()
 
-        viewModel.reload()
+        viewModel.onIntent(RoomIntent.ReloadClicked)
         runCurrent()
 
         assertEquals(RoomContent.Loading, viewModel.uiState.value.content)
@@ -328,7 +328,7 @@ class RoomViewModelTest {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
-        viewModel.onInputChange("draft")
+        viewModel.onIntent(RoomIntent.InputChanged("draft"))
 
         userRepo.current.value = AccountState.LoggedIn(user)
         advanceUntilIdle()
@@ -352,9 +352,9 @@ class RoomViewModelTest {
     @Test
     fun send_clearsInputImmediatelyAndCallsUseCase() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
-        viewModel.onInputChange("  hi  ")
+        viewModel.onIntent(RoomIntent.InputChanged("  hi  "))
 
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.SendClicked)
         runCurrent()
 
         assertEquals("", viewModel.uiState.value.input)
@@ -429,15 +429,15 @@ class RoomViewModelTest {
     @Test
     fun send_whilePendingSending_blocked_thenAllowedAfterFailed() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
-        viewModel.onInputChange("hi")
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.InputChanged("hi"))
+        viewModel.onIntent(RoomIntent.SendClicked)
         messageRepo.setPending(listOf(pending("k1", PendingSendStatus.Sending)))
         advanceUntilIdle()
-        viewModel.onInputChange("next")
+        viewModel.onIntent(RoomIntent.InputChanged("next"))
         runCurrent()
         assertFalse(viewModel.uiState.value.sendEnabled)
 
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.SendClicked)
         runCurrent()
         assertEquals(1, messageRepo.sendCalls.size)
 
@@ -450,7 +450,7 @@ class RoomViewModelTest {
     fun resend_callsResendUseCaseWithKey() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
 
-        viewModel.resend("k1")
+        viewModel.onIntent(RoomIntent.ResendClicked("k1"))
         runCurrent()
 
         assertEquals(listOf("k1"), messageRepo.resendCalls)
@@ -460,7 +460,7 @@ class RoomViewModelTest {
     fun discard_callsDiscardUseCaseWithKey() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
 
-        viewModel.discard("k1")
+        viewModel.onIntent(RoomIntent.DiscardClicked("k1"))
         runCurrent()
 
         assertEquals(listOf("k1"), messageRepo.discardCalls)
@@ -483,13 +483,13 @@ class RoomViewModelTest {
     @Test
     fun send_twiceWhileInFlight_callsUseCaseOnce() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
-        viewModel.onInputChange("hi")
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.InputChanged("hi"))
+        viewModel.onIntent(RoomIntent.SendClicked)
         // 真的 repository 會馬上 emit Sending 的待送紀錄
         messageRepo.setPending(listOf(pending("k1", PendingSendStatus.Sending)))
         advanceUntilIdle()
-        viewModel.onInputChange("hi")
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.InputChanged("hi"))
+        viewModel.onIntent(RoomIntent.SendClicked)
         runCurrent()
 
         assertEquals(1, messageRepo.sendCalls.size)
@@ -501,9 +501,9 @@ class RoomViewModelTest {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         completeLoad()
-        viewModel.onInputChange("hi")
+        viewModel.onIntent(RoomIntent.InputChanged("hi"))
 
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.SendClicked)
         runCurrent()
 
         assertEquals(0, messageRepo.sendCalls.size)
@@ -516,9 +516,9 @@ class RoomViewModelTest {
         val viewModel = newViewModel()
         collectUiState(viewModel)
         runCurrent()
-        viewModel.onInputChange("hi")
+        viewModel.onIntent(RoomIntent.InputChanged("hi"))
 
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.SendClicked)
         runCurrent()
 
         assertEquals(0, messageRepo.sendCalls.size)
@@ -528,9 +528,9 @@ class RoomViewModelTest {
     @Test
     fun send_blankInput_doesNotCallUseCase() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
-        viewModel.onInputChange("   ")
+        viewModel.onIntent(RoomIntent.InputChanged("   "))
 
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.SendClicked)
         runCurrent()
 
         assertEquals(0, messageRepo.sendCalls.size)
@@ -540,9 +540,9 @@ class RoomViewModelTest {
     @Test
     fun send_over100CodePoints_doesNotCallUseCase() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedAsUser()
-        viewModel.onInputChange("😀".repeat(101))
+        viewModel.onIntent(RoomIntent.InputChanged("😀".repeat(101)))
 
-        viewModel.send()
+        viewModel.onIntent(RoomIntent.SendClicked)
         runCurrent()
 
         assertEquals(0, messageRepo.sendCalls.size)
@@ -575,8 +575,8 @@ class RoomViewModelTest {
     fun loadOlderAndReturnToNewest_reachTheRepositoryInOrder() = runTest(mainDispatcherRule.testDispatcher) {
         val viewModel = loadedViewModel()
 
-        viewModel.loadOlder()
-        viewModel.returnToNewest()
+        viewModel.onIntent(RoomIntent.LoadOlderRequested)
+        viewModel.onIntent(RoomIntent.ReturnToNewestRequested)
         runCurrent()
 
         assertEquals(
@@ -593,7 +593,7 @@ class RoomViewModelTest {
         advanceUntilIdle()
         assertEquals(2, messageRepo.roomMessagesCalls.size)
 
-        viewModel.loadOlder()
+        viewModel.onIntent(RoomIntent.LoadOlderRequested)
         runCurrent()
 
         assertEquals(listOf(2 to RoomMessagesCommand.LoadOlder), messageRepo.receivedCommands)
@@ -659,7 +659,7 @@ class RoomViewModelTest {
         emitLive(msg(5))
         advanceUntilIdle()
 
-        viewModel.onLaunched(4)
+        viewModel.onIntent(RoomIntent.Launched(4))
         advanceUntilIdle()
 
         assertEquals(listOf(5L), viewModel.uiState.value.launchQueue.map { it.message.id })
@@ -671,7 +671,7 @@ class RoomViewModelTest {
         emitLive(msg(4))
         advanceUntilIdle()
 
-        viewModel.onLaunched(99)
+        viewModel.onIntent(RoomIntent.Launched(99))
         advanceUntilIdle()
 
         assertEquals(listOf(4L), viewModel.uiState.value.launchQueue.map { it.message.id })

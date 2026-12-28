@@ -96,60 +96,8 @@ class RoomViewModel @AssistedInject constructor(
         }
     }
 
-    /**
-     * 使用者在錯誤畫面按重新載入時呼叫。
-     */
-    fun reload() {
-        dispatch(RoomMsg.ReloadRequested)
-    }
-
-    /**
-     * 輸入框文字改變時呼叫。
-     *
-     * @param text 輸入框目前的完整文字。
-     */
-    fun onInputChange(text: String) {
-        dispatch(RoomMsg.InputChanged(text))
-    }
-
-    /**
-     * 使用者按送出（或鍵盤的送出鍵）時呼叫；條件不符就什麼都不做。
-     */
-    fun send() {
-        dispatch(RoomMsg.SendRequested)
-    }
-
-    /**
-     * 使用者在失敗的待送列按重送時呼叫。
-     *
-     * @param key 待送紀錄的 key。
-     */
-    fun resend(key: String) {
-        dispatch(RoomMsg.ResendRequested(key))
-    }
-
-    /**
-     * 使用者在待送列按刪除時呼叫。
-     *
-     * @param key 待送紀錄的 key。
-     */
-    fun discard(key: String) {
-        dispatch(RoomMsg.DiscardRequested(key))
-    }
-
-    /**
-     * 畫面需要更舊的訊息時呼叫（捲到最舊那端附近，或使用者在失敗列按重試）。
-     */
-    fun loadOlder() {
-        dispatch(RoomMsg.LoadOlderRequested)
-    }
-
-    /**
-     * 使用者離開過最新一則附近之後又回來時呼叫。
-     */
-    fun returnToNewest() {
-        dispatch(RoomMsg.ReturnToNewestRequested)
-    }
+    /** 畫面唯一的輸入入口。 */
+    fun onIntent(intent: RoomIntent) = dispatch(intent)
 
     /**
      * 把一個事件交給 reduceRoom 算出新狀態，並執行它要求的命令。
@@ -203,17 +151,6 @@ class RoomViewModel @AssistedInject constructor(
      * @return 目前時間（epoch ms）。
      */
     fun nowMillis(): Long = clock.millis()
-
-    /**
-     * 舞台已經處理完一則等著飛的訊息時呼叫（飛出去了或被丟掉都算）。
-     *
-     * @param id 處理完的訊息 id；佇列裡沒有這個 id 就什麼都不做。
-     */
-    fun onLaunched(id: Long) {
-        // 彈幕帶發射（或因軌道全滿丟掉）後回報，從佇列拿掉；狀態佇列＋回報是官方「events 轉成 UI state」做法，
-        // 轉螢幕時沒發射的還在佇列裡
-        dispatch(RoomMsg.Launched(id))
-    }
 
     /**
      * 這間房「目前使用者」的待送紀錄；使用者換人時要跟著換成新使用者的紀錄。
