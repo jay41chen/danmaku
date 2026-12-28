@@ -355,6 +355,7 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 - HTTP 錯誤一律回 `{"error": {"code": "...", "message": "..."}}`，`Cache-Control: no-store`。`code` 給程式判斷、client 用來對應翻譯，`message` 是後備文字。例外：打錯路徑或用錯 method 時，mux 內建的 `404` / `405` 是純文字
 - `/register` 的密碼要 8–72 bytes（否則 `400 password_length`），而且不能是常見密碼或曾經外洩的密碼（`400 password_too_common`）。外洩資料查 Have I Been Pwned，server 要能連到 `api.pwnedpasswords.com`；連不上時照常註冊，log 會有一筆 WARN
 - `/login` 失敗（格式不合法、帳號不存在、密碼錯）一律回同一個 `400`（`invalid_credentials`），不是 `401`：讓 `401` 只代表 access token 失效，client 的自動 refresh 不用排除 `/login`
+- 同一個帳號 15 分鐘內最多試 10 次登入，成功就歸零。用完後 `/login` 回 `429`：沒設 Turnstile 時是 `rate_limited`；有設時是 `captcha_required`，`error` 裡多一個 `captcha_site_key`。client 用它跑 Cloudflare Turnstile，把拿到的 token 放進選填的 `captcha_token`，連同帳號密碼重送一次。一個 token 換一次機會，每個帳號 15 分鐘最多 10 次；token 無效會再回 `captcha_required`，不扣次數。`Retry-After` 是「不驗證的話要等多久」
 - 角色：房主 > 房管 > 一般觀眾，只能上對下；只有房主能指派或撤銷房管；房管能解除房主 ban 的以外的 ban。沒有權限回 `403 room_forbidden`，動不了這個對象回 `403 room_target_forbidden`，指派被 ban 的人回 `409 room_role_conflict`，對象不存在回 `404 user_not_found`，`role` 不合法回 `400 invalid_role`
 - Ban 是房間級的 shadow ban：被 ban 的人一樣回 `201`，但不廣播，`GET` 也會濾掉；解除後全部回來。不影響登入
 - WS 訊息格式是 `{"type": ..., "payload": ...}`：
@@ -614,6 +615,8 @@ Docker Compose 模式下由 `docker-compose.yml` 的 `environment` 覆蓋，以�
 | `OTEL_EXPORTER_OTLP_HEADERS` | 推 metrics 用的認證 header，格式 `Authorization=Basic%20...`，**裡面有 token**。前後不要加引號 | 空 |
 | `CLIENT_IP_HEADER` | 限流、每 IP 的 WS 連線上限和 access log 的 `client_ip` 從哪個 header 讀（如 `X-Real-IP`）；只能設成前面那層 proxy 會**覆蓋**的 header，否則 client 可以偽造。沒設時用連線的 RemoteAddr，在 proxy 後面會變成所有人共用同一個計數。有設但 request 沒帶或值不是單一 IP 時也會退回 RemoteAddr，此時 metric `client_ip_fallback_total{reason="missing"\|"unparsable"}` 會增加，auth 和 WS 各在第一次發生時記一筆 warn log | 空（用 RemoteAddr） |
 | `JWT_SECRET` | 簽 access token（JWT，HS256）用的 secret，**至少 32 bytes**，所有 server instance 要用同一把；沒設或太短時拒絕啟動。產生方式：`openssl rand -base64 48` | **必填**，無預設值 |
+| `TURNSTILE_SITE_KEY` | Cloudflare Turnstile 的 sitekey（公開的），登入需要驗證時回給 client。要跟 `TURNSTILE_SECRET_KEY` 一起設，只設一個會拒絕啟動。**網頁支援驗證後才設** | 空（關閉，登入額度用完只能等） |
+| `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile 的 secret，server 用它驗證 token | 空 |
 | `CORS_ORIGINS` | 允許的 CORS origin，逗號分隔（如 `https://a.com,http://localhost:5173`）；只含 scheme + host + port，不含 path 和結尾 `/`；全小寫、不寫預設 port；不可與 `*` 混用 | `*` |
 | `LOG_LEVEL` | log 的最低等級：`DEBUG`、`INFO`、`WARN`、`ERROR`（不分大小寫）；寫錯時拒絕啟動 | `INFO` |
 | `WS_MAX_CLIENTS` | 每台 server 的 WS 連線上限，1 到 1,000,000 的整數；壓測時才需要調高。滿了之後新連線會收到 close code `1013` | `100` |

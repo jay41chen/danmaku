@@ -114,9 +114,11 @@
   - 最多等 1 秒（含讀 body）；查詢失敗 fail open：放行並記 WARN。外洩的密碼回既有的 `password_too_common`
   - 部署後待確認：Render 連不連得到 HIBP、延遲多少
 - [ ] 評估 NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去
-- [ ] Login CAPTCHA（reCAPTCHA / Turnstile 等，接外部服務前先討論選型）
-  - 補限流擋不到的兩個洞：攻擊者分散到大量 IP（每個 IP 都低於上限、credential stuffing 每個帳號只試一次）；per-username 限流可被拿來故意鎖別人的帳號（DoS）
-  - 失敗超過門檻時改成要求驗證，而不是直接 429：真人解完照樣登入，bot 每次嘗試都要付成本
+- [ ] Login CAPTCHA：Cloudflare Turnstile。帳號的登入額度用完後，通過一次驗證可以多試 1 次密碼（每個帳號 15 分鐘 10 次），所以別人不能再用亂試的方式把帳號鎖住，每個帳號的次數上限也還在
+  - [x] server（2026-12-28）：`captcha_required`、向 Turnstile 驗證 token；驗證服務沒回答時維持 429
+  - [ ] web：登入表單顯示驗證；上線後才在 Render 設 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`
+  - [ ] Android：驗證頁包在 App 裡，用 WebView 載入（2026-12-28 用真的 sitekey 在模擬器試過可行）
+  - known issue：攻擊者分散到大量 IP、每個帳號只試一次時，每條限流都碰不到；靠註冊時擋外洩密碼降低風險
 
 ## W1 — 基礎彈幕系統 ✅
 
