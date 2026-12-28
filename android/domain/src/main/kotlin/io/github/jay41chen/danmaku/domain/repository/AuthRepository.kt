@@ -6,7 +6,8 @@ import kotlinx.coroutines.flow.StateFlow
 
 interface AuthRepository {
     // 登入成功會把該帳號放到清單最前面（成為目前使用中的帳號）
-    suspend fun login(username: String, password: String): LoginResult
+    // captchaToken：收到 CaptchaRequired 之後重送時帶；第一次送是 null
+    suspend fun login(username: String, password: String, captchaToken: String? = null): LoginResult
 
     // 切換使用中的帳號：把 userId 對應的帳號移到清單最前面；找不到就什麼都不做
     suspend fun switchAccount(userId: Long)

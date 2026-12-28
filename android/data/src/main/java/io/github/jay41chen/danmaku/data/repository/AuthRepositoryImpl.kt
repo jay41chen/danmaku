@@ -31,8 +31,8 @@ internal class AuthRepositoryImpl @Inject constructor(
         sessionManager.dismissExpiredLogin(userId)
     }
 
-    override suspend fun login(username: String, password: String): LoginResult {
-        val result = when (val loginResult = remoteSource.login(LoginRequest(username, password))) {
+    override suspend fun login(username: String, password: String, captchaToken: String?): LoginResult {
+        val result = when (val loginResult = remoteSource.login(LoginRequest(username, password, captchaToken))) {
             is ApiResult.Failure -> loginResult
             is ApiResult.Success -> {
                 val response = loginResult.value
@@ -69,6 +69,7 @@ internal class AuthRepositoryImpl @Inject constructor(
         // login 帳密錯誤回 400，不會收到 401；萬一收到當成其他錯誤
         ApiError.Unauthorized -> LoginResult.Other(code = null)
         is ApiError.RateLimited -> LoginResult.RateLimited(retryAfterSeconds)
+        is ApiError.CaptchaRequired -> LoginResult.CaptchaRequired(siteKey)
         ApiError.Unavailable -> LoginResult.Unavailable
         ApiError.NetworkError -> LoginResult.NetworkError
         is ApiError.Other ->

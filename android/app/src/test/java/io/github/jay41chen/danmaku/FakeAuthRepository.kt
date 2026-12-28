@@ -18,15 +18,20 @@ class FakeAuthRepository : AuthRepository {
         dismissCalls += userId
     }
 
-    val calls = mutableListOf<Pair<String, String>>()
+    data class LoginCall(val username: String, val password: String, val captchaToken: String?)
+
+    val calls = mutableListOf<LoginCall>()
+
+    // 先排好的回應：有就照順序直接回，空了才卡在 pending 上
+    val queuedResults = ArrayDeque<LoginResult>()
     var pending = CompletableDeferred<LoginResult>()
 
     var logoutCalls = 0
         private set
 
-    override suspend fun login(username: String, password: String): LoginResult {
-        calls += username to password
-        return pending.await()
+    override suspend fun login(username: String, password: String, captchaToken: String?): LoginResult {
+        calls += LoginCall(username, password, captchaToken)
+        return queuedResults.removeFirstOrNull() ?: pending.await()
     }
 
     val switchCalls = mutableListOf<Long>()

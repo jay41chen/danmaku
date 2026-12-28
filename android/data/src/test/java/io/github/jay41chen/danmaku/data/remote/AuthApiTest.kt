@@ -44,4 +44,17 @@ class AuthApiTest {
         assertEquals("/login", request.target)
         assertEquals("""{"username":"aaa","password":"bbb"}""", request.body?.utf8())
     }
+
+    // captcha_token 有值才出現在 JSON（沒有值時不送，見 login_200_parsesResponse 的完整 body 斷言）
+    @Test
+    fun login_withCaptchaToken_sendsItAsCaptchaToken() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+
+        api.login(LoginRequest(username = "aaa", password = "bbb", captchaToken = "tok"))
+
+        assertEquals(
+            """{"username":"aaa","password":"bbb","captcha_token":"tok"}""",
+            server.takeRequest().body?.utf8(),
+        )
+    }
 }

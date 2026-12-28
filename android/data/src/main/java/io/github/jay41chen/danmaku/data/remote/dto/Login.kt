@@ -7,6 +7,9 @@ import kotlinx.serialization.Serializable
 class LoginRequest(
     val username: String,
     val password: String,
+    // null 時整個欄位不送（Json 的 encodeDefaults 是 false）
+    @SerialName("captcha_token")
+    val captchaToken: String? = null,
 )
 
 @Serializable

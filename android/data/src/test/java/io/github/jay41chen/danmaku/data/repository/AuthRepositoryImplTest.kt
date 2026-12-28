@@ -172,6 +172,26 @@ class AuthRepositoryImplTest {
         assertEquals(LoginResult.RateLimited(30), result)
     }
 
+    // 429 captcha_required → LoginResult.CaptchaRequired；重送時 token 進到 request body
+    @Test
+    fun login_429CaptchaRequired_thenResendWithToken() = runTest {
+        server.enqueue(
+            MockResponse.Builder().code(429).addHeader("Retry-After", "30").body(
+                """{"error":{"code":"captcha_required","message":"captcha required","captcha_site_key":"k1"}}"""
+            ).build()
+        )
+        server.enqueue(MockResponse.Builder().code(200).body(LOGIN_200_JSON).build())
+
+        assertEquals(LoginResult.CaptchaRequired("k1"), repo.login("jay", "pw"))
+        assertEquals(LoginResult.Success(User(1, "Jay")), repo.login("jay", "pw", "tok"))
+
+        assertEquals("""{"username":"jay","password":"pw"}""", server.takeRequest().body?.utf8())
+        assertEquals(
+            """{"username":"jay","password":"pw","captcha_token":"tok"}""",
+            server.takeRequest().body?.utf8(),
+        )
+    }
+
     // 驗證 503 轉成 Unavailable
     @Test
     fun login_503_returnsUnavailable() = runTest {

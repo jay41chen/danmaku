@@ -83,6 +83,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.webkit) // 在背景啟動 WebView、captcha 頁和 app 之間的訊息通道
+    implementation(libs.kotlinx.serialization.json) // 解析 captcha 頁傳回的訊息
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.lifecycle.viewmodel.navigation3)

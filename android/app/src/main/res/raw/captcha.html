@@ -1,0 +1,105 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<style>
+  body { margin: 8px 0; background: transparent; }
+  #widget { display: flex; justify-content: center; }
+</style>
+</head>
+<body>
+<div id="widget"></div>
+<script>
+  var API_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad';
+  var siteKey = null;
+  var widgetId; // undefined = 沒有 widget
+  var round = 0; // 換一輪之後，舊 widget 的 callback 一律忽略
+  var apiState = 'idle'; // idle | loading | ready
+
+  // app 是 WebViewCompat.addWebMessageListener 註冊的物件
+  function send(type, value) {
+    app.postMessage(JSON.stringify(value === undefined ? { type: type } : { type: type, value: String(value) }));
+  }
+
+  // 這些錯誤 Turnstile 自己重試可能會好，其他的重試也沒用（同網頁版 TurnstileWidget）
+  function isRetryableError(code) {
+    return code.indexOf('300') === 0 || code.indexOf('600') === 0 ||
+      ['200500', '110600', '110620'].indexOf(code) >= 0;
+  }
+
+  function setSiteKey(key) {
+    if (key !== siteKey) {
+      removeWidget();
+      siteKey = key;
+    }
+    if (!siteKey) return;
+    if (apiState === 'idle') loadApi();
+    else if (apiState === 'ready' && widgetId === undefined) renderWidget();
+  }
+
+  function loadApi() {
+    apiState = 'loading';
+    var script = document.createElement('script');
+    script.src = API_URL;
+    script.async = true;
+    script.onerror = function () {
+      script.remove();
+      apiState = 'idle'; // 下次 setSiteKey 再載一次
+      if (siteKey) send('failed', 'script_load_failed');
+    };
+    document.head.appendChild(script);
+  }
+
+  function onTurnstileLoad() {
+    apiState = 'ready';
+    if (siteKey && widgetId === undefined) renderWidget();
+  }
+
+  function removeWidget() {
+    round++;
+    if (widgetId !== undefined) turnstile.remove(widgetId);
+    widgetId = undefined;
+  }
+
+  function renderWidget() {
+    var mine = ++round;
+    function isCurrent() { return mine === round; }
+    // token 和失敗擇一、最多一次
+    function settle(type, value) {
+      if (!isCurrent()) return;
+      round++;
+      send(type, value);
+    }
+    try {
+      widgetId = turnstile.render('#widget', {
+        sitekey: siteKey,
+        action: 'login',
+        appearance: 'interaction-only',
+        language: 'zh-tw',
+        theme: 'auto',
+        callback: function (token) { settle('token', token); },
+        'error-callback': function (code) {
+          console.warn('turnstile error ' + code);
+          if (!isRetryableError(String(code))) settle('failed', code);
+          // 互動中 app 停止計時：送 interaction_ended 讓它重新計，免得重試不成時永遠卡住
+          else if (isCurrent()) send('interaction_ended');
+          return true;
+        },
+        'timeout-callback': function () { settle('failed', 'timeout'); },
+        'unsupported-callback': function () { settle('failed', 'unsupported'); },
+        'before-interactive-callback': function () { if (isCurrent()) send('interaction_started'); },
+        'after-interactive-callback': function () { if (isCurrent()) send('interaction_ended'); }
+      });
+      if (widgetId === undefined) settle('failed', 'render_failed');
+    } catch (e) {
+      settle('failed', 'render_failed');
+    }
+  }
+
+  send('page_loaded');
+  loadApi(); // 先載好，需要驗證時才不用等
+</script>
+</body>
+</html>

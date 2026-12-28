@@ -40,6 +40,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jay41chen.danmaku.R
 import io.github.jay41chen.danmaku.domain.model.LoginResult
+import io.github.jay41chen.danmaku.ui.login.captcha.LoginCaptcha
 import io.github.jay41chen.danmaku.ui.theme.DanmakuTheme
 
 @Composable
@@ -55,9 +56,7 @@ fun LoginRoute(
     LoginScreen(
         modifier = modifier,
         state = state,
-        onUsernameChange = { name -> viewModel.onUsernameChange(name) },
-        onPasswordChange = { pw -> viewModel.onPasswordChange(pw) },
-        onLogin = { viewModel.onLogin() },
+        onIntent = viewModel::onIntent,
         onBack = onBack,
     )
 }
@@ -66,9 +65,7 @@ fun LoginRoute(
 @Composable
 fun LoginScreen(
     state: LoginUiState,
-    onUsernameChange: (String) -> Unit,
-    onPasswordChange: (String) -> Unit,
-    onLogin: () -> Unit,
+    onIntent: (LoginIntent) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -101,37 +98,48 @@ fun LoginScreen(
     ) {
         OutlinedTextField(
             value = state.username,
-            onValueChange = onUsernameChange,
+            onValueChange = { onIntent(LoginIntent.UsernameChanged(it)) },
             label = { Text(stringResource(R.string.login_username_label)) },
             singleLine = true,
+            // 等 captcha 時送出的是按下登入那一刻的帳密，改了也沒用
+            enabled = state.loginAwaitingCaptcha == null,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         )
-        OutlinedTextField(
-            value = state.password,
-            onValueChange = onPasswordChange,
-            label = { Text(stringResource(R.string.login_password_label)) },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = {
-                if (state.buttonEnabled) {
-                    keyboardController?.hide()
-                    onLogin()
+        // 和密碼欄包在一起：captcha 閒置時高度是 0，直接放外層會被 spacedBy 多留一格空白
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            OutlinedTextField(
+                value = state.password,
+                onValueChange = { onIntent(LoginIntent.PasswordChanged(it)) },
+                label = { Text(stringResource(R.string.login_password_label)) },
+                singleLine = true,
+                enabled = state.loginAwaitingCaptcha == null,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    if (state.buttonEnabled) {
+                        keyboardController?.hide()
+                        onIntent(LoginIntent.LoginClicked)
+                    }
+                }),
+                supportingText = {
+                    state.error?.let { error ->
+                        Text(
+                            text = error.toMessage(),
+                            modifier = Modifier.fillMaxWidth(),   // 撐滿輸入框寬度，靠右才有空間可靠
+                            textAlign = TextAlign.End,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
-            }),
-            supportingText = {
-                state.error?.let { error ->
-                    Text(
-                        text = error.toMessage(),
-                        modifier = Modifier.fillMaxWidth(),   // 撐滿輸入框寬度，靠右才有空間可靠
-                        textAlign = TextAlign.End,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        )
+            )
+            LoginCaptcha(
+                siteKey = state.loginAwaitingCaptcha?.siteKey,
+                onIntent = onIntent,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Button(
-            onClick = onLogin,
+            onClick = { onIntent(LoginIntent.LoginClicked) },
             enabled = state.buttonEnabled,
         ) {
             if (state.isSubmitting) CircularProgressIndicator(
@@ -150,9 +158,7 @@ private fun LoginScreenPreview() {
     DanmakuTheme {
         LoginScreen(
             state = LoginUiState(),
-            onUsernameChange = {},
-            onPasswordChange = {},
-            onLogin = {},
+            onIntent = {},
             onBack = {},
         )
     }
@@ -164,12 +170,18 @@ private fun LoginScreenLoadingPreview() {
     DanmakuTheme {
         LoginScreen(
             state = LoginUiState(username = "jay", password = "x", isSubmitting = true),
-            onUsernameChange = {},
-            onPasswordChange = {},
-            onLogin = {},
+            onIntent = {},
             onBack = {},
         )
     }
+}
+
+// 把畫面上的錯誤翻成給使用者看的文字；when 窮舉，新增 LoginError 時 compiler 會提醒
+@Composable
+private fun LoginError.toMessage(): String = when (this) {
+    is LoginError.LoginFailed -> failure.toMessage()
+    LoginError.CaptchaRejected -> stringResource(R.string.login_error_captcha_rejected)
+    LoginError.CaptchaUnavailable -> stringResource(R.string.login_error_captcha_unavailable)
 }
 
 // 把 domain 的失敗類型翻成給使用者看的文字；when 窮舉，新增 Failure 時 compiler 會提醒
@@ -180,4 +192,20 @@ private fun LoginResult.Failure.toMessage(): String = when (this) {
     LoginResult.Unavailable -> stringResource(R.string.login_error_unavailable)
     LoginResult.NetworkError -> stringResource(R.string.login_error_network)
     is LoginResult.Other -> stringResource(R.string.login_error_other)
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun LoginScreenCaptchaPreview() {
+    DanmakuTheme {
+        LoginScreen(
+            state = LoginUiState(
+                username = "jay",
+                password = "x",
+                loginAwaitingCaptcha = LoginAwaitingCaptcha(siteKey = "preview", username = "jay", password = "x"),
+            ),
+            onIntent = {},
+            onBack = {},
+        )
+    }
 }

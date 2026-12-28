@@ -16,7 +16,7 @@ class ExpiredLoginUseCaseTest {
         override fun dismissExpiredLogin(userId: Long) {
             dismissed += userId
         }
-        override suspend fun login(username: String, password: String): LoginResult = error("unused")
+        override suspend fun login(username: String, password: String, captchaToken: String?): LoginResult = error("unused")
         override suspend fun switchAccount(userId: Long) = error("unused")
         override suspend fun logout() = error("unused")
     }

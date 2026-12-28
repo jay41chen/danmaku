@@ -17,6 +17,7 @@ import mockwebserver3.MockWebServer
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -28,6 +29,7 @@ import retrofit2.Converter
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import retrofit2.http.GET
+import java.io.IOException
 import java.lang.reflect.Type
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
@@ -100,6 +102,50 @@ class ApiResultCallTest {
         server.enqueue(MockResponse.Builder().code(429).addHeader("Retry-After", "30").build())
 
         assertEquals(ApiResult.Failure(ApiError.RateLimited(30)), api.get())
+    }
+
+    private fun rateLimitedResponse(body: String) =
+        MockResponse.Builder().code(429).addHeader("Retry-After", "30")
+            .addHeader("Content-Type", "application/json").body(body).build()
+
+    // 429 captcha_required + site key → Failure(CaptchaRequired)
+    @Test
+    fun get_429CaptchaRequired_returnsCaptchaRequiredWithSiteKey() = runTest {
+        server.enqueue(
+            rateLimitedResponse(
+                """{"error":{"code":"captcha_required","message":"captcha required","captcha_site_key":"k1"}}"""
+            )
+        )
+
+        assertEquals(ApiResult.Failure(ApiError.CaptchaRequired("k1")), api.get())
+    }
+
+    // 其他 429 一律照舊是 RateLimited：沒有 key、空 key、一般 code、壞掉的 body、空 body
+    @Test
+    fun get_429WithoutUsableCaptchaChallenge_returnsRateLimited() = runTest {
+        listOf(
+            """{"error":{"code":"captcha_required","message":"x"}}""",
+            """{"error":{"code":"captcha_required","message":"x","captcha_site_key":""}}""",
+            """{"error":{"code":"captcha_required","message":"x","captcha_site_key":null}}""",
+            """{"error":{"code":"rate_limited","message":"x"}}""",
+            """{"error":{"code":"rate_limited","message":"x","captcha_site_key":"k1"}}""",
+            """{"error":""",
+            "<html></html>",
+            "",
+        ).forEach { body ->
+            server.enqueue(rateLimitedResponse(body))
+
+            assertEquals(body, ApiResult.Failure(ApiError.RateLimited(30)), api.get())
+        }
+    }
+
+    // 429 的 body 讀取失敗（IOException）→ 還是 RateLimited
+    @Test
+    fun toApiError_429UnreadableBody_returnsRateLimited() {
+        val response = Response.error<SomeDto>(429, "x".toResponseBody("application/json".toMediaType()))
+        val unreadable = Converter<ResponseBody, ErrorResponse> { throw IOException("boom") }
+
+        assertEquals(ApiError.RateLimited(1), response.toApiError(unreadable))
     }
 
     // 503 → Failure(Unavailable)
