@@ -1,6 +1,7 @@
 # 0036 — Android: the Room screen keeps one state and a pure reducer that returns state plus commands; the UI still calls methods, and only this screen changes
 
-**Status**: Accepted (2026-12-15). Builds on [0034](0034-android-flying-danmaku.md), whose message reducer already
+**Status**: Accepted (2026-12-15); the "UI entry" decision was superseded on 2026-12-28 by the last section of
+[0038](0038-android-naming-conventions.md): all screens now use one `onIntent`. Builds on [0034](0034-android-flying-danmaku.md), whose message reducer already
 returns `(state, effects)`.
 
 ## Context

@@ -431,7 +431,7 @@
 - [ ] 歷史 cursor 檢查不看 shadow ban（2026-12-22，M12 Judge 觀察，D9）：`MessageInRoom` 只查訊息在不在這間房；訪客拿被 ban 作者的訊息 id 當 cursor 會拿到 200 而不是 400，因此知道這個 id 存在。內容不外洩，要先知道 id，風險低（[ADR 0041](docs/design/0041-history-id-cursor.md) Consequences）
 - [ ] web 往上捲載入更舊的訊息（2026-12-22，M12 T2 A；Android ✅ 2026-12-23）：用 `?before=<id>` 和 `Has-More`，往上插入時固定捲動位置。Android 的規則可照搬：從哪一則往前拿由 list 自己記（過濾前的最小 id）、拿的時候就放寬上限、結果要核對是不是在等的那一頁
 - [ ] 斷線重連後也用 `?after=<id>` 補（2026-12-22，M13 D3）：重連收到 `join_ok` 時現在只抓最新 100 則，斷線那段超過 100 則就缺；當初 M13 只改 resync，因為斷線可能長達幾分鐘、翻頁成本難估（M13 後來評估後不做）。跟 resync 不同，重連時 cursor 可能是準的：斷的是 client 自己的連線，斷線前最後收到的那則之後全部收不到，新連線在 `join_ok` 前也收不到這間房的訊息（推論，做之前先驗證）
-- [ ] Android：評估把其他 5 個 ViewModel 也改成單一 `onIntent` 入口（2026-12-28，D108 A）：登入頁先改，看效果再決定；改之前 App 裡會有兩種寫法
+- [x] Android：其他 5 個 ViewModel 也改成單一 `onIntent` 入口（2026-12-28，D108 A、D120 A）
 - [ ] Android：深色模式下，登入的驗證框仍是淺色（2026-12-28，CAPTCHA Judge）：App 的 theme 固定繼承 `Material.Light`，WebView 因此回報淺色；看得清楚也能操作。修法是加 `values-night`，改完要確認框旁邊沒有出現白底
 - [ ] Android：登入驗證的時限（目前寫死 30 秒）改成可遠端調整（2026-12-28，D109）
 - [ ] Android 多則同時傳送（2026-12-16，D8 B）：目前一次只能有一則「傳送中」，UX 較好但要處理送出順序與多則同時逾時

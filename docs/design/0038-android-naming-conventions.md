@@ -33,7 +33,7 @@ After the outbox work (0037) several names no longer matched what the code did, 
 | Failure words | `Failure` inside results, `Error` in UI state (`RoomContent.Error`), `Failed` for status transitions (`PendingSendStatus.Failed`, `RoomMessagesState.Failed`). |
 | One action, one word | The same word from UI method → reducer message → command → use case → repository: reloading the Room page is `reload`, resending one message is `resend`. `send` stays `send` even though it now enqueues and returns; the KDoc says so. |
 | One word, one meaning | Check for collisions before adding a name. "pending" now only means the outbox. |
-| Conventions | Use cases expose `execute()` (was `run()` until 2026-12-28, see the last section); DTO mappers are `toXxx()`; Retrofit interfaces and their providers are `internal` to the data module, and so are the DTOs and their mappers. |
+| Conventions | Use cases expose `execute()` (was `run()` until 2026-12-28, see "`run()` becomes `execute()`" below); DTO mappers are `toXxx()`; Retrofit interfaces and their providers are `internal` to the data module, and so are the DTOs and their mappers. |
 
 General principles (name says behaviour, one action one word, one word one meaning) are also in the author's global
 assistant instructions; this ADR holds the project-specific rules.
@@ -119,3 +119,21 @@ This reverses one row of the rename table. Kotlin has a built-in scope function 
 - **DTOs and their mappers are now `internal`.** The app module could import the server's JSON types without the
   compiler objecting. Nothing did.
 - **`RoomResult` now follows the one-shot result rule**: `NotFound` and `Other(error)` are both `Failure`.
+
+## Follow-up: one entry point for user input (2026-12-28)
+
+Every ViewModel now takes user input through `onIntent(intent: XxxIntent)`. Before, the login screen did this and the
+other five had one public method per action.
+
+This reverses two decisions of [ADR 0036](0036-android-room-mvi-reducer.md): that the UI keeps calling methods, and that
+a single entry for the Room screen was not worth it. The facts it listed still hold: the official guidance uses method
+calls, and behaviour does not change. The reason to switch anyway is consistency. The ViewModel receives what the user
+did and decides itself what to do with it, and all screens are written the same way instead of two.
+
+- An intent is named after what the user did: `XxxClicked`, `XxxChanged`, `XxxSelected`, or `XxxRequested` when no click
+  is involved (scrolling). What the screen or a component reports is in the past tense: `Launched`, `ExpiredLoginShown`,
+  `CaptchaFailed`. The verb is still the one used down the chain: `ResendClicked` → `RoomCommand.ResendPending` → `resend`.
+- `RoomIntent` is a subtype of the reducer's `RoomMsg`, so there is one list and no mapping. Messages from data sources
+  are `RoomMsg` only and cannot be sent through `onIntent`.
+- `NavEvent` stays separate: it is input to the navigation reducer, not to a screen.
+- Small composables keep their own callbacks; only the top composable of a screen knows the intents.
