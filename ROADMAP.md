@@ -116,7 +116,7 @@
 - [ ] 評估 NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去
 - [ ] Login CAPTCHA：Cloudflare Turnstile。帳號的登入額度用完後，通過一次驗證可以多試 1 次密碼（每個帳號 15 分鐘 10 次），所以別人不能再用亂試的方式把帳號鎖住，每個帳號的次數上限也還在
   - [x] server（2026-12-28）：`captcha_required`、向 Turnstile 驗證 token；驗證服務沒回答時維持 429
-  - [ ] web：登入表單顯示驗證；上線後才在 Render 設 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`
+  - [x] web（2026-12-28）：登入表單顯示驗證，通過後自動重送一次；上線後才在 Render 設 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`
   - [ ] Android：驗證頁包在 App 裡，用 WebView 載入（2026-12-28 用真的 sitekey 在模擬器試過可行）
   - known issue：攻擊者分散到大量 IP、每個帳號只試一次時，每條限流都碰不到；靠註冊時擋外洩密碼降低風險
 
