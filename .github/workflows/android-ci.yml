@@ -25,7 +25,7 @@ jobs:
           java-version: 17
       # 負責快取 Gradle 相依與 build cache
       - uses: gradle/actions/setup-gradle@v6
-      # CI 沒有 local.properties，release 設定不會被讀到；這裡只跑 unit test 與 debug build，不需要任何 secret
-      - name: Test and assemble debug
+      # CI 沒有 local.properties，release 設定不會被讀到；這裡只跑 unit test、lint 與 debug build，不需要任何 secret
+      - name: Test, lint and assemble debug
         working-directory: android
-        run: ./gradlew test assembleDebug
+        run: ./gradlew test lint assembleDebug

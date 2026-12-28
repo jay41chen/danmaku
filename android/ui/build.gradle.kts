@@ -26,6 +26,7 @@ android {
 }
 
 dependencies {
+    lintChecks(project(":lint")) // 專案自己的 lint 規則
     implementation(project(":domain"))
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

@@ -30,6 +30,7 @@ android {
 }
 
 dependencies {
+    lintChecks(project(":lint")) // 專案自己的 lint 規則
     implementation(project(":domain"))
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.kotlinx.serialization)

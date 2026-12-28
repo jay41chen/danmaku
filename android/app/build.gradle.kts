@@ -75,6 +75,7 @@ android {
 }
 
 dependencies {
+    lintChecks(project(":lint")) // 專案自己的 lint 規則
     implementation(project(":ui"))
     // app 自己不用 repository；但 Hilt 組 DI 圖時要看得到 :data 的實作
     implementation(project(":data"))

@@ -150,6 +150,7 @@ class RoomViewModel @AssistedInject constructor(
      *
      * @return 目前時間（epoch ms）。
      */
+    @Suppress("ViewModelSingleEntry") // 只回傳現在時間、不改任何狀態，畫面需要同步拿到值，做不成 intent
     fun nowMillis(): Long = clock.millis()
 
     /**
