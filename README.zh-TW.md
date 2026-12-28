@@ -182,7 +182,10 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    subgraph app[":app"]
+    subgraph app[":app（啟動與接線）"]
+        boot["DanmakuApp · MainActivity<br/>Hilt module"]
+    end
+    subgraph uimod[":ui"]
         ui["Compose 畫面<br/>Navigation 3 + 導航 reducer"]
         vm["ViewModel<br/>UI state 是 StateFlow"]
     end
@@ -196,6 +199,8 @@ flowchart LR
         rt["RealtimeManager<br/>共用一條 WebSocket"]
         ds["DataStore<br/>token"]
     end
+    boot --> ui
+    boot --> data
     ui --> vm --> uc --> port
     repo -. 實作 .-> port
     repo --> net
@@ -203,6 +208,7 @@ flowchart LR
     repo --> ds
 ```
 
+- **`:ui`**：所有畫面和 ViewModel，只依賴 `:domain`，UI 要碰 `:data` 會被編譯器擋下。**`:app`** 只負責啟動和接線；它另外依賴 `:data`，是因為 Hilt 要看得到實作
 - **`:domain`**：model、repository 介面、一個動作一個 use case，不依賴 Android。ViewModel 只呼叫 use case。repository 不注入別的 repository：一個功能需要兩個時（房間訊息需要目前使用者的 id），由 use case 組合、把值往下傳
 - **`:data`**：在 Retrofit 裡把每種 API 結果轉成 `ApiResult`（[0026](docs/design/0026-android-apiresult-call-adapter.md)），token refresh 在 OkHttp interceptor（[0025](docs/design/0025-android-auth-refresh-and-session-navigation.md)）
 - **狀態從存著的 session 推出來**：目前使用者、導航、即時連線都跟著它（[0027](docs/design/0027-android-navigation3-and-nav-reducer.md)、[0028](docs/design/0028-android-realtime-manager.md)、[0029](docs/design/0029-android-guest-mode-and-current-user.md)）。socket 只在有畫面訂閱、而且 app 在前景時開著（[0031](docs/design/0031-android-realtime-connection-lifetime.md)）

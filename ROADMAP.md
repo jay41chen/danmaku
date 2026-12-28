@@ -368,7 +368,7 @@
 
 ## Android client
 
-> 目的：練 modern Android（Compose、Flow、Coroutines、Hilt），核心 code 自己寫（2026-12-01 決定）。用現有的 API，server 不為 Android 改。架構：`:app`（Compose UI、ViewModel、Navigation 3）依賴 `:domain`（純 Kotlin：use case、repository 介面、model）；`:data`（Retrofit / OkHttp、DataStore、WebSocket、repository 實作）實作 `:domain` 的介面，由 Hilt 接起來；ViewModel 只透過 use case
+> 目的：練 modern Android（Compose、Flow、Coroutines、Hilt），核心 code 自己寫（2026-12-01 決定）。用現有的 API，server 不為 Android 改。架構：`:app`（啟動、DI 接線）、`:ui`（Compose UI、ViewModel、Navigation 3；2026-12-28 從 `:app` 拆出）依賴 `:domain`（純 Kotlin：use case、repository 介面、model）；`:data`（Retrofit / OkHttp、DataStore、WebSocket、repository 實作）實作 `:domain` 的介面，由 Hilt 接起來；ViewModel 只透過 use case
 
 - [x] 1a–1f 登入與 session（2026-12-02 完成，[ADR 0025](docs/design/0025-android-auth-refresh-and-session-navigation.md)）：專案骨架 + Hilt → Retrofit / `ApiResult` 錯誤模型 → login + DataStore 存 token → type-safe navigation → 兩層 interceptor 做 proactive / 401 refresh（`TokenSessionManager` 單一 Mutex）→ `/logout` → 存的 token 決定 Login / Home（單一 NavHost + `AuthGraph` nested graph）；`@ApiClient` 自己的 `Dispatcher` 修掉 refresh 卡死；模擬器 E2E 7 項
 - [x] C 清理（2026-12-02）：IME 送出、重複送出防護、DataStore 測試

@@ -223,7 +223,10 @@ Arrows mean "depends on"; Hilt wires `:data`'s implementations into `:domain`'s 
 
 ```mermaid
 flowchart LR
-    subgraph app[":app"]
+    subgraph app[":app (start-up + wiring)"]
+        boot["DanmakuApp · MainActivity<br/>Hilt modules"]
+    end
+    subgraph uimod[":ui"]
         ui["Compose screens<br/>Navigation 3 + nav reducer"]
         vm["ViewModels<br/>UI state as StateFlow"]
     end
@@ -237,6 +240,8 @@ flowchart LR
         rt["RealtimeManager<br/>one shared WebSocket"]
         ds["DataStore<br/>tokens"]
     end
+    boot --> ui
+    boot --> data
     ui --> vm --> uc --> port
     repo -. implements .-> port
     repo --> net
@@ -244,6 +249,9 @@ flowchart LR
     repo --> ds
 ```
 
+- **`:ui`** holds every screen and ViewModel and depends only on `:domain`, so the compiler stops the UI from
+  reaching `:data`. **`:app`** only starts the app and wires it: it also depends on `:data` because Hilt has to
+  see the implementations.
 - **`:domain`** has the models, repository interfaces and one use case per action, with no Android
   dependency. ViewModels only call use cases. A repository never injects another one: when a feature needs
   two (the room's messages need the viewer's id), a use case combines them and passes values down.
