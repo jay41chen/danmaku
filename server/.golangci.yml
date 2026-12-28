@@ -1,0 +1,76 @@
+# 只用來守架構規則（誰不能 import 誰）：ADR 0009、ADR 0013
+# 其他檢查刻意不開；gofmt 和 go vet 在 .githooks/pre-commit 另外跑
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # model 和 usecase 用白名單：新的依賴預設不准，要加就得改這裡
+        model:
+          list-mode: strict
+          files: ["**/internal/model/*.go", "!$test"]
+          allow:
+            - $gostd
+        usecase:
+          list-mode: strict
+          files: ["**/internal/usecase/*.go", "!$test"]
+          allow:
+            - $gostd
+            - github.com/jay41chen/danmaku/server/internal/model$
+            # 沒有 I/O 的工具
+            - github.com/jay41chen/danmaku/server/internal/auth$
+            - github.com/jay41chen/danmaku/server/internal/ratelimit$
+            - github.com/jay41chen/danmaku/server/internal/textrule$
+        # 要另外一條：寫在上面兩條的 deny 會被 allow 的 $gostd 蓋過，不會擋
+        core-no-io:
+          list-mode: lax
+          files: ["**/internal/model/*.go", "**/internal/usecase/*.go", "!$test"]
+          deny:
+            - pkg: net/http
+              desc: "model 和 usecase 不能知道 HTTP；狀態碼由 handler 決定（ADR 0013）"
+            - pkg: database/sql
+              desc: "model 和 usecase 不能知道資料庫；宣告 interface，由 main.go 接上（ADR 0009）"
+        handler:
+          list-mode: lax
+          files: ["**/internal/handler/*.go", "!$test"]
+          deny:
+            - pkg: github.com/jay41chen/danmaku/server/internal/usecase
+              desc: "handler 自己宣告需要的 interface，由 main.go 接上（ADR 0013）"
+            - pkg: github.com/jay41chen/danmaku/server/internal/pgstore
+              desc: "handler 只能透過 use case 存取資料（ADR 0013）"
+            - pkg: github.com/jay41chen/danmaku/server/internal/redisstore
+              desc: "handler 自己宣告需要的 interface，由 main.go 接上（ADR 0009）"
+            - pkg: github.com/jackc/pgx
+              desc: "只有 pgstore 能碰 Postgres（ADR 0009）"
+            - pkg: github.com/redis/go-redis
+              desc: "只有 redisstore 能碰 Redis（ADR 0009）"
+        # 往外的轉接層：不能反過來依賴裡面的 use case 或 handler
+        adapters:
+          list-mode: lax
+          files:
+            - "**/internal/pgstore/*.go"
+            - "**/internal/redisstore/*.go"
+            - "**/internal/hibp/*.go"
+            - "**/internal/turnstile/*.go"
+            - "!$test"
+          deny:
+            - pkg: github.com/jay41chen/danmaku/server/internal/usecase
+              desc: "use case 的 interface 會自動符合，不用 import（ADR 0009）"
+            - pkg: github.com/jay41chen/danmaku/server/internal/handler
+              desc: "轉接層不能依賴 handler（ADR 0009）"
+        pgstore:
+          list-mode: lax
+          files: ["**/internal/pgstore/*.go", "!$test"]
+          deny:
+            - pkg: github.com/jay41chen/danmaku/server/internal/redisstore
+              desc: "Postgres 和 Redis 的 code 互不依賴（ADR 0009）"
+        redisstore:
+          list-mode: lax
+          files: ["**/internal/redisstore/*.go", "!$test"]
+          deny:
+            - pkg: github.com/jay41chen/danmaku/server/internal/pgstore
+              desc: "Postgres 和 Redis 的 code 互不依賴（ADR 0009）"

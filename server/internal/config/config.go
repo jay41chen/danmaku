@@ -12,6 +12,7 @@ import (
 
 	"github.com/jay41chen/danmaku/server/internal/auth"
 	"github.com/jay41chen/danmaku/server/internal/middleware"
+	"github.com/jay41chen/danmaku/server/internal/ws"
 )
 
 // 沒設時的預設值：都是本機開發用的（docker-compose 對外的 port）
@@ -21,11 +22,6 @@ const (
 	defaultDatabaseURL = "postgres://danmaku:danmaku@localhost:3192/danmaku"
 	defaultRedisURL    = "redis://localhost:2907"
 
-	// 預設值 = 沒有壓測時 production 的行為；WS_MAX_CLIENTS 只給壓測調整用
-	DefaultWSMaxClients = 100
-	// 每個 client IP 的 WS 連線上限。這個不只給壓測：很多人共用同一個出口 IP（公司、學校、CGNAT）時可以調高；
-	// 壓測的連線全部來自同一個 IP，一定要調高
-	DefaultWSMaxClientsPerIP = 10
 	// 每個 client IP 的 HTTP request 上限（token bucket）：每秒補幾個、最多累積幾個
 	// 壓測一定要調高：壓測的流量全部來自同一個 IP
 	DefaultAPIRatePerIP  = 20
@@ -157,11 +153,11 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
-	wsMaxClients, err := positiveIntEnv(getenv, "WS_MAX_CLIENTS", DefaultWSMaxClients)
+	wsMaxClients, err := positiveIntEnv(getenv, "WS_MAX_CLIENTS", ws.DefaultMaxClients)
 	if err != nil {
 		errs = append(errs, err)
 	}
-	wsMaxClientsPerIP, err := positiveIntEnv(getenv, "WS_MAX_CLIENTS_PER_IP", DefaultWSMaxClientsPerIP)
+	wsMaxClientsPerIP, err := positiveIntEnv(getenv, "WS_MAX_CLIENTS_PER_IP", ws.DefaultMaxClientsPerIP)
 	if err != nil {
 		errs = append(errs, err)
 	}

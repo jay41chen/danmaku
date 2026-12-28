@@ -31,6 +31,15 @@ var (
 	ErrTooManyFromIP = errors.New("ws: too many connections from this ip")
 )
 
+// Hub 兩個連線上限的預設值（唯一定義處）：config（env 沒設時）和 handler（沒給 WithMaxClients / WithMaxClientsPerIP 時）都用這裡
+const (
+	// 預設值 = 沒有壓測時 production 的行為；WS_MAX_CLIENTS 只給壓測調整用
+	DefaultMaxClients = 100
+	// 每個 client IP 的 WS 連線上限。這個不只給壓測：很多人共用同一個出口 IP（公司、學校、CGNAT）時可以調高；
+	// 壓測的連線全部來自同一個 IP，一定要調高
+	DefaultMaxClientsPerIP = 10
+)
+
 // 連線的 registry：這台 server 上有哪些連線、誰是會員（refcount）、誰在哪個房間、token 什麼時候到期
 //
 // 整個 Hub 只有一把鎖（mu），保護所有 registry / 身分 / 房間狀態；Client 自己不留鎖

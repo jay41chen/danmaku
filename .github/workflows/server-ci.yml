@@ -56,6 +56,21 @@ jobs:
           TEST_REDIS_URL: redis://localhost:6379/15
         run: go test -race -p 1 -count=1 ./...
 
+  # 架構規則（誰不能 import 誰），設定在 server/.golangci.yml
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      # 固定版本：新版多了檢查時，不會沒改 code 就變紅
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+          working-directory: server
+
   # 只 build 不 push：目的是 Dockerfile 壞掉時能在 push 時就發現
   docker:
     runs-on: ubuntu-latest

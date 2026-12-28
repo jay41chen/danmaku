@@ -37,6 +37,9 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX
 
 if [ -n "$go_files" ]; then
 	(cd "$root/server" && go vet ./...) || fail "go vet"
+	# 架構規則（誰不能 import 誰），設定在 server/.golangci.yml
+	command -v golangci-lint >/dev/null 2>&1 || fail "找不到 golangci-lint，請先 brew install golangci-lint"
+	(cd "$root/server" && golangci-lint run ./...) || fail "golangci-lint"
 fi
 
 if [ "$has_client" -gt 0 ]; then

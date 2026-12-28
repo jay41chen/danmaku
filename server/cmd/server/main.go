@@ -26,6 +26,7 @@ import (
 	"github.com/jay41chen/danmaku/server/internal/supervise"
 	"github.com/jay41chen/danmaku/server/internal/turnstile"
 	"github.com/jay41chen/danmaku/server/internal/usecase"
+	"github.com/jay41chen/danmaku/server/internal/ws"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -219,7 +220,7 @@ func (p timedPublisher) Publish(ctx context.Context, roomID, msg string) error {
 // WS 連線上限或每 IP 的 request 上限一旦偏離 production 預設就在啟動時 log 出來，免得壓測完忘了改回、或拿壓測的 server 當成正常設定
 // 每 IP 的兩種上限不只給壓測（共用出口 IP 時可能調高），所以也在這裡提醒
 func logLoadtestSettings(cfg config.Config) {
-	if cfg.WSMaxClients != config.DefaultWSMaxClients || cfg.WSMaxClientsPerIP != config.DefaultWSMaxClientsPerIP ||
+	if cfg.WSMaxClients != ws.DefaultMaxClients || cfg.WSMaxClientsPerIP != ws.DefaultMaxClientsPerIP ||
 		cfg.APIRatePerIP != config.DefaultAPIRatePerIP || cfg.APIBurstPerIP != config.DefaultAPIBurstPerIP {
 		slog.Warn("non-default connection or request limits",
 			"ws_max_clients", cfg.WSMaxClients, "ws_max_clients_per_ip", cfg.WSMaxClientsPerIP,

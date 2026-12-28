@@ -17,11 +17,7 @@ import (
 )
 
 const (
-	// 沒指定 WithMaxClients 時的連線上限；production 由 config 的 WS_MAX_CLIENTS（預設同為 100）傳進來
-	defaultMaxClients = 100
-	// 沒指定 WithMaxClientsPerIP 時每個 IP 的上限；production 由 config 的 WS_MAX_CLIENTS_PER_IP（預設同為 10）傳進來
-	defaultMaxClientsPerIP = 10
-	rateLimit              = 5
+	rateLimit = 5
 
 	// auth frame 查 user（CurrentUser）的上限，卡住時不能一直佔著這條連線的讀取迴圈
 	wsAuthDBTimeout = 3 * time.Second
@@ -123,7 +119,7 @@ func WithMaxClientsPerIP(n int) WebsocketOption {
 
 // constructor
 func NewWebsocketHandler(redis wsPubSub, rooms wsRoomUseCase, users wsUserUseCase, tokens AccessTokenClaimsParser, opts ...WebsocketOption) *WebsocketHandler {
-	options := websocketOptions{maxClients: defaultMaxClients, maxClientsPerIP: defaultMaxClientsPerIP}
+	options := websocketOptions{maxClients: ws.DefaultMaxClients, maxClientsPerIP: ws.DefaultMaxClientsPerIP}
 	for _, opt := range opts {
 		opt(&options)
 	}
