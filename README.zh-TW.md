@@ -60,6 +60,7 @@
 | 被 shadow ban 的人重新整理、換裝置或重新進房，自己以前的訊息全不見，一下就發現被 ban 了：歷史 `GET` 是公開的，不知道誰在看 | `GET` 改成可選帶 token：沒帶當訪客，帶了但無效或過期回 `401`（client 會 refresh 後重送，不會悄悄變回訪客視角）。查詢時「作者就是看的人」的訊息不濾，條件寫在 `NOT EXISTS` 子查詢裡，不會撈到別間房。帶 token 的回應是 `private, no-store`、都加 `Vary: Authorization`，共用快取不會把某人的視角給別人（RFC 9111 §3.5）。web 收到 WS `auth_ok` 時身分和上次撈歷史不同就重撈，補上「重新整理時 `/refresh` 還沒回來」和「在房間裡登入」 | [0039](docs/design/0039-history-get-optional-auth.md) |
 | 註冊、登入、refresh 的每 IP 限流有兩種繞法：直接連 server 偽造 IP header，或一直換自己真的擁有的 IPv6 位址；access log 也看不出 server 把 request 算在哪個 IP 上 | header 要「proxy 會覆蓋」**且**「沒有路能繞過 proxy」才可信，所以 Compose 除了 nginx 都只綁 `127.0.0.1`。IPv6 按 /64 計數，再短會讓一戶人家把別戶鎖在外面。IP 由 middleware 算一次，限流和 access log 共用，log 記完整位址 | [0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md) |
 | 一個 client 就能佔滿一台 server 的 100 條 WebSocket，或狂打沒有限流的 API；而且 server 滿了只會直接斷線，看起來跟網路壞掉一樣（`1006`） | 每台 server 在自己的記憶體裡按 IP 計數：10 條 WebSocket，加上每秒 20 個、可連續 100 個 request 的 token bucket。不放 Redis，因為要保護的是這個 process，而且「現在開著幾條」放 Redis 的話，server 當掉後會留下幽靈計數。被拒絕的 WebSocket 先完成 upgrade，再用 `1013`（滿了）或 `1008`（這個 IP 開太多）關閉，因為瀏覽器會隱藏握手失敗的原因。client 照 `Retry-After` 加隨機時間重試；換 token 全程只收到 `429` 時不再登出 | [0044](docs/design/0044-per-ip-limits-in-server-memory.md) |
+| 註冊只用內建的小清單擋常見密碼，`P@ssw0rd2024` 這種在外洩資料裡出現過 21,000 多次的密碼照樣能用 | 註冊時查 Have I Been Pwned，只送 SHA-1 的前 5 碼，其餘在本機比對。最多等 1 秒；查詢失敗就放行並記 WARN，跟註冊限流的 fail closed 相反，因為內建清單還在，而且攻擊者弄壞這個查詢也得不到好處 | [0048](docs/design/0048-leaked-password-check-fails-open.md) |
 
 ### 資料庫與 API
 
@@ -352,6 +353,7 @@ cd server && go build -o /tmp/loadtest ./cmd/loadtest
 
 - 要登入的 endpoint 帶 `Authorization: Bearer <access token>`。沒帶、token 無效或過期一律回同一個 `401`（`WWW-Authenticate: Bearer`），client 用 refresh token 換新的再重送
 - HTTP 錯誤一律回 `{"error": {"code": "...", "message": "..."}}`，`Cache-Control: no-store`。`code` 給程式判斷、client 用來對應翻譯，`message` 是後備文字。例外：打錯路徑或用錯 method 時，mux 內建的 `404` / `405` 是純文字
+- `/register` 的密碼要 8–72 bytes（否則 `400 password_length`），而且不能是常見密碼或曾經外洩的密碼（`400 password_too_common`）。外洩資料查 Have I Been Pwned，server 要能連到 `api.pwnedpasswords.com`；連不上時照常註冊，log 會有一筆 WARN
 - `/login` 失敗（格式不合法、帳號不存在、密碼錯）一律回同一個 `400`（`invalid_credentials`），不是 `401`：讓 `401` 只代表 access token 失效，client 的自動 refresh 不用排除 `/login`
 - 角色：房主 > 房管 > 一般觀眾，只能上對下；只有房主能指派或撤銷房管；房管能解除房主 ban 的以外的 ban。沒有權限回 `403 room_forbidden`，動不了這個對象回 `403 room_target_forbidden`，指派被 ban 的人回 `409 room_role_conflict`，對象不存在回 `404 user_not_found`，`role` 不合法回 `400 invalid_role`
 - Ban 是房間級的 shadow ban：被 ban 的人一樣回 `201`，但不廣播，`GET` 也會濾掉；解除後全部回來。不影響登入
