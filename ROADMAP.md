@@ -109,10 +109,11 @@
 ### M19 帳號安全
 
 - [x] 跨分頁登出同步（2026-12-28）：細項見 W4b
-- [ ] 密碼外洩檢查：register 時查 HIBP Pwned Passwords API（取代 / 補強 W4-3 embed 的常見密碼清單）
+- [x] 密碼外洩檢查（2026-12-28）：register 時查 HIBP Pwned Passwords API，補強 W4-3 embed 的常見密碼清單（清單留著，先擋、不用網路）
   - k-anonymity：只送 SHA-1 前 5 碼，比對在本機做，原密碼與完整 hash 都不離開 server
-  - 要決定外部服務慢 / 掛掉時 fail open（放行）還是 fail closed（擋下），並加 timeout
-  - 順帶評估 NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去
+  - 最多等 1 秒（含讀 body）；查詢失敗 fail open：放行並記 WARN。外洩的密碼回既有的 `password_too_common`
+  - 部署後待確認：Render 連不連得到 HIBP、延遲多少
+- [ ] 評估 NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去
 - [ ] Login CAPTCHA（reCAPTCHA / Turnstile 等，接外部服務前先討論選型）
   - 補限流擋不到的兩個洞：攻擊者分散到大量 IP（每個 IP 都低於上限、credential stuffing 每個帳號只試一次）；per-username 限流可被拿來故意鎖別人的帳號（DoS）
   - 失敗超過門檻時改成要求驗證，而不是直接 429：真人解完照樣登入，bot 每次嘗試都要付成本
