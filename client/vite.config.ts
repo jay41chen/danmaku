@@ -13,7 +13,9 @@ function cspPlugin(env: Record<string, string>): Plugin {
   ].join(' ')
   const policy = [
     "default-src 'self'",
-    "script-src 'self'",
+    // challenges.cloudflare.com：登入的 Turnstile 人機驗證（script 與 iframe）
+    "script-src 'self' https://challenges.cloudflare.com",
+    "frame-src https://challenges.cloudflare.com",
     "style-src 'self'",
     `connect-src ${connectSrc}`,
     "img-src 'self' data:",

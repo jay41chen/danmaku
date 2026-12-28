@@ -375,13 +375,28 @@ export function bootstrap(): Promise<void> {
   return bootstrapPromise;
 }
 
-export async function login(username: string, password: string): Promise<void> {
+// 登入額度用完，server 要求先通過人機驗證；siteKey 給呼叫端產生 token 用
+export class CaptchaRequiredError extends Error {
+  readonly siteKey: string;
+  constructor(siteKey: string, message: string) {
+    super(message);
+    this.name = "CaptchaRequiredError";
+    this.siteKey = siteKey;
+  }
+}
+
+export async function login(
+  username: string,
+  password: string,
+  captchaToken?: string,
+): Promise<void> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
+      // captchaToken 是 undefined 時 JSON.stringify 會省略整個欄位
+      body: JSON.stringify({ username, password, captcha_token: captchaToken }),
     });
   } catch {
     throw new Error("網路錯誤，請稍後再試");
@@ -390,6 +405,10 @@ export async function login(username: string, password: string): Promise<void> {
     const e = await readError(res);
     // 舊後端的 400 是純文字（code 為 null）：部署空窗期沿用「帳號或密碼錯誤」
     if (e.status === 400 && e.code === null) throw new Error("帳號或密碼錯誤");
+    // 要在一般 429 之前：這種 429 不用等，通過驗證就能重送
+    if (e.status === 429 && e.code === "captcha_required" && e.captchaSiteKey) {
+      throw new CaptchaRequiredError(e.captchaSiteKey, e.text);
+    }
     if (e.status === 429) throw new Error("嘗試次數過多，請稍後再試");
     throw new Error(e.text);
   }

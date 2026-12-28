@@ -33,6 +33,7 @@ const CODE_TEXT: Record<string, string> = {
   room_role_conflict: "此使用者目前的身分不允許這個操作",
   user_not_found: "找不到此使用者",
   invalid_role: "身分不正確",
+  captcha_required: "需要完成驗證才能登入",
 };
 
 // 只依 status 產生的通用文字；body 不可信（可能是 HTML 或舊版純文字），永遠不顯示
@@ -47,11 +48,12 @@ export function genericErrorText(status: number): string {
 export interface ParsedError {
   code: string | null;
   message: string | null;
+  captchaSiteKey: string | null; // 只有 captcha_required 會帶
 }
 
-// 防禦式解析錯誤 body：不是 JSON 或形狀不符一律回 code/message 皆 null
+// 防禦式解析錯誤 body：不是 JSON 或形狀不符一律回欄位皆 null
 export function parseErrorBody(text: string): ParsedError {
-  const none: ParsedError = { code: null, message: null };
+  const none: ParsedError = { code: null, message: null, captchaSiteKey: null };
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -66,6 +68,10 @@ export function parseErrorBody(text: string): ParsedError {
   return {
     code: e.code,
     message: typeof e.message === "string" && e.message !== "" ? e.message : null,
+    captchaSiteKey:
+      typeof e.captcha_site_key === "string" && e.captcha_site_key !== ""
+        ? e.captcha_site_key
+        : null,
   };
 }
 
@@ -85,6 +91,7 @@ export interface ReadError {
   code: string | null;
   text: string; // 要顯示給使用者的文字
   retryAfter: number | null;
+  captchaSiteKey: string | null;
 }
 
 // 讀取失敗的 Response 並解析成 ReadError，供 apiFetch 與 session 共用
@@ -95,12 +102,13 @@ export async function readError(res: Response): Promise<ReadError> {
   } catch {
     /* ignore */
   }
-  const { code, message } = parseErrorBody(body);
+  const { code, message, captchaSiteKey } = parseErrorBody(body);
   const ra = Number.parseInt(res.headers.get("Retry-After") ?? "", 10);
   return {
     status: res.status,
     code,
     text: errorText(res.status, code, message),
     retryAfter: Number.isFinite(ra) ? ra : null,
+    captchaSiteKey,
   };
 }
