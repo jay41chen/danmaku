@@ -108,7 +108,7 @@
 
 ### M19 帳號安全
 
-- 跨分頁登出同步：細項見 W4b
+- [x] 跨分頁登出同步（2026-12-28）：細項見 W4b
 - [ ] 密碼外洩檢查：register 時查 HIBP Pwned Passwords API（取代 / 補強 W4-3 embed 的常見密碼清單）
   - k-anonymity：只送 SHA-1 前 5 碼，比對在本機做，原密碼與完整 hash 都不離開 server
   - 要決定外部服務慢 / 掛掉時 fail open（放行）還是 fail closed（擋下），並加 timeout
@@ -186,8 +186,10 @@
     - Token 存放（Step 10 定案）：access token 只放 memory；refresh token 放 `localStorage`（F5 / 重開頁面時打 `/refresh` 換新的）。防 XSS 靠源頭：彈幕一律純文字渲染（禁用 `dangerouslySetInnerHTML`）+ `index.html` 的 CSP meta；損害由 rotation + duplicate use 限制
     - 新增 `GET /me`（要登入）：F5 後取得目前 user
     - 上線檢查（2026-10-29 已驗證：replicas = 2，不同台的 A 發、B 收）：前端部署後在 Railway 開 replicas = 2，實測跨 instance（不需要 sticky session：WS 建立後固定在一台、廣播走 Redis、限流 / refresh 狀態在 Redis / Postgres）
-  - [ ] **→ M19** 跨分頁登出同步：refresh token 在 `localStorage`，同一個瀏覽器的分頁共用。A 分頁登出後，B 分頁的 access token 還在 memory（JWT stateless，server 撤不掉）→ B 還能發彈幕，最多到 B 下一次 refresh（約 55 分鐘）才發現 refresh token 不見而登出
-    - 方向：監聽 `window` 的 `storage` 事件（只有**其他**分頁改 `localStorage` 才會觸發），refresh token 被刪 → 本分頁 `clearAll()`（WS 跟著降回訪客）
+  - [x] **→ M19** 跨分頁登出同步（✅ 2026-12-28）：refresh token 在 `localStorage`，同一個瀏覽器的分頁共用。A 分頁登出後，B 分頁的 access token 還在 memory（JWT stateless，server 撤不掉）→ B 還能發彈幕，最多到 B 下一次 refresh（約 55 分鐘）才發現 refresh token 不見而登出
+    - 做法：登入時另存 `danmaku.userId`，其他分頁用 `storage` 事件監聽它：被刪 = 登出，變成別的 id = 換帳號，兩者都只清本分頁的 memory（WS 跟著降回訪客）。不監聽 refresh token：它每次 rotate 都會變，分不出換新和換人
+    - 只有 `logout()` 會刪 `danmaku.userId`；refresh 失敗的分頁只登出自己，也不刪其他分頁剛換好的 token
+    - Known issue（都很少見）：(1) A 登出時 B 的 `/refresh` 剛好在路上，server 若先處理 `/logout`，會把 B 的請求判成 duplicate use、登出該帳號所有裝置，要根治需要跨分頁鎖（Web Locks）；(2) 同樣的時機，B 的回應若比 `storage` 事件先處理，會把新 token 寫回去，重新整理又會登入
     - 也可用 `BroadcastChannel`；兩者都只在同一個瀏覽器內有效，跨裝置登出要靠 server（W4b「登出所有裝置」）
   - [ ] Refresh token 改 HttpOnly cookie：前端 `github.io`、後端 `railway.app` 是 cross-site → third-party cookie，Safari 預設擋。等有自訂網域（同 site）再改，同時處理 CSRF（`SameSite`）、CORS `Allow-Credentials`、WS `CheckOrigin`
   - WS `CheckOrigin` 目前全部放行：若改用 cookie 驗證，要依 `CORS_ORIGINS` 檢查 Origin，防 CSWSH（跨站 WebSocket 劫持）；token 放在 header / query 則不受影響
