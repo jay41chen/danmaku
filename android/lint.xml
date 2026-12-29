@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  讓 Android Studio 在 :domain 也顯示專案自己的 lint 規則：
+  Studio 只從 Android module 讀 build.gradle.kts 的 lintChecks，:domain 是純 Kotlin，要從這裡載入。
+  jar 不存在時 Studio 不會有紅線，剛 clone 或 clean 之後先跑 ./gradlew :lint:jar。
+  lintChecks 不能因此拿掉：Gradle 靠它先 build 這個 jar。
+-->
+<lint lintJars="lint/build/libs/lint.jar" />

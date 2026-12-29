@@ -1,5 +1,5 @@
 #!/bin/sh
-# 推送前檢查：依實際變動的範圍跑 server 測試 / client build。
+# 推送前檢查：依實際變動的範圍跑 server 測試 / client build / Android lint。
 # 跳過：git push --no-verify
 set -u
 
@@ -8,6 +8,7 @@ zero=0000000000000000000000000000000000000000
 
 server_changed=0
 client_changed=0
+android_changed=0
 any=0
 diff_head=0
 head_sha=$(git rev-parse HEAD 2>/dev/null || echo none)
@@ -21,28 +22,31 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		# 新分支或本地沒有遠端物件，無法 diff，保守視為都有變
 		server_changed=1
 		client_changed=1
+		android_changed=1
 		continue
 	fi
 	# diff 失敗一樣保守視為都有變；檔名含 " \ tab 時 git 會在路徑前加引號，所以 pattern 要接受
 	if ! files=$(git -c core.quotePath=false diff --no-renames --name-only "$remote_sha" "$local_sha"); then
 		server_changed=1
 		client_changed=1
+		android_changed=1
 		continue
 	fi
 	printf '%s\n' "$files" | grep -q '^"\{0,1\}server/' && server_changed=1
 	printf '%s\n' "$files" | grep -q '^"\{0,1\}client/' && client_changed=1
+	printf '%s\n' "$files" | grep -q '^"\{0,1\}android/' && android_changed=1
 done
 
 if [ "$any" -eq 0 ]; then
 	exit 0
 fi
-if [ "$server_changed" -eq 0 ] && [ "$client_changed" -eq 0 ]; then
-	echo "pre-push：server/ 與 client/ 都沒變動，略過檢查"
+if [ "$server_changed" -eq 0 ] && [ "$client_changed" -eq 0 ] && [ "$android_changed" -eq 0 ]; then
+	echo "pre-push：server/、client/、android/ 都沒變動，略過檢查"
 	exit 0
 fi
 
 # 測試跑在工作目錄 / HEAD 上；若與實際要推的內容不同，先警告（不擋）
-if [ -n "$(git status --porcelain -- server client)" ] || [ "$diff_head" -eq 1 ]; then
+if [ -n "$(git status --porcelain -- server client android)" ] || [ "$diff_head" -eq 1 ]; then
 	echo "pre-push 警告：測試跑在工作目錄 / HEAD 上，與實際要推送的內容不同" >&2
 fi
 
@@ -66,4 +70,9 @@ fi
 
 if [ "$client_changed" -eq 1 ]; then
 	(cd "$root/client" && npm run build) || fail "client npm run build"
+fi
+
+if [ "$android_changed" -eq 1 ]; then
+	# 架構規則在 :lint；用 lint 不用 lintDebug，後者會跳過純 Kotlin 的 :domain。unit test 留給 CI 跑
+	(cd "$root/android" && ./gradlew lint) || fail "android ./gradlew lint"
 fi
