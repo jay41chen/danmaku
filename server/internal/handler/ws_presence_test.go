@@ -93,6 +93,8 @@ type fakePresenceStore struct {
 	syncCtxs, countCtxs, rankCtxs       []context.Context
 	rankCalledAt                        time.Time
 	countDelay                          time.Duration // CountPresence 回傳前先等這麼久（或等到 ctx 結束）
+
+	onSync func(context.Context) // 設了就在 SyncPresence 裡（鎖外）呼叫
 }
 
 type fakeSync struct {
@@ -111,7 +113,11 @@ func (f *fakePresenceStore) SyncPresence(ctx context.Context, add, remove []mode
 	f.syncCtxs = append(f.syncCtxs, ctx)
 	err := f.syncErr
 	block := f.blockSync
+	onSync := f.onSync
 	f.mu.Unlock()
+	if onSync != nil {
+		onSync(ctx)
+	}
 	if block {
 		<-ctx.Done()
 		return ctx.Err()
@@ -532,7 +538,7 @@ func waitSignal(t *testing.T, c <-chan struct{}, what string) {
 	}
 }
 
-// run 的接線：wake = 只寫 diff、renew = 全量續期、count = 算人數並推播、ctx 取消 = return
+// run 的接線：wake = 只寫 diff、renew = 全量續期、count = 算人數並推播、ctx 取消 = 移除成員後 return
 func TestPresenceWorkerRunDispatches(t *testing.T) {
 	hub := newFakePresenceHub(eA)
 	store := newFakePresenceStore()
@@ -582,8 +588,9 @@ func TestPresenceWorkerRunDispatches(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("run did not return after ctx cancel")
 	}
-	// run 已 return：count tick 不該順便觸發 SyncPresence（仍是前面 3 次）
-	expectSyncCount(t, store, 3)
+	// 第 4 次是 return 前的移除；count tick 不該順便觸發 SyncPresence（否則會多一次，且移除的內容只剩 eA）
+	expectSyncCount(t, store, 4)
+	expectSync(t, store, 3, entrySet(), entrySet(eA, eB))
 }
 
 // count 成功：把這一輪的人數寫進排行（整份 counts）
@@ -731,4 +738,107 @@ func TestPresenceWorkerRankingTimesOutWithOwnDeadline(t *testing.T) {
 	if d := dl.Sub(store.rankingCalledAt()); d < presenceCallTimeout-100*time.Millisecond || d > presenceCallTimeout+100*time.Millisecond {
 		t.Errorf("ranking deadline = %v after call, want about %v", d, presenceCallTimeout)
 	}
+}
+
+// 在背景跑 run，回傳「取消並等它 return」
+func startRun(t *testing.T, w *presenceWorker) (wake chan struct{}, stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	wake = make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		w.run(ctx, wake, nil, nil)
+		close(done)
+	}()
+	return wake, func() {
+		t.Helper()
+		cancel()
+		waitSignal(t, done, "run to return")
+	}
+}
+
+// 關機：寫過的全部移除，就算快照裡還有（被強制關掉的連線可能還沒清掉）；移除用的 ctx 沒有被取消、而且有期限
+func TestPresenceWorkerLeavesOnDone(t *testing.T) {
+	hub := newFakePresenceHub(eA, eB, eC)
+	store := newFakePresenceStore()
+	w := newTestPresenceWorker(hub, store)
+	wake, stop := startRun(t, w)
+	sendOrFatal(t, wake, struct{}{}, "wake")
+	waitSignal(t, store.syncC, "sync after wake")
+
+	var ctxErrAtCall error
+	var hasDeadline bool
+	store.onSync = func(ctx context.Context) {
+		ctxErrAtCall = ctx.Err()
+		_, hasDeadline = ctx.Deadline()
+	}
+	stop()
+
+	expectSyncCount(t, store, 2)
+	expectSync(t, store, 1, entrySet(), entrySet(eA, eB, eC))
+	if ctxErrAtCall != nil || !hasDeadline {
+		t.Errorf("leave ctx: err = %v, hasDeadline = %v, want nil and true", ctxErrAtCall, hasDeadline)
+	}
+}
+
+// 沒寫過任何東西：不打 Redis
+func TestPresenceWorkerLeaveWithNothingWrittenNoCall(t *testing.T) {
+	store := newFakePresenceStore()
+	_, stop := startRun(t, newTestPresenceWorker(newFakePresenceHub(eA), store))
+
+	stop()
+
+	expectSyncCount(t, store, 0)
+}
+
+// 移除失敗只記 WARN，run 照樣 return
+func TestPresenceWorkerLeaveFailureLogsWarn(t *testing.T) {
+	store := newFakePresenceStore()
+	w, logs := newCapturePresenceWorker(newFakePresenceHub(eA), store)
+	w.sync(t.Context(), false)
+	store.setSyncErr(errors.New("redis down"))
+	_, stop := startRun(t, w)
+
+	stop()
+
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "presence leave failed") {
+		t.Errorf("log = %q, want a WARN \"presence leave failed\"", logs.String())
+	}
+}
+
+// 取消時正在進行的 sync 不能被中斷：讓它做完，它加的成員才會被接下來的移除涵蓋
+func TestPresenceWorkerCancelDoesNotAbortInFlightSync(t *testing.T) {
+	store := newFakePresenceStore()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var inFlightErr error
+	var once sync.Once
+	store.onSync = func(ctx context.Context) {
+		once.Do(func() {
+			close(entered)
+			<-release
+			inFlightErr = ctx.Err()
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wake := make(chan struct{})
+	done := make(chan struct{})
+	w := newTestPresenceWorker(newFakePresenceHub(eA), store)
+	go func() {
+		w.run(ctx, wake, nil, nil)
+		close(done)
+	}()
+
+	sendOrFatal(t, wake, struct{}{}, "wake")
+	waitSignal(t, entered, "sync to start")
+	cancel()
+	close(release)
+	waitSignal(t, done, "run to return")
+
+	if inFlightErr != nil {
+		t.Errorf("in-flight sync ctx err = %v, want nil", inFlightErr)
+	}
+	expectSyncCount(t, store, 2)
+	expectSync(t, store, 1, entrySet(), entrySet(eA))
 }

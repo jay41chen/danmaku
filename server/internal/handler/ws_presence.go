@@ -145,18 +145,35 @@ func (w *presenceWorker) count(ctx context.Context) {
 	}
 }
 
+// 關機時把這台 server 寫過的成員全部移除，不然要等 30 秒過期，期間人數是虛高的
+// 用整份 lastWritten、不跟 Hub 快照比：這台要走了，被強制關掉的連線可能還留在快照裡
+// 失敗只記 log：過期機制會兜底
+func (w *presenceWorker) leave(ctx context.Context) {
+	if len(w.lastWritten) == 0 {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, presenceCallTimeout)
+	defer cancel()
+	if err := w.store.SyncPresence(callCtx, nil, slices.Collect(maps.Keys(w.lastWritten))); err != nil {
+		w.logger.WarnContext(ctx, "presence leave failed", "error", err)
+	}
+}
+
+// ctx 取消 = 關機：移除成員後 return
 func (w *presenceWorker) run(ctx context.Context, wake <-chan struct{}, renew, count <-chan time.Time) {
+	// 取消只讓迴圈結束，不能中斷進行中的呼叫：寫到一半被取消的話，寫進去的成員不一定記在 lastWritten，就沒人移除
+	callCtx := context.WithoutCancel(ctx)
 	for {
 		select {
 		case <-ctx.Done():
-			// process 結束，直接收工
+			w.leave(callCtx)
 			return
 		case <-wake:
-			w.sync(ctx, false)
+			w.sync(callCtx, false)
 		case <-renew:
-			w.sync(ctx, true)
+			w.sync(callCtx, true)
 		case <-count:
-			w.count(ctx)
+			w.count(callCtx)
 		}
 	}
 }

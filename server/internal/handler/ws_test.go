@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -548,9 +549,8 @@ func TestWebsocketMessageExtendsDeadline(t *testing.T) {
 	drainInBackground(conn) // 讀掉 server 回的 pong envelope
 
 	waitGauge(t, promtest.WSConnectionsActive, base+1)
-	// 50ms 一則 = 20 則/秒，超過每條連線 5 則/秒的限流；
-	// 但 ReadLoop 是在限流判斷之前就延長 deadline，被丟掉的 frame 一樣算「活著」
-	for range 10 {
+	// 50ms 一則、共 rateLimit 則：總時間超過 pongWait，又不超過每條連線的限流
+	for range rateLimit {
 		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"ping"}`)); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -868,6 +868,110 @@ func waitForLeftRooms(t *testing.T, redis *fakeRedis, timeout time.Duration) []s
 		time.Sleep(5 * time.Millisecond)
 	}
 	return redis.leftRooms()
+}
+
+// slog 會從多個 goroutine 寫，test 也在讀
+type syncBuffer struct {
+	mu sync.Mutex
+	sb strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sb.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sb.String()
+}
+
+// 視窗內剛好 rateLimit 個：每個都有回覆，連線保持開著
+func TestWebsocketFramesWithinLimitAreAllAnswered(t *testing.T) {
+	_, url := newRoomTestServer(t, &fakeRedis{}, &wsFakeDB{})
+	conn := dialWS(t, url)
+
+	for range rateLimit {
+		sendFrame(t, conn, `{"type":"ping"}`)
+	}
+	for range rateLimit {
+		if f := readFrame(t, conn, 2*time.Second); f.Type != wsTypePong {
+			t.Fatalf("frame = %s, want pong", f.Type)
+		}
+	}
+	// 沒被關：讀到的是逾時、不是 close
+	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	var netErr net.Error
+	if _, data, err := conn.ReadMessage(); !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("read = %q, %v, want timeout (connection still open)", data, err)
+	}
+}
+
+// 超過限流的第一個 frame 就關連線（1008），之後的 frame 不處理、只記一次 WARN；清理照常（移出 Hub、LeaveRoom）
+func TestWebsocketFrameFloodClosesConnection(t *testing.T) {
+	logs := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	redis := &fakeRedis{}
+	h, url := newRoomTestServer(t, redis, &wsFakeDB{rooms: map[string]bool{"abcDEF12345": true}})
+	conn := dialWS(t, url)
+	joinRoom(t, conn, "abcDEF12345") // 視窗內第 1 個
+
+	for range 200 {
+		// 第 6 個之後 server 就在關了，寫失敗沒關係，結果看讀到什麼
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"ping"}`)); err != nil {
+			break
+		}
+	}
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	pongs := 0
+	var readErr error
+	for readErr == nil {
+		var data []byte
+		if _, data, readErr = conn.ReadMessage(); readErr == nil && strings.Contains(string(data), wsTypePong) {
+			pongs++
+		}
+	}
+	var ce *websocket.CloseError
+	if !errors.As(readErr, &ce) || ce.Code != websocket.ClosePolicyViolation || ce.Text != "too many messages" {
+		t.Fatalf("read err = %v, want close 1008 \"too many messages\"", readErr)
+	}
+	if pongs > rateLimit-1 {
+		t.Errorf("pongs = %d, want <= %d (nothing over the limit is processed)", pongs, rateLimit-1)
+	}
+
+	if got := waitForLeftRooms(t, redis, 3*time.Second); len(got) != 1 || got[0] != "abcDEF12345" {
+		t.Errorf("LeaveRoom calls = %v, want [abcDEF12345]", got)
+	}
+	if n := len(h.hub.PresenceSnapshot()); n != 0 {
+		t.Errorf("connections in rooms = %d, want 0", n)
+	}
+	if got := logs.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "too many msgs") {
+		t.Errorf("WARN logs = %q, want exactly one \"too many msgs\"", got)
+	}
+}
+
+// 超過限流後一直送 pong 也不能讓連線多活：拒絕的等待時間是總上限
+func TestWebsocketFloodWithPongsIsStillClosed(t *testing.T) {
+	redis := &fakeRedis{}
+	_, url := newRoomTestServer(t, redis, &wsFakeDB{rooms: map[string]bool{"abcDEF12345": true}})
+	conn := dialWS(t, url)
+	joinRoom(t, conn, "abcDEF12345")
+	for range rateLimit {
+		sendFrame(t, conn, `{"type":"ping"}`)
+	}
+	// 不讀，所以不會回 close frame；只送 pong
+	deadline := time.Now().Add(4 * time.Second)
+	for len(redis.leftRooms()) == 0 && time.Now().Before(deadline) {
+		_ = conn.WriteControl(websocket.PongMessage, nil, time.Now().Add(time.Second))
+		time.Sleep(100 * time.Millisecond)
+	}
+	if got := redis.leftRooms(); len(got) != 1 {
+		t.Fatalf("LeaveRoom calls = %v, want the connection closed within about 2s", got)
+	}
 }
 
 // ---- user_hidden ----

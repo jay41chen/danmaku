@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/jay41chen/danmaku/server/internal/ws"
 )
 
@@ -22,11 +23,14 @@ func newWsSession(h *WebsocketHandler, client *ws.Client) *wsSession {
 
 // 收到一個 frame：先過限流，再分派
 func (s *wsSession) onMessage(ctx context.Context, msg []byte) {
-	// WS 收到的 frame（auth / ping / 其他）每條連線每秒最多 rateLimit 個，超過的直接丟掉（不驗、不查、不回）
+	// WS 收到的 frame（auth / ping / 其他）每條連線每秒最多 rateLimit 個，超過就關掉這條連線（不驗、不查、不回）
+	// 不只丟掉 frame：狂送的連線每個 frame 都記一行 log 的話，幾條連線就能寫爆硬碟
 	// 跟 POST /rooms/{public_id}/messages 的限流無關：WS 連線不用登入就能連，任何人都能送 frame 逼 server 做事
 	// （每個 frame 都要拿 Hub 的鎖回應；用自己合法 token 狂送 auth 還會每次查 DB）
 	if !s.limiter.allow(time.Now()) {
 		s.h.logger.WarnContext(ctx, "too many msgs sent", "limit", rateLimit)
+		// 這裡跑在讀取迴圈上，Reject 可以自己讀；關掉之後下一次 ReadMessage 就失敗，不會再處理任何 frame
+		s.client.Reject(ctx, websocket.ClosePolicyViolation, "too many messages")
 		return
 	}
 
@@ -146,7 +150,7 @@ func newFrameRateLimiter() *frameRateLimiter {
 	return &frameRateLimiter{windowStart: time.Now()}
 }
 
-// 回傳 false = 這個 frame 超過限流，要丟掉
+// 回傳 false = 這個 frame 超過限流
 func (l *frameRateLimiter) allow(now time.Time) bool {
 	if now.Sub(l.windowStart) > time.Second {
 		l.msgCount = 0

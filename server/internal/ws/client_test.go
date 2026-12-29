@@ -323,3 +323,49 @@ func TestCloseAllForceClosesUnresponsiveClient(t *testing.T) {
 		t.Errorf("cleaned up = %+v, want the unresponsive client in room a", cc)
 	}
 }
+
+// PingLoop / WriteLoop 在跑的時候 Reject：close frame 送出後它們寫入會失敗，但不能因此關連線，
+// 要留給 Reject 等 client 回覆（搶著關的話 client 可能收到 RST、讀不到 close code）
+func TestRejectWithLoopsRunningWaitsForClientReply(t *testing.T) {
+	const clientReadsAfter = 300 * time.Millisecond
+	took := make(chan time.Duration, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		client := NewClient(conn, 20*time.Millisecond, time.Minute)
+		defer client.Close()
+		go client.HandlePingLoop(r.Context())
+		go client.HandleWriteLoop(r.Context())
+		go func() {
+			time.Sleep(50 * time.Millisecond) // close frame 送出之後才排進來的 frame
+			client.Enqueue([]byte("late"))
+		}()
+		start := time.Now()
+		client.Reject(r.Context(), websocket.ClosePolicyViolation, "no")
+		took <- time.Since(start)
+	}))
+	defer srv.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	time.Sleep(clientReadsAfter) // 還沒讀 = 還沒回 close frame
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err = conn.ReadMessage()
+	var ce *websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.ClosePolicyViolation {
+		t.Errorf("read err = %v, want close 1008", err)
+	}
+	select {
+	case d := <-took:
+		if d < clientReadsAfter-50*time.Millisecond {
+			t.Errorf("Reject returned after %v, want it to wait for the client's close reply (~%v)", d, clientReadsAfter)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Reject did not return")
+	}
+}

@@ -22,7 +22,7 @@ func NewDBStore(ctx context.Context, urlString string) (*DBStore, error) {
 		return nil, err
 	}
 	// pgxpool.New 不會真的連線，沒有這步的話 DB 連不上要到第一個 query 才發現；
-	// 目前 RunMigration 先跑，會先擋下這種情況，但之後 migration 若拆成獨立的部署步驟就會漏掉（同 Redis 啟動時的 Ping）
+	// 目前啟動時的 CheckConnection 和 RunMigration 先跑，會先擋下這種情況，但之後這兩步若拿掉或拆成獨立的部署步驟就會漏掉（同 Redis 啟動時的 Ping）
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := pool.Ping(pingCtx); err != nil {

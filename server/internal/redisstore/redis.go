@@ -2,7 +2,6 @@ package redisstore
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -48,9 +47,7 @@ const (
 // （backgroundCommandTimeout = defaultReadTimeout 1s），在第一次嘗試逾時的同時到期，所以不會重送（URL 把 read_timeout 設得更小時除外）
 // PubSub 的 Receive 沒有 socket 逾時（timeout 0、ctx 是 TODO），不受 ReadTimeout 影響；
 // 健康檢查的 ping 只寫不讀，寫入期限 = min(5s 的 ping ctx, WriteTimeout = 現在的 1s)；重連用新的 dial 設定（1s、只撥一次）
-// DialerRetries=1 也降低了啟動時對「Redis 還沒好」的容忍：Redis 拒絕連線時，啟動的 Ping（cmd/server/main.go initRedis）
-// 4 次嘗試在幾百 ms 內全部失敗、process 直接退出，原本約有 2 秒的緩衝；有 Redis healthcheck / depends_on 的環境不受影響
-// 要不要讓啟動等 Redis 暫緩，留到部署時決定
+// DialerRetries=1 讓啟動的 Ping 在 Redis 拒絕連線時幾百 ms 就失敗；「等 Redis 起來」由呼叫端重試（cmd/server/wait.go connectRedis）
 func applyClientDefaults(opt *redis.Options) {
 	if opt.ReadTimeout == 0 {
 		opt.ReadTimeout = defaultReadTimeout
@@ -64,15 +61,31 @@ func applyClientDefaults(opt *redis.Options) {
 	}
 }
 
+// NewRedisStore 的選項：不傳就是預設
+type StoreOption func(*storeOptions)
+
+type storeOptions struct {
+	pingCtx context.Context
+}
+
+// 只給啟動時那次 Ping 用的 ctx（期限）：傳給 NewRedisStore 的 ctx 是背景 goroutine 的生命週期，不能拿它設期限
+func WithPingContext(ctx context.Context) StoreOption {
+	return func(o *storeOptions) { o.pingCtx = ctx }
+}
+
 // constuctor
-func NewRedisStore(ctx context.Context, address string) (*RedisStore, error) {
+func NewRedisStore(ctx context.Context, address string, opts ...StoreOption) (*RedisStore, error) {
+	options := storeOptions{pingCtx: ctx}
+	for _, opt := range opts {
+		opt(&options)
+	}
 	logger := slog.Default().With("component", "redis")
 
 	option, err := redis.ParseURL(address)
 	if err != nil {
 		// 不 fallback 成 Options{Addr: address}：URL 寫錯時整串（含密碼）會變成連線位址，被印進 log
 		// ParseURL 自己的錯誤訊息也會帶出 URL，所以回固定訊息
-		return nil, errors.New("invalid redis url: want redis:// or rediss://[[user]:password@]host[:port][/db-number], special characters in password must be percent-encoded")
+		return nil, errInvalidURL
 	}
 
 	// ctx 的期限要能套到 socket 讀寫上，否則 Redis 不回應（封包被丟）時，一般指令會等 read timeout（go-redis 預設 5 秒；我們改成 1 秒，見 applyClientDefaults）再重試
@@ -87,7 +100,9 @@ func NewRedisStore(ctx context.Context, address string) (*RedisStore, error) {
 	// 要在 Ping 之前掛：第一條連線的指令也要量到
 	client.AddHook(metricsHook{})
 
-	if err := client.Ping(ctx).Err(); err != nil {
+	if err := client.Ping(options.pingCtx).Err(); err != nil {
+		// 呼叫端會重試，不關的話每次都留下一個連線池
+		client.Close()
 		return nil, err
 	}
 	logger.Info("connected")

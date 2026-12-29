@@ -56,9 +56,10 @@ type wsPubSub interface {
 	LeaveRoom(ctx context.Context, roomID string)      // 委派給 roomSubscriptions.Leave
 }
 
-// 這個檔案裡的 3 種 context：
+// 這個檔案裡的幾種 context：
 //
 //	StartBroadcast        → context.Background()  process 生命週期，跟任何 request 無關
+//	StartPresence         → main 給的 ctx          關機時取消
 //	HandleWebsocket       → r.Context()           這條 WS 連線的生命週期，帶 request_id
 //	  ├ PingLoop / WriteLoop（ws.Client）→ 沿用上層 ctx（只拿來記 log）
 //	  └ listenConnection（ReadLoop）/ hub.Unregister → 沿用上層 ctx
@@ -150,6 +151,8 @@ func NewWebsocketHandler(redis wsPubSub, rooms wsRoomUseCase, users wsUserUseCas
 //   - Hub.enqueueLocked（透過 client.Close）：outbox 滿了（慢 client，廣播或回覆都可能觸發）
 //   - Hub.CloseAll（關機）：等不到 client 回 close frame、ctx 到期時強制 Close
 //
+// 例外是超過 frame 限流：讀取迴圈自己呼叫 client.Reject 關連線，清理照上面的路徑走
+//
 // 鎖規則見 ws.Hub：Hub 底下絕不做 I/O —— JoinRoom / LeaveRoom（Redis）、DB 都在 Hub 外做完，再呼叫 Hub 更新狀態、排 frame
 // Register 成功後、在 listenConnection 之前 return 會跳過 Unregister → Hub 裡留一筆，不要這樣寫
 func (h *WebsocketHandler) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
@@ -189,7 +192,7 @@ func (h *WebsocketHandler) HandleWebsocket(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 3. 建 Client，登記關閉：不管從哪裡 return 都要關，close(done) 讓 PingLoop、WriteLoop 結束，再關 conn
-	// 已經被別人 Close 過（被踢、寫入失敗、關機強制關）也沒關係，Close 可以重複呼叫；連線數超過上限時 Reject 自己會關，這裡是第二次
+	// 已經被別人 Close 過（被踢、寫入失敗、關機強制關）也沒關係，Close 可以重複呼叫；連線數超過上限、frame 超過每秒限流時 Reject 自己會關，這裡是第二次
 	client := ws.NewClient(conn, h.pingPeriod, h.pongWait)
 	defer client.Close()
 
@@ -354,14 +357,14 @@ func (h *WebsocketHandler) StartBroadcast() {
 	})
 }
 
-func (h *WebsocketHandler) StartPresence(store wsPresence) {
-	// Presence也是Server level的任務，所以一樣用context.Background()
+// 會一直卡住到 ctx 取消；return 前會把這台 server 寫進 Redis 的成員移除
+func (h *WebsocketHandler) StartPresence(ctx context.Context, store wsPresence) {
 	renew := time.NewTicker(10 * time.Second)
 	defer renew.Stop()
 	count := time.NewTicker(5 * time.Second)
 	defer count.Stop()
 	worker := newPresenceWorker(h.hub, store, h.logger)
-	worker.run(context.Background(), h.hub.PresenceChanged(), renew.C, count.C)
+	worker.run(ctx, h.hub.PresenceChanged(), renew.C, count.C)
 }
 
 // 關機時呼叫：通知所有 WS 連線 server 要下線（server.Shutdown 不會處理 hijack 過的連線，要另外通知）

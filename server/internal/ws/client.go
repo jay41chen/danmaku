@@ -4,6 +4,7 @@ package ws
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"runtime/debug"
 	"sync"
@@ -59,7 +60,7 @@ func NewClient(conn *websocket.Conn, pingPeriod, pongWait time.Duration) *Client
 
 // 讀取迴圈：先設定 keepalive，再一直 ReadMessage 直到失敗，失敗就 return（清理由呼叫端在 return 後做）
 // 每收到一個 frame 都延長 read deadline（收到任何訊息都代表 client 還活著），再交給 onMessage
-// 限流不在這裡：由呼叫端包在 onMessage 裡（被丟掉的 frame 一樣算「活著」）
+// 限流不在這裡：由呼叫端包在 onMessage 裡
 func (c *Client) ReadLoop(ctx context.Context, onMessage func(msg []byte)) {
 	// 連線成功，設定每次發送的上限
 	c.conn.SetReadLimit(maxMessageBytes)
@@ -127,19 +128,19 @@ func (c *Client) handleLoop(ctx context.Context, name string, loop func(context.
 // HandlePingLoop 定期對這條連線送 WebSocket ping，用來發現已經斷掉的連線：
 // client 要在 pongWait 內回 pong，否則讀取逾時、ReadLoop return，連線被清掉。
 //
-// 會一直卡住，直到連線被 Close 或送 ping 失敗才 return，所以呼叫端要自己開 goroutine：
+// 會一直卡住，直到連線被 Close 或送 ping 失敗（ErrCloseSent 除外）才 return，所以呼叫端要自己開 goroutine：
 //
 //	go client.HandlePingLoop(ctx)
 //
 // 每條連線在 Hub.Register 成功後呼叫一次（跟 HandleWriteLoop 一起）。
 // 要停止就呼叫 Close；ctx 只拿來記 log，取消 ctx 不會讓它結束。
-// 送 ping 失敗時會自己 Close 連線；內部 panic 也只會 Close 這條連線並記 error log，不會讓 process 掛掉。
+// 送 ping 失敗時會自己 Close 連線（ErrCloseSent 除外：close frame 已經送出，忽略）；內部 panic 也只會 Close 這條連線並記 error log，不會讓 process 掛掉。
 func (c *Client) HandlePingLoop(ctx context.Context) {
 	c.handleLoop(ctx, "PingLoop", c.pingLoop)
 }
 
 // 實作細節：每 pingPeriod 送一次 ping（WriteControl 可以跟 writeLoop 並行，不用經過 outbox）
-// 結束條件：done 被 close，或送 ping 失敗（失敗時先看 done，分辨是不是別人先關的）
+// 結束條件：done 被 close，或送 ping 失敗（ErrCloseSent 除外）（失敗時先看 done，分辨是不是別人先關的）
 func (c *Client) pingLoop(ctx context.Context) {
 	ticker := time.NewTicker(c.pingPeriod)
 	defer ticker.Stop()
@@ -152,6 +153,10 @@ func (c *Client) pingLoop(ctx context.Context) {
 			// 送ping
 			deadline := time.Now().Add(writeWait)
 			if err := c.conn.WriteControl(websocket.PingMessage, nil, deadline); err != nil {
+				// close frame 已經送出、正在等對方回覆：關連線是送的那一方的事，這裡關掉的話對方可能收不到 close code
+				if errors.Is(err, websocket.ErrCloseSent) {
+					continue
+				}
 				// 送失敗先看 done（跟 WriteLoop 同一個模式）
 				select {
 				case <-c.done:
@@ -175,19 +180,19 @@ func (c *Client) pingLoop(ctx context.Context) {
 // HandleWriteLoop 把排進這條連線 outbox 的 frame 依序寫給 client。
 // Hub 的 Send / Broadcast 只負責排進 outbox，真正送出去靠它；沒有啟動的話 frame 永遠送不出去，outbox 滿了連線會被踢。
 //
-// 會一直卡住，直到連線被 Close 或寫入失敗才 return，所以呼叫端要自己開 goroutine：
+// 會一直卡住，直到連線被 Close 或寫入失敗（ErrCloseSent 除外）才 return，所以呼叫端要自己開 goroutine：
 //
 //	go client.HandleWriteLoop(ctx)
 //
 // 每條連線在 Hub.Register 成功後呼叫一次，而且只能一次：同一條 WebSocket 連線同時只能有一個 writer。
 // 要停止就呼叫 Close；ctx 只拿來記 log，取消 ctx 不會讓它結束。
-// 寫入失敗時會自己 Close 連線；內部 panic 也只會 Close 這條連線並記 error log，不會讓 process 掛掉。
+// 寫入失敗時會自己 Close 連線（ErrCloseSent 除外：close frame 已經送出，忽略）；內部 panic 也只會 Close 這條連線並記 error log，不會讓 process 掛掉。
 func (c *Client) HandleWriteLoop(ctx context.Context) {
 	c.handleLoop(ctx, "WriteLoop", c.writeLoop)
 }
 
 // 實作細節：每條連線一個，唯一會把資料 frame 寫進 conn 的 goroutine
-// 結束條件：done 被 close（有人呼叫 Close），或寫入失敗
+// 結束條件：done 被 close（有人呼叫 Close），或寫入失敗（ErrCloseSent 除外）
 // 失敗時只 Close 叫醒讀取迴圈，不自己 Unregister（清理 owner 是讀取迴圈）
 // 寫入失敗時先看 done：已經 close = 別人先關的（被踢、正常斷線），失敗是預期中的 → 不 log
 // 這要靠 Close 先 close(done) 再關 conn：conn 一關寫入就失敗，那時 done 必須已經 close
@@ -201,6 +206,10 @@ func (c *Client) writeLoop(ctx context.Context) {
 			// 收到send過來的訊息，寫入msg
 			err := c.writeRaw(msg)
 			if err != nil {
+				// 同 pingLoop：close frame 之後排進來的 frame 直接丟掉，不能搶著關連線
+				if errors.Is(err, websocket.ErrCloseSent) {
+					continue
+				}
 				// 沒辦法預測writeRaw會花多少時間，所以還是要判斷client的狀況
 				select {
 				case <-c.done:
@@ -253,8 +262,9 @@ func (c *Client) Close() {
 	})
 }
 
-// 拒絕一條沒有進 Hub 的連線（連線數超過上限）：送帶 code / reason 的 close frame，等 client 回 close frame 再關，最多 rejectWait
-// 只能在 PingLoop / WriteLoop 啟動前呼叫；會卡住到連線關掉
+// 拒絕一條連線（連線數超過上限、frame 超過限流）：送帶 code / reason 的 close frame，等 client 回 close frame 再關，最多 rejectWait
+// 會自己讀 conn，所以只能在負責讀的 goroutine 上呼叫（ReadLoop 開始前，或在它的 onMessage 裡）；會卡住到連線關掉
+// PingLoop / WriteLoop 在跑也可以：WriteControl 能和其他寫入並行，兩個 loop 看到 ErrCloseSent 不會關連線
 //
 // 送完不能馬上關：client 在 onopen 就會送 auth / join，socket 裡還有沒讀的資料時 close，
 // kernel 會送 RST 而不是 FIN（實測 nginx 會記 "Connection reset by peer"）
@@ -266,6 +276,8 @@ func (c *Client) Reject(ctx context.Context, code int, reason string) {
 	defer c.Close()
 
 	c.conn.SetReadLimit(maxMessageBytes)
+	// ReadLoop 掛的 pong handler 會延長 read deadline，client 一直送 pong 就能永遠佔著
+	c.conn.SetPongHandler(func(string) error { return nil })
 	deadline, _ := ctx.Deadline()
 	if err := c.conn.SetReadDeadline(deadline); err != nil {
 		c.logger.WarnContext(ctx, "set read deadline failed", "error", err)

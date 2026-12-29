@@ -36,10 +36,22 @@ const accessTokenTTL = time.Hour
 // 多久清一次 per-IP 限流裡已經補滿的 bucket
 const ipLimiterSweepInterval = time.Minute
 
+// 讀一個 request（header + body）的上限：body 只送一半的連線不能一直佔著，關機時會卡住整個排空
+const publicReadTimeout = 5 * time.Second
+
+// keep-alive 連線閒置多久才關：不設的話會沿用 ReadTimeout
+const publicIdleTimeout = 120 * time.Second
+
 // 不讓只送一半 header 的連線一直佔著 metrics listener
 const metricsReadHeaderTimeout = 5 * time.Second
 
-// 關機時最後一次 metrics 推送最多等多久：接收端沒回應時不能把整個關機時間吃掉；關 WS 連線也要留這麼多時間給它
+// 整個關機流程的時間上限
+const shutdownTimeout = 10 * time.Second
+
+// 關機時移除 Redis 裡在線成員最多等多久；排空 request 和關 WS 連線要留這麼多時間給它
+const presenceStopTimeout = 1 * time.Second
+
+// 關機時最後一次 metrics 推送最多等多久：接收端沒回應時不能把整個關機時間吃掉；排空 request 和關 WS 連線也要留這麼多時間給它
 const metricsPushStopTimeout = 3 * time.Second
 
 // logger 在讀 config 之前就要建好（config 錯誤本身也要能 log），所以 level 用 LevelVar：
@@ -86,11 +98,11 @@ func main() {
 	// - Broadcast 用 Escalate（第一次 panic 就讓 process 掛掉）：不能重啟。watchdog 重建 PubSub 時是先換新的、再關舊的，
 	//   consumer 還在消化舊 channel 時 panic 的話，重啟後會直接讀新的，舊的剩下的訊息丟掉、resetAfterRebuild 也不會跑
 	//   → 所有房間以為還訂閱著、新的 PubSub 卻只訂了心跳，整台 server 靜靜收不到訊息
-	// - Presence 用 Restart：每 10 秒整份重新同步，狀態在 Hub 和 Redis。代價：重啟會重建 presence worker，
+	// - Presence 用 Restart（在 startPresence 裡）：每 10 秒整份重新同步，狀態在 Hub 和 Redis。代價：重啟會重建 presence worker，
 	//   它記錄「這台 server 寫過哪些人」的 lastWritten 從空的開始，重啟前寫進去、之後已離線的成員不會被主動移除，
 	//   要等它們的 entry 過期（約 30 秒）才會消失
 	go supervise.Escalate(context.Background(), slog.Default(), "broadcast", func(context.Context) { wsHandler.StartBroadcast() })
-	go supervise.Restart(context.Background(), slog.Default(), "presence", func(context.Context) { wsHandler.StartPresence(redis) })
+	stopPresence := startPresence(func(ctx context.Context) { wsHandler.StartPresence(ctx, redis) })
 	startCleanupJobs(context.Background(), slog.Default(), db)
 
 	// 每 IP 的 request 上限放在 process 記憶體、不放 Redis：要保護的是這個 process，放 Redis 的話每個 request 都要多一次來回
@@ -102,7 +114,26 @@ func main() {
 
 	stopMetricsPush := initMetricsPush(cfg.MetricsPushEndpoint)
 
-	startServer(mux, cfg.Port, cfg.MetricsPort, cfg.CORSOrigins, cfg.ClientIPHeader, ipLimiter, wsHandler.CloseAll, stopMetricsPush)
+	startServer(mux, cfg.Port, cfg.MetricsPort, cfg.CORSOrigins, cfg.ClientIPHeader, ipLimiter, wsHandler.CloseAll, stopPresence, stopMetricsPush)
+}
+
+// 在背景跑 presence worker；回傳的 stop 取消它並等它收完尾（移除 Redis 裡的成員），或等到 ctx 到期
+func startPresence(run func(context.Context)) (stop func(context.Context) error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		supervise.Restart(ctx, slog.Default(), "presence", run)
+	}()
+	return func(stopCtx context.Context) error {
+		cancel()
+		select {
+		case <-done:
+			return nil
+		case <-stopCtx.Done():
+			return stopCtx.Err()
+		}
+	}
 }
 
 type captchaVerifier interface {
@@ -236,6 +267,14 @@ func initApp() {
 }
 
 func initDatabase(dbURL string) *pgstore.DBStore {
+	// 先等 DB 收得下連線；migration 本身不重試
+	err := waitForDependency("postgres", startupWait, func(ctx context.Context) error {
+		return pgstore.CheckConnection(ctx, dbURL)
+	}, pgstore.IsPermanentConnectError)
+	if err != nil {
+		slog.Error("db not reachable", "error", err)
+		os.Exit(1)
+	}
 	// 這邊隱含了semantic上的順序，先準備好schema再建立DB
 	if err := pgstore.RunMigration(dbURL); err != nil {
 		slog.Error("db migration failed", "error", err)
@@ -252,7 +291,7 @@ func initDatabase(dbURL string) *pgstore.DBStore {
 }
 
 func initRedis(redisURL string) *redisstore.RedisStore {
-	redisStore, err := redisstore.NewRedisStore(context.Background(), redisURL)
+	redisStore, err := connectRedis(context.Background(), redisURL, startupWait)
 	if err != nil {
 		slog.Error("redis init failed", "error", err)
 		os.Exit(1)
@@ -446,15 +485,22 @@ func listenInBackground(server *http.Server, name, port string) {
 	}()
 }
 
+// 公開 API 的 server
+func newPublicServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:        addr,
+		Handler:     h,
+		ReadTimeout: publicReadTimeout,
+		IdleTimeout: publicIdleTimeout,
+		ErrorLog:    serverErrorLog("http_server"),
+	}
+}
+
 // origins 已經由 config.Load 用 middleware.ParseOrigins 解析、檢查過
-func startServer(mux *http.ServeMux, port, metricsPort string, origins []string, trustedHeaderKey string, ipLimiter *ratelimit.IPLimiter, onClose func(context.Context), stopMetricsPush func(context.Context) error) {
+func startServer(mux *http.ServeMux, port, metricsPort string, origins []string, trustedHeaderKey string, ipLimiter *ratelimit.IPLimiter, closeConns func(context.Context), stopPresence, stopMetricsPush func(context.Context) error) {
 
 	// 建立SERVER
-	server := http.Server{
-		Addr:     ":" + port,
-		Handler:  serviceHandler(mux, origins, trustedHeaderKey, ipLimiter),
-		ErrorLog: serverErrorLog("http_server"),
-	}
+	server := newPublicServer(":"+port, serviceHandler(mux, origins, trustedHeaderKey, ipLimiter))
 	metricsServer := http.Server{
 		Addr:              ":" + metricsPort,
 		Handler:           newMetricsMux(),
@@ -467,47 +513,80 @@ func startServer(mux *http.ServeMux, port, metricsPort string, origins []string,
 	defer stop()
 
 	// for receive application service ex: api/ws request
-	listenInBackground(&server, "server", port)
+	listenInBackground(server, "server", port)
 	listenInBackground(&metricsServer, "metrics server", metricsPort)
 	// main rountine suspend untill receive ctxDone,
 	<-ctx.Done()
 	slog.Info("shutting down server")
 
-	// 給 10 秒讓正在處理的 request 完成
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-
-	// server.Shutdown => graceful shutdown,
-	// 會關閉tcp連線，等現有連線處理完或是timeout
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		slog.Error("shutdown failed", "error", err)
-		os.Exit(1)
-	}
 	// 傳 shutdownCtx 不傳 ctx：
 	// ctx 收到 signal 時就已經取消了，之後要用 ctx 控制等待時間的話會一進去就放棄
-	closeConnsThenPushMetrics(shutdownCtx, onClose, stopMetricsPush)
-	// 最後才關：上面排空 request、關 WS 的期間還要能 scrape 到
-	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
-		slog.Error("metrics server shutdown failed", "error", err)
+	err := runShutdown(shutdownCtx, shutdownSteps{
+		// server.Shutdown => graceful shutdown,
+		// 會關閉tcp連線，等現有連線處理完或是timeout
+		drainRequests:     server.Shutdown,
+		cutRequests:       server.Close,
+		closeConns:        closeConns,
+		stopPresence:      stopPresence,
+		stopMetricsPush:   stopMetricsPush,
+		stopMetricsServer: metricsServer.Shutdown,
+	})
+	if err != nil {
+		os.Exit(1)
 	}
 	slog.Info("server stopped gracefully")
 }
 
-// 關連線、再做最後一次 metrics 推送。shutdownCtx 必須有期限
-// onClose 的期限提早 metricsPushStopTimeout：不回 close frame 的 client 會讓它等到期限為止，不預留的話推送拿到的是已到期的 ctx
-// 沒開推送時一樣提早，不為此分兩條路
-func closeConnsThenPushMetrics(shutdownCtx context.Context, onClose func(context.Context), stopMetricsPush func(context.Context) error) {
+// 關機的每一步；欄位化是為了讓 test 不用送 signal 就能驗順序和期限
+type shutdownSteps struct {
+	drainRequests     func(context.Context) error // 停止收新連線、等處理中的 request
+	cutRequests       func() error                // 排空失敗時直接切掉剩下的
+	closeConns        func(context.Context)       // 關 WS 連線（server.Shutdown 不管 hijack 過的連線）
+	stopPresence      func(context.Context) error
+	stopMetricsPush   func(context.Context) error
+	stopMetricsServer func(context.Context) error
+}
+
+// 依序關機。shutdownCtx 必須有期限。回傳排空 request 的錯誤；就算失敗，後面的步驟照做
+// 排空和關 WS 共用的期限提早 presenceStopTimeout + metricsPushStopTimeout：
+// 卡住的 request、不回 close frame 的 client 都會等到期限為止，不預留的話後面的步驟拿到的是已到期的 ctx
+func runShutdown(shutdownCtx context.Context, steps shutdownSteps) error {
 	deadline, _ := shutdownCtx.Deadline()
-	closeCtx, cancelClose := context.WithDeadline(shutdownCtx, deadline.Add(-metricsPushStopTimeout))
-	defer cancelClose()
-	onClose(closeCtx)
-	// 排在 onClose 後面：最後一次推送要包含排空期間的數字
+	connsCtx, cancelConns := context.WithDeadline(shutdownCtx, deadline.Add(-presenceStopTimeout-metricsPushStopTimeout))
+	defer cancelConns()
+
+	// 排空 request 把共用的時間用完時，WS client 會直接被切斷、收不到 1001，重連就好
+	drainErr := steps.drainRequests(connsCtx)
+	if drainErr != nil {
+		slog.Error("shutdown failed", "error", drainErr)
+		if err := steps.cutRequests(); err != nil {
+			slog.Warn("server close failed", "error", err)
+		}
+	}
+	steps.closeConns(connsCtx)
+
+	// 排在 closeConns 後面：連線還開著時移除成員，下一次同步又會寫回去
+	presenceCtx, cancelPresence := context.WithTimeout(shutdownCtx, presenceStopTimeout)
+	defer cancelPresence()
+	if err := steps.stopPresence(presenceCtx); err != nil {
+		// 沒移除到的成員 30 秒後會過期，不算關機失敗
+		slog.Warn("presence stop failed", "error", err)
+	}
+
+	// 排在最後面：最後一次推送要包含排空期間的數字
 	pushCtx, cancelPush := context.WithTimeout(shutdownCtx, metricsPushStopTimeout)
 	defer cancelPush()
-	if err := stopMetricsPush(pushCtx); err != nil {
+	if err := steps.stopMetricsPush(pushCtx); err != nil {
 		// 少一次推送不算關機失敗，不改 exit code
 		slog.Warn("metrics push stop failed", "error", err)
 	}
+	// 最後才關：上面排空 request、關 WS 的期間還要能 scrape 到
+	if err := steps.stopMetricsServer(shutdownCtx); err != nil {
+		slog.Error("metrics server shutdown failed", "error", err)
+	}
+	return drainErr
 }
 
 // 啟動背景清理 job：狀態全在 DB，可以安全重啟（supervise.Restart）；每台 server 都跑，同時 DELETE 同樣的列是安全的
