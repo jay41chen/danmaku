@@ -1,6 +1,6 @@
 # 0042 — A request the client abandoned is recorded as 499 with an INFO log, and the rate limiter does not count it as a limiter error
 
-**Status**: Accepted (2026-12-22).
+**Status**: Accepted (2026-12-22). Amended 2026-12-29: the popular-rooms list follows the same rule.
 
 ## Context
 
@@ -30,7 +30,6 @@ Redis looked broken. For fail-closed rules (login, register) it also turned into
 | Message post | If the burst check returns an error, `Post` returns it without asking the sustain rule. An error carries no allow/deny answer, so there is no `Retry-After` to compare. |
 
 Not changed: WebSocket, presence and resync logging, which have no HTTP request; the health check; the middleware.
-`GET /rooms?sort=viewers` still turns a cancel into `viewer_ranking_unavailable` 503, which is in the roadmap backlog.
 
 Verified on a local server against the test database: one connection held `LOCK TABLE messages`, then a POST was
 sent with `curl --max-time 1`. When curl gave up, the server logged INFO "create message failed … client canceled"
@@ -63,5 +62,25 @@ context is canceled.
   Callers must not treat every error as "limiter unavailable"; handlers that check `ErrRateLimiterUnavailable` first
   already do.
 - A driver or Redis error that does not wrap `context.Canceled` when the client leaves is still a 500. The pgx path
-  is covered by a test; go-redis was not tested separately.
+  is covered by a test, and go-redis by the measurement in the amendment.
 - The 499 body is written to a closed connection; the write error is ignored, as before.
+
+## Amendment (2026-12-29): the popular-rooms list
+
+`GET /rooms?sort=viewers` was left out at first. `ListPopularRooms` wrapped every ranking error in
+`ErrViewerRankingUnavailable`, so a client that left while Redis was slow was logged as a Redis outage: ERROR and 503.
+
+The use case now checks `model.CanceledByClient` before wrapping, on the request ctx. The ranking's own 500 ms ctx can't
+be used, because the use case has already canceled it by then. The handler is unchanged and answers 499.
+
+Measured on a local server with a proxy that stopped forwarding Redis traffic, and `curl --max-time 0.15`, three times
+each:
+
+| | Log | Status |
+|---|---|---|
+| Before | ERROR "viewer ranking unavailable" | 503 |
+| After | INFO "list popular rooms failed", `reason=client canceled` | 499 |
+| After, client still waiting | ERROR "viewer ranking unavailable" | 503, unchanged |
+
+go-redis does not return when the client leaves. It waits for the 500 ms deadline and then returns `context.Canceled`, so
+an abandoned request still holds its Redis connection for up to 500 ms.
