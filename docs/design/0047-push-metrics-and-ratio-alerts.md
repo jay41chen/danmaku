@@ -28,8 +28,8 @@ same in both places. `/metrics` still works locally.
   servers overlap during a deploy.
 - **The first push happens at startup**, in the background. `increase()` needs an earlier value: a counter first seen as 1
   looks as if nothing had happened. For the same reason each worker's panic counter is created at 0.
-- **On shutdown the metrics are pushed once more.** Closing the WebSockets must end 3 s before the 10 s shutdown
-  limit, otherwise clients that never answer would use up the time for this push.
+- **On shutdown the metrics are pushed once more.** The last 3 s of the 10 s shutdown limit are kept for it,
+  otherwise clients that never answer would use up its time ([0024](0024-websocket-graceful-shutdown.md)).
 - **A failed push is only logged.** Chat doesn't depend on it.
 - **A malformed endpoint stops the server at startup**, because the library would silently push to `localhost`.
 

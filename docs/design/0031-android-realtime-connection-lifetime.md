@@ -15,8 +15,8 @@ the last one left. Everything else was missing:
 - **Failures.** A dropped socket or a server close ended the upstream silently. Nothing reconnected until every
   subscriber left and a room was entered again.
 - **Dead connections.** There was no heartbeat, so a half-open TCP connection was not detected.
-- **Lost frames.** The server drops frames above 5 per second per connection without replying
-  (`server/internal/handler/ws_session.go`). `join` failures (`join_unavailable`, `ws_room_not_found`,
+- **Lost frames.** The server dropped frames above 5 per second per connection without replying (since 2026-12-29 it
+  closes the connection instead, [0044](0044-per-ip-limits-in-server-memory.md)). `join` failures (`join_unavailable`, `ws_room_not_found`,
   `ws_already_in_room`) left `requestedRoom` set, so the client believed it had joined. A dropped `leave` followed by
   a `join` produced `ws_already_in_room` forever.
 - **Auth loop.** When `auth` was rejected, the client refreshed the token and sent `auth` again. If the server kept

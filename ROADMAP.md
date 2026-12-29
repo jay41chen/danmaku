@@ -6,7 +6,7 @@
 
 | | 已完成 | 下一步 |
 |---|---|---|
-| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；M15 完成（2026-12-23，[0044](docs/design/0044-per-ip-limits-in-server-memory.md)）；M16 完成（2026-12-24，[0046](docs/design/0046-slow-redis-commands-finish-in-background.md)、[0047](docs/design/0047-push-metrics-and-ratio-alerts.md)）；M19 完成（2026-12-29，[0048](docs/design/0048-leaked-password-check-fails-open.md)、[0049](docs/design/0049-captcha-buys-one-login-attempt.md)）；接下來 M17 其餘、M18 |
+| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；M15 完成（2026-12-23，[0044](docs/design/0044-per-ip-limits-in-server-memory.md)）；M16 完成（2026-12-24，[0046](docs/design/0046-slow-redis-commands-finish-in-background.md)、[0047](docs/design/0047-push-metrics-and-ratio-alerts.md)）；M19 完成（2026-12-29，[0048](docs/design/0048-leaked-password-check-fails-open.md)、[0049](docs/design/0049-captcha-buys-one-login-attempt.md)）；M17、M18 完成（2026-12-29），第二輪結束 |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
 | Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | 整理專案（refactor）；Backlog：持久 outbox、多則同時傳送 |
 
@@ -44,8 +44,8 @@
 | M14 | 安全 | Trusted proxy 收尾、IPv6 限流 key 改 /64、access log 補 `client_ip` | 限流認得出 client IP 的前提 |
 | M15 | 安全＋可靠性 | Rate limiting 其餘（全域每 IP、每 IP WS 連線數）＋ `maxClients` 要不要在 upgrade 前拒絕 | 都是「被灌爆」，依賴 M14 |
 | M16 ✅ | 可靠性 | Observability：Redis 指令延遲／錯誤 metric、Alerts、多 replica 的 `/metrics`（2026-12-24 完成，production 推到 Grafana Cloud） | |
-| M17 | 資料與 API | client 取消的 request 不記 500（499／分類）、歷史 API 帶 idempotency key | 錯誤語意與 API 契約收尾 |
-| M18 | 可靠性 | WS 關機強制 Close 的連線離開 Redis 房間、啟動時等 Redis、goroutine 洩漏檢查（`goleak` 是新套件，先問） | 生命週期邊界情況 |
+| M17 ✅ | 資料與 API | client 取消的 request 不記 500（499／分類）；歷史 API 帶 idempotency key 評估後不做（2026-12-29） | 錯誤語意與 API 契約收尾 |
+| M18 ✅ | 可靠性 | 關機時清掉 Redis 在線名單、啟動時等 Postgres 和 Redis、狂送 frame 就斷線；goroutine 洩漏實測沒有，不加自動檢查（2026-12-29） | 生命週期邊界情況 |
 | M19 ✅ | 安全 | 跨分頁登出同步（web）、HIBP 密碼外洩檢查、Login CAPTCHA（2026-12-29 完成，[ADR 0048](docs/design/0048-leaked-password-check-fails-open.md)、[0049](docs/design/0049-captcha-buys-one-login-attempt.md)；Android 在 v1.3） | 帳號安全 |
 | 之後 | 混合 | 跨 server 不同會員數、熱門排行分頁、Chaos testing／流量爬升／k6、Hub＋SSE、API versioning、CORS 剩餘缺口 | 價值較低或規模較大，留在 W6 / Backlog |
 
@@ -98,13 +98,14 @@
 
 - [x] client 自己取消的 request 被記成 ERROR + 500（2026-12-10，Android B3c E2E 發現；✅ 2026-12-22：request ctx 已取消且錯誤包著 `context.Canceled` 才算 client 取消（`model.CanceledByClient`），handler 共用 `httpx.WriteUnexpectedError` 回 499、自己那行 log 記 INFO，access log 照規則記 WARN；限流器碰到 client 取消不計 `RateLimiterError`、不記 ERROR，不分 fail open / closed 都回錯誤讓 handler 走 499；本機鎖表＋`curl --max-time 1` 實測：INFO＋499 WARN、INSERT 在 client 斷線當下被取消、沒寫入）：handler 對所有錯誤一律 `ErrorContext` + 500（例如 `handler/messages.go:62-64`，handler 共約 21 處同樣寫法），`context canceled` 也一樣；access log（`middleware/logging.go`）與 Prometheus `status_code` 都記 500。Android 在同一條 socket 上換房（5 秒寬限內）時 JoinOk 約 50 ms 就到，`collectLatest` 取消進行中的進房 GET → E2E 2 次中 1 次出現。使用者看不到（client 已放棄），但 ERROR log 與 5xx 計數被灌高，之後用 5xx 比例告警會誤報。同類：ADR 0020（client 放棄的 POST 記 500）、ADR 0022（限流器的取消也算錯誤）。修法方向：共用 helper / middleware 判斷 `errors.Is(err, context.Canceled)` 或 `r.Context().Err()`，改記 499（nginx 慣例）、log 降成 INFO，限流器計數一起處理；client 不用改（Initial 快照可能早於 join 完成，JoinOk 那次仍要抓）
 - [x] client 取消時熱門排行回 503（2026-12-22 發現，Q944c A；✅ 2026-12-29）：`ListPopularRooms` 先判斷是不是 client 取消，再包成 `ErrViewerRankingUnavailable`；本機讓 Redis 不回應實測，ERROR＋503 變成 INFO＋499，[ADR 0042](docs/design/0042-client-canceled-requests-499.md)
-- [ ] 歷史 API 帶 idempotency key（2026-12-16，Q916，POST idempotency key 任務決定先不做）：這次只有 WS `new_message` 帶 key，Android 用它收掉對應的 pending 列。server 已寫入但 response 沒回來、WS 又剛好漏掉、重連後從 `GET /messages` 拿到這則時，畫面會同時有正常的訊息和「失敗」的 pending 列，點重送才收斂成一則。要做就讓歷史查詢 `LEFT JOIN idempotency_keys`，並在 `message_id` 加 index（新 migration）；每次進房、resync 都多一次 join。不選把 key 搬進 `messages`（key 只在送出後幾分鐘有用，永久存是浪費，同 Q898）
+- [ ] ~~歷史 API 帶 idempotency key~~（2026-12-29 評估後不做：要三件事同時發生才會看到，點一次重送就好，不值得每次進房多一次 join）。原本的紀錄（2026-12-16，Q916）：這次只有 WS `new_message` 帶 key，Android 用它收掉對應的 pending 列。server 已寫入但 response 沒回來、WS 又剛好漏掉、重連後從 `GET /messages` 拿到這則時，畫面會同時有正常的訊息和「失敗」的 pending 列，點重送才收斂成一則。要做就讓歷史查詢 `LEFT JOIN idempotency_keys`，並在 `message_id` 加 index（新 migration）；每次進房、resync 都多一次 join。不選把 key 搬進 `messages`（key 只在送出後幾分鐘有用，永久存是浪費，同 Q898）
 
-### M18 生命週期邊界
+### M18 生命週期邊界 ✅
 
-- Goroutine 洩漏的自動化檢查：細項見 W6
-- [ ] WS 關機強制 Close 的連線可能來不及離開 Redis 房間（2026-11-25，[ADR 0024](docs/design/0024-websocket-graceful-shutdown.md) Judge #3）：client 不回 close frame、`shutdownCtx` 到期時，`CloseAll` 強制 Close 後馬上 return、process 結束，那幾條連線的 `leaveRoom`（presence、UNSUB）可能還沒跑 → presence 殘留到 30 秒 TTL 過期，人數短暫多算。可能的修法：強制 Close 之後再用很短的上限等一次 wg（要從 10 秒預算裡留時間）。正常路徑（client 有回）沒有這個問題
-- [ ] 啟動時 Redis 還沒好就直接退出（2026-11-24，ADR 0020 Fix 4 Judge J5）：`DialerRetries` 改成 1 之後，啟動的 `Ping` 在幾百 ms 內就放棄、`os.Exit(1)`（以前約 2 秒緩衝）。有 healthcheck / `depends_on` 的環境不受影響；部署平台決定後（Q612）再看要不要讓啟動流程等 Redis，或靠平台重啟
+- [x] 關機時清掉 Redis 的在線名單（2026-12-29，[ADR 0024](docs/design/0024-websocket-graceful-shutdown.md)）：原本以為只有強制關閉的連線會殘留，實測正常關機 10 人也留下 7～9 人。現在等 presence worker 刪完才結束；只送一半的 request 5 秒就切斷，不再卡住關機
+- [x] 啟動時等 Postgres 和 Redis（2026-12-29，[ADR 0020](docs/design/0020-redis-blackhole-gray-failure.md) Fix 5）：每秒重試，各最多 30 秒；設定錯誤馬上退出
+- [x] WS 狂送 frame 就斷線（2026-12-29，[ADR 0044](docs/design/0044-per-ip-limits-in-server-memory.md)）：檢查 goroutine 時意外發現，10 條連線不到 30 秒寫出 513 MB log。1 秒內第 6 個 frame 就用 `1008` 斷線
+- [ ] ~~goroutine 洩漏的自動化檢查~~（2026-12-29 評估後不加）：實測正常關閉、直接斷線、不回應、收太慢、token 過期、request 取消、Redis 或 DB 卡住，同時最多 1,600 多個 goroutine，結束後回到原本的 18～19 個；故意弄壞的版本會剩 598 個，代表測法有效。以後懷疑洩漏時看 `go_goroutines` 和 `websocket_connections_active`
 
 ### M19 帳號安全 ✅
 
@@ -343,7 +344,7 @@
 - [x] **→ M16** Alerts（2026-12-24）
   - goroutine 洩漏：`go_goroutines` 和 `websocket_connections_active` 一起看，每條 WS 帶 2 個 goroutine（net/http 的 + `pingLoop`），手動驗過 17 → 開 10 條 37 → 關掉回 17。連線數回落但 goroutine 呈階梯狀上升 = 洩漏
 - [x] **→ M16**（2026-12-24：production 改成每台自己推，見 M16）多 replica 時 `/metrics` 只收得到其中一台：從外部打 `/metrics` 會經過 load balancer，每次只落在某一台 replica，看到的是半套數字（2026-12-23 起 `/metrics` 在 `METRICS_PORT`，不經過對外的 load balancer；Render 免費方案不收內網流量，所以 production 目前讀不到，要一起解決）。Prometheus 要能個別找到每台 replica（內網位址 / service discovery）再加總；連線數這類可相加的數字在監控層 `sum` 即可，不需要另寫 aggregate service（不重複會員數不能相加，見上方「不同會員數」）
-- [ ] **→ M18** Goroutine 洩漏的自動化檢查（WS keepalive 的 `pingLoop` 有沒有在 `done` 後結束）：目前只有手動驗證，test 沒涵蓋
+- [x] **→ M18**（2026-12-29：實測沒有洩漏，不加自動檢查）Goroutine 洩漏的自動化檢查（WS keepalive 的 `pingLoop` 有沒有在 `done` 後結束）：目前只有手動驗證，test 沒涵蓋
   - test：`go.uber.org/goleak`（新套件，引入前先討論）在 test 結束時檢查多出來的 goroutine；`runtime.NumGoroutine` 前後比對太不準
   - production 定位：`net/http/pprof` 的 `/debug/pprof/goroutine?debug=1` 依 stack 分組計數，一眼看出卡在哪一行；**不能對外**，開在只有內網能連的 port
   - 同樣沒測的：`pingLoop` 寫 ping 失敗時的 `Close`（難穩定製造寫入失敗）→ 靠 log 追：同一個 `request_id` 的 `write ping failed` 到 `client disconnected` 應該只差幾 ms，差 ~75s 代表 Close 沒生效

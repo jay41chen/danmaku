@@ -1,6 +1,6 @@
 # 0024 — On shutdown, send every WebSocket client 1001 Going Away and wait for the close handshake, bounded by the shutdown deadline
 
-**Status**: Accepted (2026-11-25).
+**Status**: Accepted (2026-11-25). Amended 2026-12-29: see [Follow-up](#follow-up-removing-this-servers-viewers-from-redis-2026-12-29).
 
 ## Context
 
@@ -45,6 +45,39 @@ deferred release still runs.
 
 `CloseAll`'s `ctx` must have a deadline or be cancelable. Otherwise one unresponsive client blocks it forever.
 
+## Follow-up: removing this server's viewers from Redis (2026-12-29)
+
+This ADR assumed that `leaveRoom` removes the viewer from Redis, so waiting for every handler was enough. That was
+wrong. `leaveRoom` only changes this server's memory. The entries in `room:<id>:members` are written and removed by one
+background presence worker ([0010](0010-room-presence.md)), and nothing waited for it.
+
+Measured locally with 10 viewers in a room:
+
+| Shutdown | Before | After |
+|---|---|---|
+| All 10 viewers answer the close frame (3 runs) | 7–9 entries left in Redis | 0 |
+| None of them answers | 10 left, exits after 3.3 s | 0, exits after 6.1 s |
+| One HTTP request has sent only half its body, 5 viewers | 5 left, exits after 10 s with code 1, viewers see `1006` | 0, exits after 4.9 s, viewers see `1001` |
+
+A leftover entry counts for up to 30 s. A guest who reconnects to the new server is counted twice; members are counted
+once per user, so they are not affected.
+
+- **The presence worker can be stopped.** When its context is cancelled, it removes every entry this server wrote and
+  returns. It uses its own list, not the connections still in the Hub, so force-closed connections are covered too.
+  `main` waits for it after closing the WebSockets, for at most 1 s. If Redis doesn't answer, or the process is killed,
+  the 30 s expiry still cleans up; correctness never depends on this step.
+- **A stuck request no longer blocks or skips the rest.** The public server has a `ReadTimeout` of 5 s, so a half-sent
+  body is cut (also outside shutdown). It does not cancel handlers that run longer (checked on Go 1.27), and an upgrade
+  clears it. If `Shutdown` still fails, the remaining requests are cut, every later step runs, and the exit code is 1.
+- **Order and time**, 10 s in total: requests and then WebSockets share the first 6 s, presence gets 1 s, the last
+  metrics push ([0047](0047-push-metrics-and-ratio-alerts.md)) gets 3 s. Unused time is not waited out.
+- **The ping and write loops ignore gorilla's `ErrCloseSent`.** They used to close the connection when they tried to
+  write after our close frame, before the client could answer. One client that never answers therefore now holds
+  shutdown for the full 6 s instead of about 3 s.
+
+Not chosen: a separate deadline for every step, which hides the two real causes (nobody waited for the worker, and one
+request could wait forever).
+
 ## Alternatives considered
 
 - **Close TCP only** (the behavior before this work): clients see `1006` and cannot tell a deploy from a crash.
@@ -75,9 +108,7 @@ deferred release still runs.
 - No test covers sending `1001` in parallel; making one connection's write block reliably is complex.
 - Shutdown can now take up to the remaining `shutdownCtx` budget when clients don't reply. Before, it was almost
   instant.
-- Known limitation: on the force-close path `CloseAll` returns right away and the process exits. Force-closed
-  connections may not reach `leaveRoom`, so their presence entries linger until the 30 s TTL expires
-  ([0010](0010-room-presence.md)).
-- If `server.Shutdown` itself fails, `main` exits without calling `CloseAll`. This is existing behavior.
+- If requests use up the whole 6 s they share with the WebSockets, clients are cut without a `1001` and see `1006`.
+  Both clients reconnect either way.
 - The client decides whether to reconnect from whether it closed the socket itself, not from `code` or `wasClean`,
   so no client change was needed.

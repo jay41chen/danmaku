@@ -261,11 +261,22 @@ before it reaches `Reset`.
   a 1 s write deadline instead of 5 s.
 - **Startup is less patient.** With one dial per attempt, the startup `Ping` gives up within a few hundred ms if
   Redis isn't accepting connections yet, and the server exits; before, the dial retries gave it about 2 s.
-  Environments that wait for a healthy Redis are unaffected. Deferred to the deployment decision.
+  Environments that wait for a healthy Redis are unaffected. Fixed later, see Fix 5.
 - Still without a deadline, by choice: the PubSub rebuild (its own goroutine; a rebuild can't succeed while Redis
   is unreachable anyway) and the startup `Ping`. Both are now bounded by the new defaults.
 - Nothing shows yet how much of the 1 s is in use. A latency and error metric per Redis command (a go-redis hook)
   and alerts are in the backlog, waiting for a place to run them.
+
+**Fix 5: wait for Redis and Postgres at startup (2026-12-29).** Fix 4 made one dial fail fast, so a server that started a
+moment before Redis gave up after about 0.2 s and exited; Postgres was the same after 0.07 s. Our local Compose file sets
+no restart policy, so the server stayed down. The hosting platform's docs don't say what happens when a process
+exits while waking up.
+
+`main` now tries each of the two once per second for up to 30 s, Postgres before the migration, then exits with code 1 as
+before. A dependency that comes up 3 s late is now handled (measured: serving after 3.4 s). Only errors that can go away
+are retried: network errors, starting up, too many connections. An invalid URL, a wrong password or an unknown database
+still exits at once. The migration itself is never retried. Not chosen: waiting forever, which would hide a wrong
+address.
 
 ## Consequences
 

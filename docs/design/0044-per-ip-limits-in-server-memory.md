@@ -49,6 +49,24 @@ Verified on a local server: with a limit of 1 connection, Chrome through nginx w
 every time; the 11th connection from one IP got `1008`, and after `kill -9` and a restart the IP could open 10 again;
 of 200 simultaneous requests about 100 passed, and exactly 20 passed one second later.
 
+## Follow-up: closing a connection that floods frames (2026-12-29)
+
+The limits above count connections and requests, not what is sent on an open WebSocket. Each connection already had its
+own limit of 5 frames per second, and frames above it were dropped, but every dropped frame wrote a log line and the
+connection stayed open. In a local test, 10 guest connections sending `ping` nonstop produced 3.3 million log lines
+(513 MB) in under 30 s.
+
+Now the 6th frame within one second closes the connection with `1008` (`too many messages`) and one log line. The same
+test: all 10 connections closed, 8.5 KB of log in total. Reconnecting costs an HTTP request, which the per-IP limit
+covers.
+
+The limit can be this strict because clients send almost nothing on the WebSocket: `auth`, `join`, `leave`, and a `ping`
+every 25 s. Chat messages are sent with `POST` and have their own per-user limit; frames sent by the server are not
+counted. If a real client ever hits it, it reconnects, which is better than a silently lost `join`.
+
+Not chosen: only logging less, which leaves the connection open and still reading; and a higher limit for closing (such
+as 50), because nothing legitimate lies between the two.
+
 ## Alternatives considered
 
 - **Reject with an HTTP status before the upgrade.** Cheapest, but the WebSocket standard makes browsers report every
