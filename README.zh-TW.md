@@ -117,7 +117,7 @@ flowchart LR
     B -- "WebSocket<br/>進房 · 收彈幕" --> viewer["Web / Android"]
 ```
 
-- 前面有 load balancer：本機是 Nginx（`least_conn`），production 是主機平台的。server 沒有不能重建的狀態（token 用共用的 secret 驗、refresh token 在 PostgreSQL、限流計數和廣播在 Redis），所以**不需要 sticky session**
+- 前面有 load balancer：本機是 Nginx（`least_conn`），production 是主機平台的。server 沒有不能重建的狀態（token 用共用的 secret 驗、refresh token 在 PostgreSQL、各種動作的限流計數和廣播在 Redis），所以**不需要 sticky session**。每個 IP 的總 request 數和連線數則記在各台 server 的記憶體（[0044](docs/design/0044-per-ip-limits-in-server-memory.md)）
 - 發彈幕走 HTTP；WebSocket 只用來收訊息、進房和登入
 - 本機兩台 server + Nginx、Railway replicas = 2 都驗證過；production 目前是 Render 免費方案、一台
 
@@ -135,7 +135,9 @@ flowchart TD
     usecase["<b>usecase</b><br/>規則：先 400 再 429 · 限流規則 · timing 防護"]
     usecase -- "呼叫 roomStore、authLimiter…<br/><i>interface 寫在 usecase 裡</i>" --> stores
     usecase -- "呼叫 roomNotifier、messageNotifier<br/><i>interface 寫在 usecase 裡</i>" --> notifier
+    usecase -- "呼叫 leakedPasswordChecker、captchaVerifier<br/><i>interface 寫在 usecase 裡</i>" --> external
     stores["<b>pgstore / redisstore</b><br/>SQL · Redis"]
+    external["<b>hibp / turnstile</b><br/>密碼外洩 · 人機驗證（外部服務）"]
     notifier["<b>handler.RoomNotifier</b><br/>WebSocket 訊息格式 · PUBLISH"]
 ```
 
@@ -149,6 +151,7 @@ flowchart LR
             handler["<b>handler + ws</b><br/>HTTP / WebSocket 進來"]
             notifier["<b>handler.RoomNotifier</b><br/>廣播出去"]
             stores["<b>pgstore / redisstore</b><br/>存取資料（出去）"]
+            external["<b>hibp / turnstile</b><br/>外部服務（出去）"]
             subgraph UC["Use cases（業務規則）"]
                 usecase["<b>usecase</b>"]
                 subgraph EN["Entities（領域型別）"]
@@ -160,22 +163,25 @@ flowchart LR
     handler -- 呼叫 --> usecase
     notifier -. "實作 usecase 的 port" .-> usecase
     stores -. "實作 usecase 的 port" .-> usecase
+    external -. "實作 usecase 的 port" .-> usecase
     usecase -- 使用 --> model
 ```
 
 - **Entities：`model`**。資料型別、domain error（`ErrRoomNotFound`…）和小規則（`ValidPublicID`），只依賴標準函式庫
 - **Use cases：`usecase`**。業務規則，一個領域一個 struct（房間、角色、彈幕、auth），不碰 HTTP、SQL、WebSocket 格式。每個 use case 自己宣告 **port**，也就是「需要外面提供什麼」的 interface（`roomStore`、`authLimiter`、`roomNotifier`…）。另外會用到不做 I/O 的純函式工具：`auth`（bcrypt、JWT）、`textrule`、`ratelimit`。見 [ADR 0013](docs/design/0013-use-case-layer.md)
-- **Interface adapters（轉接層）**。進來：`handler`（加上它的 HTTP 工具 `httpx`、`middleware`）把 HTTP / WebSocket 轉成 use case 呼叫、把結果轉成回應；它也管 WebSocket 的連線狀態（`ws` 的 Hub、每間房的訂閱），這是傳輸層的事，不是業務規則。出去：`pgstore`、`redisstore`、`handler.RoomNotifier` 實作 use case 的 port。handler 自己傳輸層的需求（`wsPubSub`、`healthChecker`…）也是小 interface，由 store 直接符合
+- **Interface adapters（轉接層）**。進來：`handler`（加上它的 HTTP 工具 `httpx`、`middleware`）把 HTTP / WebSocket 轉成 use case 呼叫、把結果轉成回應；它也管 WebSocket 的連線狀態（`ws` 的 Hub、每間房的訂閱），這是傳輸層的事，不是業務規則。出去：`pgstore`、`redisstore`、`handler.RoomNotifier`、`hibp`（Have I Been Pwned）、`turnstile`（Cloudflare 的人機驗證）實作 use case 的 port。handler 自己傳輸層的需求（`wsPubSub`、`healthChecker`…）也是小 interface，由 store 直接符合
 - **Frameworks & drivers**。只有轉接層會碰做 I/O 的套件（net/http、gorilla/websocket、pgx、go-redis）。例外是 metrics：`internal/prometheus` 是 process 全域的 facade，哪一層都可以呼叫
 - **`cmd/server`**（`main.go`）在同心圓外面：composition root，唯一看得到所有具體型別、也唯一知道後端是 Postgres 和 Redis 的地方
 - 多數語言裡，adapter 要 import use case 才能實作它的 port；Go 的 interface 是隱式實作，所以 `handler` 和 store 都不用 import `usecase`（測試除外）。見 [ADR 0009](docs/design/0009-consumer-side-interfaces.md)
-- 其他 package：`config`、`logging`、`randx`
+- 其他 package：`config`、`logging`、`randx`、`supervise`（背景 worker panic 後，重啟它或結束整個 process）
 
 ### 網頁版
 
 - 邏輯放在不依賴 React 的純 TypeScript 模組：session 狀態機（`auth/session.ts`：登入、refresh、登出）、WebSocket 連線（`realtime/connection.ts`：讓 socket 的身分和房間跟著 session、`join` 沒回應就重送、`join_ok` / `resync` 後抓歷史並重試），以及訊息、房間狀態、自己角色的小 store。彈幕要飛哪一條軌道是純函式（`realtime/danmaku.ts`）
 - component 透過 `useSyncExternalStore` 讀 store、呼叫模組的函式，自己不存連線狀態
 - `api/client.ts` 包 `fetch`：帶 access token、`401` 時換 token 重送一次、每次嘗試 10 秒逾時
+- 各分頁共用同一份存著的 session：在一個分頁登出或換帳號，其他分頁會跟著變
+- 登入收到 `captcha_required` 時，表單會跑 Turnstile，再帶著 token 重送一次登入
 
 ### Android
 
@@ -215,6 +221,8 @@ flowchart LR
 - **`:data`**：在 Retrofit 裡把每種 API 結果轉成 `ApiResult`（[0026](docs/design/0026-android-apiresult-call-adapter.md)），token refresh 在 OkHttp interceptor（[0025](docs/design/0025-android-auth-refresh-and-session-navigation.md)）
 - **狀態從存著的 session 推出來**：目前使用者、導航、即時連線都跟著它（[0027](docs/design/0027-android-navigation3-and-nav-reducer.md)、[0028](docs/design/0028-android-realtime-manager.md)、[0029](docs/design/0029-android-guest-mode-and-current-user.md)）。socket 只在有畫面訂閱、而且 app 在前景時開著（[0031](docs/design/0031-android-realtime-connection-lifetime.md)）
 - **房間的訊息 list** 由純函式 reducer 處理事件（歷史、自己送出、即時訊息、`user_hidden`），所以事件到達的順序不影響結果（[0030](docs/design/0030-android-room-message-pipeline.md)、[0032](docs/design/0032-android-room-message-catch-up.md)）
+- **送訊息**走 `:data` 裡的 outbox：`MessageOutbox` 收下訊息、記住狀態，`MessageDeliverer` 帶著 `Idempotency-Key` 送出（[0037](docs/design/0037-post-idempotency-key-and-android-outbox.md)）
+- **登入的人機驗證**頁包在 App 裡、用 WebView 跑，網站掛掉也不影響（[0049](docs/design/0049-captcha-buys-one-login-attempt.md)）
 
 ## 怎麼做的
 

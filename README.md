@@ -130,7 +130,8 @@ flowchart LR
 
 - A load balancer sits in front: Nginx (`least_conn`) locally, the host's in production. The servers keep no
   state that can't be rebuilt (tokens are checked with a shared secret, refresh tokens live in PostgreSQL,
-  rate-limit counters and fan-out in Redis), so **no sticky sessions** are needed.
+  per-action rate-limit counters and fan-out in Redis), so **no sticky sessions** are needed. The general per-IP
+  request and connection limits are counted in each server's memory ([0044](docs/design/0044-per-ip-limits-in-server-memory.md)).
 - Messages are written through HTTP; the WebSocket is used only for receiving, joining rooms and auth.
 - Verified with two local servers behind Nginx and with 2 replicas on Railway. Production now runs one
   instance on Render's free tier.
@@ -153,7 +154,9 @@ flowchart TD
     usecase["<b>usecase</b><br/>rules: 400 before 429 · rate-limit rules · timing protection"]
     usecase -- "calls roomStore, authLimiter, …<br/><i>interfaces declared in usecase</i>" --> stores
     usecase -- "calls roomNotifier, messageNotifier<br/><i>interfaces declared in usecase</i>" --> notifier
+    usecase -- "calls leakedPasswordChecker, captchaVerifier<br/><i>interfaces declared in usecase</i>" --> external
     stores["<b>pgstore / redisstore</b><br/>SQL · Redis"]
+    external["<b>hibp / turnstile</b><br/>leaked passwords · captcha (outside services)"]
     notifier["<b>handler.RoomNotifier</b><br/>WebSocket message format · PUBLISH"]
 ```
 
@@ -171,6 +174,7 @@ flowchart LR
             handler["<b>handler + ws</b><br/>HTTP / WebSocket in"]
             notifier["<b>handler.RoomNotifier</b><br/>broadcast out"]
             stores["<b>pgstore / redisstore</b><br/>storage out"]
+            external["<b>hibp / turnstile</b><br/>outside services out"]
             subgraph UC["Use cases"]
                 usecase["<b>usecase</b>"]
                 subgraph EN["Entities"]
@@ -182,6 +186,7 @@ flowchart LR
     handler -- calls --> usecase
     notifier -. "implements a port of" .-> usecase
     stores -. "implements ports of" .-> usecase
+    external -. "implements ports of" .-> usecase
     usecase -- uses --> model
 ```
 
@@ -193,8 +198,8 @@ flowchart LR
   with no I/O: `auth` (bcrypt, JWT), `textrule`, `ratelimit`. See [ADR 0013](docs/design/0013-use-case-layer.md).
 - **Interface adapters.** *In*: `handler` (with its HTTP helpers `httpx` and `middleware`) turns HTTP / WebSocket into use case calls and results into
   responses; it also owns WebSocket connection state (the Hub in `ws`, per-room subscriptions), which is
-  transport work, not business rules. *Out*: `pgstore`, `redisstore` and `handler.RoomNotifier` implement
-  the use cases' ports. Transport-side needs of the handler itself (`wsPubSub`, `healthChecker`, …) are
+  transport work, not business rules. *Out*: `pgstore`, `redisstore`, `handler.RoomNotifier`, `hibp`
+  (Have I Been Pwned) and `turnstile` (Cloudflare's captcha check) implement the use cases' ports. Transport-side needs of the handler itself (`wsPubSub`, `healthChecker`, …) are
   small interfaces that the stores satisfy directly.
 - **Frameworks & drivers.** Only the adapters touch the I/O libraries (net/http, gorilla/websocket,
   pgx, go-redis). Metrics are the exception: `internal/prometheus` is a process-global facade that any
@@ -204,7 +209,7 @@ flowchart LR
 - In most languages an adapter has to import the use case to implement its port. Go interfaces are
   satisfied implicitly, so neither `handler` nor the stores import `usecase` (outside tests). See
   [ADR 0009](docs/design/0009-consumer-side-interfaces.md).
-- Other packages: `config`, `logging`, `randx`.
+- Other packages: `config`, `logging`, `randx`, `supervise` (a panicking background worker is restarted or ends the process).
 
 ### Web client
 
@@ -217,6 +222,8 @@ flowchart LR
   state of their own.
 - `api/client.ts` wraps `fetch`: adds the access token, refreshes and retries once on `401`, and gives each
   attempt a 10 s timeout.
+- Tabs share one stored session: logging out or switching accounts in one tab carries over to the others.
+- When login answers `captcha_required`, the form runs Turnstile and resends the login once with the token.
 
 ### Android client
 
@@ -268,6 +275,10 @@ flowchart LR
 - **The room's message list** comes from a pure reducer over events (history, own sends, realtime messages,
   `user_hidden`), so the order they arrive in doesn't matter ([0030](docs/design/0030-android-room-message-pipeline.md),
   [0032](docs/design/0032-android-room-message-catch-up.md)).
+- **Sending a message** goes through an outbox in `:data`: `MessageOutbox` accepts it and keeps its state, and
+  `MessageDeliverer` posts it with its `Idempotency-Key` ([0037](docs/design/0037-post-idempotency-key-and-android-outbox.md)).
+- **The login captcha** is a page bundled in the app and run in a WebView, so it doesn't depend on the website being up
+  ([0049](docs/design/0049-captcha-buys-one-login-attempt.md)).
 
 ## How it was built
 
