@@ -6,6 +6,8 @@ fault-injection experiment.
 
 Each fix was checked with **mutation testing**: deliberately break the code and confirm a test fails.
 
+For the problem behind each decision, see the [design summary](summary.md).
+
 ## Live delivery and Redis
 
 | # | Decision | Topics |
