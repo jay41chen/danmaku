@@ -2,11 +2,11 @@
 
 ## 現況
 
-> 2026-12-18 更新。三個部分各自的細項在下面：server 看 [Server milestones](#server-milestones)、[第二輪 M11–M19](#server-milestones-第二輪) 和 W1–W6，Android 看 [Android client](#android-client)，web 沒有獨立的計畫、跟著 server 的 milestone 一起做；還沒排進計畫的都在 [Backlog](#backlog)
+> 2026-12-29 更新。三個部分各自的細項在下面：server 看 [Server milestones](#server-milestones)、[第二輪 M11–M19](#server-milestones-第二輪) 和 W1–W6，Android 看 [Android client](#android-client)，web 沒有獨立的計畫、跟著 server 的 milestone 一起做；還沒排進計畫的都在 [Backlog](#backlog)
 
 | | 已完成 | 下一步 |
 |---|---|---|
-| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；M15 完成（2026-12-23，[0044](docs/design/0044-per-ip-limits-in-server-memory.md)）；M16 完成（2026-12-24，[0046](docs/design/0046-slow-redis-commands-finish-in-background.md)、[0047](docs/design/0047-push-metrics-and-ratio-alerts.md)）；接下來 M17 其餘、M18、M19 |
+| Server（Go） | M1–M10 全部完成（2026-11-24）：跨 server 即時彈幕、auth（refresh token rotation）、房間與分頁、跨 server 人數與熱門排行、補撈與自動恢復、房間角色與 shadow ban、限流、壓測基準、CI、腳本化故障情境與各自的修正；2026-12-01 起部署在 Render 免費方案（Postgres 在 Neon、Redis 用 Render Key Value） | 第二輪 M11–M19（2026-12-18 排定：資料與 API、安全、可靠性與即時性）；M11、M12 完成（2026-12-22，[ADR 0040](docs/design/0040-concurrent-index-migrations.md)、[0041](docs/design/0041-history-id-cursor.md)）；M13 評估後不做（client 維持 `resync` 後抓最新 100 則）；M17 的「client 取消的 request 不記 500」完成（2026-12-22）；M14 完成（2026-12-22，[0043](docs/design/0043-client-ip-trust-and-ipv6-prefix.md)）；M15 完成（2026-12-23，[0044](docs/design/0044-per-ip-limits-in-server-memory.md)）；M16 完成（2026-12-24，[0046](docs/design/0046-slow-redis-commands-finish-in-background.md)、[0047](docs/design/0047-push-metrics-and-ratio-alerts.md)）；M19 完成（2026-12-29，[0048](docs/design/0048-leaked-password-check-fails-open.md)、[0049](docs/design/0049-captcha-buys-one-login-attempt.md)）；接下來 M17 其餘、M18 |
 | Web（React） | 登入與自動 refresh、房間列表與熱門、即時彈幕與彈幕層、重連補撈、房管名單（指派房管、ban）、冷啟動閘門（`WakeGate`）；GitHub Pages | Backlog：漏收 `user_hidden` 照 Android 的規則修、client 測試框架（vitest）、`/login` 等請求的 timeout |
 | Android（Kotlin） | MVP 做到 D1：登入與 token refresh、訪客模式、房間列表與建房、房間頁（歷史、發送、即時彈幕、shadow ban 移除）、連線壽命與補撈（B3）、release build 連 Render、多帳號切換（U）、demo（D2：GIF、正式簽名 APK 放 GitHub Releases）、飛的彈幕（B4a，[ADR 0034](docs/design/0034-android-flying-danmaku.md)；B4b Canvas 版，[ADR 0035](docs/design/0035-android-canvas-danmaku-renderer.md)）、房間頁 MVI（[ADR 0036](docs/design/0036-android-room-mvi-reducer.md)）、清 known issues 第一輪與第二輪（登入過期提示、WakeGate 回前景重檢） | 整理專案（refactor）；Backlog：持久 outbox、多則同時傳送 |
 
@@ -46,7 +46,7 @@
 | M16 ✅ | 可靠性 | Observability：Redis 指令延遲／錯誤 metric、Alerts、多 replica 的 `/metrics`（2026-12-24 完成，production 推到 Grafana Cloud） | |
 | M17 | 資料與 API | client 取消的 request 不記 500（499／分類）、歷史 API 帶 idempotency key | 錯誤語意與 API 契約收尾 |
 | M18 | 可靠性 | WS 關機強制 Close 的連線離開 Redis 房間、啟動時等 Redis、goroutine 洩漏檢查（`goleak` 是新套件，先問） | 生命週期邊界情況 |
-| M19 | 安全 | 跨分頁登出同步（web）、HIBP 密碼外洩檢查、Login CAPTCHA（外部服務先討論選型） | 帳號安全 |
+| M19 ✅ | 安全 | 跨分頁登出同步（web）、HIBP 密碼外洩檢查、Login CAPTCHA（2026-12-29 完成，[ADR 0048](docs/design/0048-leaked-password-check-fails-open.md)、[0049](docs/design/0049-captcha-buys-one-login-attempt.md)；Android 在 v1.3） | 帳號安全 |
 | 之後 | 混合 | 跨 server 不同會員數、熱門排行分頁、Chaos testing／流量爬升／k6、Hub＋SSE、API versioning、CORS 剩餘缺口 | 價值較低或規模較大，留在 W6 / Backlog |
 
 先不排：Refresh token 改 HttpOnly cookie、接 CDN（要自訂網域）；prod 重跑 `resync-spike`（prod 不打）；刪帳號時區分匿名（還沒有刪帳號功能）；web / Android 的 client 項目留在 Backlog
@@ -106,7 +106,7 @@
 - [ ] WS 關機強制 Close 的連線可能來不及離開 Redis 房間（2026-11-25，[ADR 0024](docs/design/0024-websocket-graceful-shutdown.md) Judge #3）：client 不回 close frame、`shutdownCtx` 到期時，`CloseAll` 強制 Close 後馬上 return、process 結束，那幾條連線的 `leaveRoom`（presence、UNSUB）可能還沒跑 → presence 殘留到 30 秒 TTL 過期，人數短暫多算。可能的修法：強制 Close 之後再用很短的上限等一次 wg（要從 10 秒預算裡留時間）。正常路徑（client 有回）沒有這個問題
 - [ ] 啟動時 Redis 還沒好就直接退出（2026-11-24，ADR 0020 Fix 4 Judge J5）：`DialerRetries` 改成 1 之後，啟動的 `Ping` 在幾百 ms 內就放棄、`os.Exit(1)`（以前約 2 秒緩衝）。有 healthcheck / `depends_on` 的環境不受影響；部署平台決定後（Q612）再看要不要讓啟動流程等 Redis，或靠平台重啟
 
-### M19 帳號安全
+### M19 帳號安全 ✅
 
 - [x] 跨分頁登出同步（2026-12-28）：細項見 W4b
 - [x] 密碼外洩檢查（2026-12-28）：register 時查 HIBP Pwned Passwords API，補強 W4-3 embed 的常見密碼清單（清單留著，先擋、不用網路）
@@ -114,10 +114,10 @@
   - 最多等 1 秒（含讀 body）；查詢失敗 fail open：放行並記 WARN。外洩的密碼回既有的 `password_too_common`
   - 部署後待確認：Render 連不連得到 HIBP、延遲多少
 - [ ] ~~NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去~~（2026-12-29 評估後不做）：帳號只允許英數和底線，不受影響；只有密碼含重音或全形這類字的人，換輸入法時才可能遇到。要做得加套件，登入還要新舊兩種寫法都試，否則已註冊的人可能登不進去。有人回報再做
-- [ ] Login CAPTCHA：Cloudflare Turnstile。帳號的登入額度用完後，通過一次驗證可以多試 1 次密碼（每個帳號 15 分鐘 10 次），所以別人不能再用亂試的方式把帳號鎖住，每個帳號的次數上限也還在
+- [x] Login CAPTCHA（2026-12-29 上線）：Cloudflare Turnstile。帳號的登入額度用完後，通過一次驗證可以多試 1 次密碼（每個帳號 15 分鐘 10 次），所以別人不能再用亂試的方式把帳號鎖住，每個帳號的次數上限也還在
   - [x] server（2026-12-28）：`captcha_required`、向 Turnstile 驗證 token；驗證服務沒回答時維持 429
   - [x] web（2026-12-28）：登入表單顯示驗證，通過後自動重送一次；上線後才在 Render 設 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`
-  - [x] Android（2026-12-28）：驗證頁包在 App 裡，用 WebView 載入；要發新版 APK 才會到使用者手上。還沒在實體手機試過
+  - [x] Android（2026-12-28）：驗證頁包在 App 裡，用 WebView 載入；2026-12-29 隨 v1.3 發佈
   - known issue：攻擊者分散到大量 IP、每個帳號只試一次時，每條限流都碰不到；靠註冊時擋外洩密碼降低風險
 
 ## W1 — 基礎彈幕系統 ✅
