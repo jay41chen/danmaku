@@ -65,11 +65,11 @@ internal fun reconcile(desired: DesiredState, current: SocketState): ReconcilePl
  * @return true = 不用再等了；false = 請求了房間但 server 還沒確認也沒拒絕。
  */
 internal fun joinSettled(sent: SocketState, confirmed: String?, rejected: String?): Boolean =
-    // 送出 ≠ 完成：server 可能默默丟掉超過每秒 5 個的 frame（server/internal/handler/ws_session.go:25-29）、
-    // 回 ws_join_unavailable（Redis 有問題）或 ws_already_in_room（Leave 被丟掉）。
+    // 送出 ≠ 完成：同一條連線一秒內超過 5 個 frame，server 會用 1008 關掉連線；
+    // server 也可能回 ws_join_unavailable（Redis 有問題）或 ws_already_in_room。
     // 這些都不特別處理，由呼叫端的 timeout 一併涵蓋；rejected（ws_room_not_found）代表不用再等了。
     // known issue：server 的 ws_room_not_found 不帶房間名，handler 記的是收到當下的 requestedRoom；
-    // 如果它晚到（進了不存在的 X 馬上換到 Y），會被記成 Y，若 Join(Y) 又剛好被丟掉，這條連線就不會再重送 Y，要等重連。
+    // 如果它晚到（進了不存在的 X 馬上換到 Y），會被記成 Y，若 Join(Y) 又剛好失敗，這條連線就不會再重送 Y，要等重連。
     // 要同時成立好幾個條件，機率很低，接受（B3b Judge）
     sent.requestedRoom == null ||
         sent.requestedRoom == confirmed ||
