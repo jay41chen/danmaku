@@ -2,6 +2,7 @@ package io.github.jay41chen.danmaku.data.local
 
 import io.github.jay41chen.danmaku.domain.model.PendingSend
 import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
+import io.github.jay41chen.danmaku.domain.model.SendError
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -10,7 +11,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 // 待送紀錄只放記憶體：app 被殺掉就沒了（之後換成 Room 才會留下來）。
-// 必須 @Singleton：全 app 只能有一份，repository 與各畫面看到的才是同一份
+// 必須 @Singleton：MessageOutbox 寫入、MessageDeliverer 讀取，兩邊要是同一份，不然紀錄找不到、訊息不會送
 @Singleton
 internal class InMemoryPendingSendLocalDataSource @Inject constructor() : PendingSendLocalDataSource {
     private val state = MutableStateFlow<List<PendingSend>>(emptyList())
@@ -24,7 +25,8 @@ internal class InMemoryPendingSendLocalDataSource @Inject constructor() : Pendin
 
     override suspend fun get(key: String): PendingSend? = state.value.firstOrNull { it.key == key }
 
-    override suspend fun updateStatus(key: String, status: PendingSendStatus) {
+    override suspend fun markFailed(key: String, error: SendError) {
+        val status = PendingSendStatus.Failed(error)
         state.update { list -> list.map { if (it.key == key) it.copy(status = status) else it } }
     }
 

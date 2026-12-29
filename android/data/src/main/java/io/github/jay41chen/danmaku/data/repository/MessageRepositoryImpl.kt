@@ -1,24 +1,16 @@
 package io.github.jay41chen.danmaku.data.repository
 
-import io.github.jay41chen.danmaku.data.di.ApplicationScope
-import io.github.jay41chen.danmaku.data.di.IdempotencyKeyGenerator
-import io.github.jay41chen.danmaku.data.local.PendingSendLocalDataSource
 import io.github.jay41chen.danmaku.data.remote.MessageApi
-import io.github.jay41chen.danmaku.data.remote.dto.SendMessageRequest
 import io.github.jay41chen.danmaku.data.remote.dto.toMessage
-import io.github.jay41chen.danmaku.data.remote.interceptor.AccountTag
 import io.github.jay41chen.danmaku.data.remote.realtime.RealtimeConfig
 import io.github.jay41chen.danmaku.data.remote.realtime.RoomEventSource
 import io.github.jay41chen.danmaku.data.remote.realtime.ServerFrame
 import io.github.jay41chen.danmaku.domain.model.ApiError
 import io.github.jay41chen.danmaku.domain.model.ApiResult
 import io.github.jay41chen.danmaku.domain.model.PendingSend
-import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesCommand
 import io.github.jay41chen.danmaku.domain.model.RoomMessagesState
-import io.github.jay41chen.danmaku.domain.model.SendError
 import io.github.jay41chen.danmaku.domain.repository.MessageRepository
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -26,7 +18,6 @@ import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.emitAll
@@ -57,18 +48,8 @@ internal class MessageRepositoryImpl @Inject constructor(
     private val remoteSource: MessageApi,
     private val roomEventSource: RoomEventSource,
     private val config: RealtimeConfig,
-    private val pendingStore: PendingSendLocalDataSource,
-    private val keyGenerator: IdempotencyKeyGenerator,
-    // 送出（POST）在這個 scope 跑，不在呼叫端的 coroutine：離開房間、ViewModel 被清掉都不會取消正在送的 POST
-    @ApplicationScope private val applicationScope: CoroutineScope,
+    private val outbox: MessageOutbox,
 ) : MessageRepository {
-
-    // 從 deliver() 到所有正在 collect roomMessages 的人的管道（單純 pub/sub）；只會 emit Sent 事件。
-    // 沒有訂閱者時事件直接丟掉，所以 roomMessages 要先訂閱再抓歷史；
-    // 這也要求 repository 是 singleton，deliver 與 roomMessages 才會共用同一條管道
-    // extraBufferCapacity：沒有緩衝時 emit 要等每個 collector 都收下才返回，卡住的 collector 會讓 deliver() 停住、待送紀錄一直停在「送出中」（Sending）；
-    // 有緩衝就在還有空位時立即返回。沒有 replay，所以沒有訂閱者時事件照樣丟掉
-    private val sentEvents = MutableSharedFlow<MessageEvent>(extraBufferCapacity = 16)
 
     /**
      * 房間頁的訊息 list：collect 後先拿到歷史，之後自己每送出成功一則、或 WebSocket 收到事件，就再拿到一次更新後的完整 list。
@@ -121,16 +102,16 @@ internal class MessageRepositoryImpl @Inject constructor(
                 )
             }
 
-            // 自己送出成功的事件（整個 app 共用一條 sentEvents）
+            // 自己送出成功的訊息（整個 app 共用一條 sentMessages）
             launch {
-                sentEvents
-                    // 訂閱 sentEvents 生效之後才送出 Initial 請求，用 onSubscription 不用 onStart：
+                outbox.sentMessages
+                    // 訂閱 sentMessages 生效之後才送出 Initial 請求，用 onSubscription 不用 onStart：
                     // onStart 時 Initial 在訂閱生效前就進了 channel，處理迴圈若在別的 thread 可能搶在訂閱前開始 GET，
-                    // 這個空檔內 POST 完成的 deliver() 既不在歷史裡、也沒被 sentEvents 收到，訊息就漏了（Q842）；onSubscription 保證請求出現時訂閱已生效
+                    // 這個空檔內送成功的訊息既不在歷史裡、也沒被 sentMessages 收到，訊息就漏了（Q842）；onSubscription 保證請求出現時訂閱已生效
                     .onSubscription { historyRequests.send(HistoryRequest.Initial) }
-                    // sentEvents 是整個 app 共用的，別間房的 Sent 也會流過來（例如在別間房送出、POST 還沒回來就換到這間房），只留這間房的
-                    .filter { event -> event is MessageEvent.Sent && event.publicId == publicId }
-                    .collect { send(it) }
+                    // sentMessages 是整個 app 共用的，別間房送成功的也會流過來（例如在別間房送出、POST 還沒回來就換到這間房），只留這間房的
+                    .filter { it.publicId == publicId }
+                    .collect { send(MessageEvent.Sent(it.publicId, it.message)) }
             }
 
             // WebSocket 事件；這裡 collect 到 collector 取消為止，取消時上面三個 launch 也一起取消
@@ -341,103 +322,13 @@ internal class MessageRepositoryImpl @Inject constructor(
         }
     }
 
-    /**
-     * 發送一則訊息：建立一筆 Sending 的待送紀錄，在 app 層級的 scope 開始送，然後馬上返回（不等 POST）。
-     *
-     * @param publicId 房間的 public id。
-     * @param content 訊息內容，原樣送出（不 trim）。
-     * @param ownerUserId 按送出的帳號的 user id；記在待送紀錄上，這筆之後的送出與重送都用這個帳號的 token。
-     */
-    override suspend fun send(publicId: String, content: String, ownerUserId: Long) {
-        // key 在按下送出的當下產生、跟著這筆紀錄走：之後的重送都沿用它，server 才認得出是同一則
-        val key = keyGenerator.newKey()
-        val pending =
-            PendingSend(
-                key = key,
-                content = content,
-                publicId = publicId,
-                ownerUserId = ownerUserId,
-                status = PendingSendStatus.Sending,
-            )
-        pendingStore.add(pending)
-        // 用 app 層級的 scope：離開房間（viewModelScope 取消）時 POST 照樣跑完，紀錄才不會永遠卡在 Sending（Q914）
-        applicationScope.launch { deliver(key) }
-    }
+    override suspend fun send(publicId: String, content: String, ownerUserId: Long) =
+        outbox.send(publicId, content, ownerUserId)
 
-    /**
-     * 重送一筆失敗的待送紀錄：沿用原本的 key，狀態改回 Sending 再送一次。
-     *
-     * @param key 待送紀錄的 key；找不到、或狀態不是 Failed 就什麼都不做（不發 request）。
-     */
-    override suspend fun resend(key: String) {
-        // 只有 Failed 才重送：Sending 的再送一次會多一個同 key 的 POST，也破壞「一次只送一則」；
-        // 檢查和改成 Sending 是同一個原子操作，連點兩下只有一個會拿到 true
-        if (!pendingStore.markSendingIfFailed(key)) return
-        // 同 send：用 app 層級的 scope（Q914）
-        applicationScope.launch { deliver(key) }
-    }
+    override suspend fun resend(key: String) = outbox.resend(key)
 
-    /**
-     * 實際送出一筆待送紀錄，並依結果更新紀錄。
-     * 這是一般的 suspend function：會一直 suspend 到 POST 結束、紀錄更新完才返回；在哪個 scope 跑由呼叫端決定（[send] 與 [resend] 丟進 [applicationScope]）。
-     *
-     * @param key 要送的待送紀錄的 key；同時是這次 POST 的 Idempotency-Key。
-     */
-    private suspend fun deliver(key: String) {
-        // 紀錄可能在排進來之前就被刪掉（使用者按了刪除），那就不送
-        val pending = pendingStore.get(key) ?: return
-        val result = remoteSource.send(
-            publicId = pending.publicId,
-            idempotencyKey = pending.key,
-            body = SendMessageRequest(content = pending.content),
-            // 明確指定帳號：重送時目前使用中的帳號可能已經換人，沒有這個 tag 會用現在帳號的 token 送出別人打的字
-            accountTag = AccountTag(pending.ownerUserId),
-        )
-        when (result) {
-            is ApiResult.Failure -> {
-                // 失敗時紀錄留著，畫面顯示「重送／刪除」；重送沿用同一個 key
-                pendingStore.updateStatus(
-                    key,
-                    PendingSendStatus.Failed(result.error.toSendError())
-                )
-            }
-
-            is ApiResult.Success -> {
-                // 先 emit 再移除：中間那一瞬間畫面最多重複一則，反過來會讓訊息短暫消失（Q913）；WS 先到時同 key 的 pending 列會被藏起來
-                sentEvents.emit(
-                    MessageEvent.Sent(
-                        publicId = pending.publicId,
-                        message = result.value.toMessage(),
-                    )
-                )
-                pendingStore.remove(key)
-            }
-        }
-    }
-
-    override suspend fun discard(key: String) {
-        pendingStore.remove(key)
-    }
+    override suspend fun discard(key: String) = outbox.discard(key)
 
     override fun pendingSends(publicId: String, userId: Long?): Flow<List<PendingSend>> =
-    // 只留這個帳號送的：換帳號後看不到前一個帳號失敗的列，也就按不到重送；訪客（null）一律空
-        // （之後換 Room 可改成 DAO 的 WHERE publicId = ? AND ownerUserId = ?）
-        pendingStore.observe(publicId).map { list -> list.filter { it.ownerUserId == userId } }
-
-    // 共用錯誤轉成 send 的結果；特有的是 content_* 開頭與 room_not_found 的 code，以及 RateLimited
-    private fun ApiError.toSendError(): SendError = when (this) {
-        is ApiError.Other -> {
-            val code = code
-            if (code?.startsWith("content_") == true) {
-                SendError.InvalidContent(code)
-            } else if (code == "room_not_found") {
-                SendError.RoomNotFound
-            } else {
-                SendError.Other(this)
-            }
-        }
-
-        is ApiError.RateLimited -> SendError.RateLimited(retryAfterSeconds)
-        else -> SendError.Other(this)
-    }
+        outbox.pendingSends(publicId, userId)
 }

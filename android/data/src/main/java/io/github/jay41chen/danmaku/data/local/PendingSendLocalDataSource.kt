@@ -1,7 +1,7 @@
 package io.github.jay41chen.danmaku.data.local
 
 import io.github.jay41chen.danmaku.domain.model.PendingSend
-import io.github.jay41chen.danmaku.domain.model.PendingSendStatus
+import io.github.jay41chen.danmaku.domain.model.SendError
 import kotlinx.coroutines.flow.Flow
 
 // 待送紀錄（outbox）的儲存；寫入都是 suspend、讀取是 Flow，之後換成 Room DAO 時介面不用改
@@ -14,8 +14,8 @@ internal interface PendingSendLocalDataSource {
     // 找不到回 null
     suspend fun get(key: String): PendingSend?
 
-    // 找不到 key 就什麼都不做
-    suspend fun updateStatus(key: String, status: PendingSendStatus)
+    // 把這筆紀錄的狀態改成 Failed(error)；找不到 key 就什麼都不做
+    suspend fun markFailed(key: String, error: SendError)
 
     /**
      * 只有這筆紀錄目前是 Failed 時，才把它改成 Sending；回傳這次有沒有真的改到。

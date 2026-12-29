@@ -47,22 +47,22 @@ class InMemoryPendingSendLocalDataSourceTest {
     }
 
     @Test
-    fun updateStatus_changesOnlyThatKey() = runTest {
+    fun markFailed_changesOnlyThatKey() = runTest {
         source.add(p("k1"))
         source.add(p("k2"))
         val failed = PendingSendStatus.Failed(SendError.RoomNotFound)
 
-        source.updateStatus("k1", failed)
+        source.markFailed("k1", SendError.RoomNotFound)
 
         assertEquals(failed, source.get("k1")?.status)
         assertEquals(PendingSendStatus.Sending, source.get("k2")?.status)
     }
 
     @Test
-    fun updateStatus_unknownKey_doesNothing() = runTest {
+    fun markFailed_unknownKey_doesNothing() = runTest {
         source.add(p("k1"))
 
-        source.updateStatus("nope", PendingSendStatus.Failed(SendError.RoomNotFound))
+        source.markFailed("nope", SendError.RoomNotFound)
 
         assertEquals(listOf(p("k1")), source.observe("p1").first())
     }
