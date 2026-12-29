@@ -113,7 +113,7 @@
   - k-anonymity：只送 SHA-1 前 5 碼，比對在本機做，原密碼與完整 hash 都不離開 server
   - 最多等 1 秒（含讀 body）；查詢失敗 fail open：放行並記 WARN。外洩的密碼回既有的 `password_too_common`
   - 部署後待確認：Render 連不連得到 HIBP、延遲多少
-- [ ] 評估 NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去
+- [ ] ~~NFKC 正規化（`golang.org/x/text/unicode/norm`，新套件），避免同字不同編碼登不進去~~（2026-12-29 評估後不做）：帳號只允許英數和底線，不受影響；只有密碼含重音或全形這類字的人，換輸入法時才可能遇到。要做得加套件，登入還要新舊兩種寫法都試，否則已註冊的人可能登不進去。有人回報再做
 - [ ] Login CAPTCHA：Cloudflare Turnstile。帳號的登入額度用完後，通過一次驗證可以多試 1 次密碼（每個帳號 15 分鐘 10 次），所以別人不能再用亂試的方式把帳號鎖住，每個帳號的次數上限也還在
   - [x] server（2026-12-28）：`captcha_required`、向 Turnstile 驗證 token；驗證服務沒回答時維持 429
   - [x] web（2026-12-28）：登入表單顯示驗證，通過後自動重送一次；上線後才在 Render 設 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`

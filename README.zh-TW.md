@@ -210,7 +210,7 @@ flowchart LR
 ```
 
 - **`:ui`**：所有畫面和 ViewModel，只依賴 `:domain`，UI 要碰 `:data` 會被編譯器擋下。**`:app`** 只負責啟動和接線；它另外依賴 `:data`，是因為 Hilt 要看得到實作
-- **`:lint`**：專案自己的 Android Lint 規則（use case 只有一個公開的 `execute`、不能對它呼叫 `run`，ViewModel 只能從 `onIntent` 進入，`:data` 的 `@Serializable` 類別要是 `internal`／`private`）；在 `android/` 執行 `./gradlew lint`
+- **`:lint`**：專案自己的 Android Lint 規則（use case 只有一個公開的 `execute`、不能對它呼叫 `run`，ViewModel 只能從 `onIntent` 進入，`:data` 的 `@Serializable` 類別要是 `internal`／`private`）；用 `./gradlew lint` 執行，pre-push 和 CI 也會跑
 - **`:domain`**：model、repository 介面、一個動作一個 use case，不依賴 Android。ViewModel 只呼叫 use case。repository 不注入別的 repository：一個功能需要兩個時（房間訊息需要目前使用者的 id），由 use case 組合、把值往下傳
 - **`:data`**：在 Retrofit 裡把每種 API 結果轉成 `ApiResult`（[0026](docs/design/0026-android-apiresult-call-adapter.md)），token refresh 在 OkHttp interceptor（[0025](docs/design/0025-android-auth-refresh-and-session-navigation.md)）
 - **狀態從存著的 session 推出來**：目前使用者、導航、即時連線都跟著它（[0027](docs/design/0027-android-navigation3-and-nav-reducer.md)、[0028](docs/design/0028-android-realtime-manager.md)、[0029](docs/design/0029-android-guest-mode-and-current-user.md)）。socket 只在有畫面訂閱、而且 app 在前景時開著（[0031](docs/design/0031-android-realtime-connection-lifetime.md)）
@@ -228,8 +228,8 @@ flowchart LR
 2026-10-08 開始。
 
 - **Server**：第一輪 milestone（M1–M10）在 2026-11-24 全部完成，2026-12-01 起部署在 Render 免費方案。第二輪分三個方向：資料與 API、安全、可靠性與即時性
-  - 已完成：不擋寫入的加 index 方式、歷史訊息用 id 翻頁、不能偽造的 client IP、每個 IP 的 request 和連線上限、Redis 和背景 worker 的 metrics 與告警
-  - 接下來：錯誤語意與 API 契約的其餘部分、啟動和關機的邊界情況、帳號安全
+  - 已完成：不擋寫入的加 index 方式、歷史訊息用 id 翻頁、不能偽造的 client IP、每個 IP 的 request 和連線上限、Redis 和背景 worker 的 metrics 與告警、帳號安全（跨分頁登出、密碼外洩檢查、用人機驗證取代鎖帳號）
+  - 接下來：錯誤語意與 API 契約的其餘部分、啟動和關機的邊界情況
 - **網頁版**：跟著 server 的 milestone 一起做。backlog：沒收到 `user_hidden` 時移除被 ban 者的訊息（照 Android 的規則）、加測試框架
 - **Android**：上面列的功能都完成了，簽名的 APK 放在 GitHub Releases。backlog：app 重開後還在的待送列表、多則訊息同時傳送
 
@@ -243,7 +243,7 @@ flowchart LR
 - **Database**: PostgreSQL 17
 - **Cache**: Redis 7 (Pub/Sub)
 - **Reverse Proxy**: Nginx 1.27
-- **Infrastructure**: Docker Compose；Render 免費方案（backend）+ Neon（PostgreSQL）+ GitHub Pages（網頁版）；GitHub Actions（server CI）
+- **Infrastructure**: Docker Compose；Render 免費方案（backend）+ Neon（PostgreSQL）+ GitHub Pages（網頁版）；GitHub Actions（server 和 Android 的 CI、網頁部署、簽名 APK）
 - **Observability**：本機是 Promtail → Loki → Grafana、Prometheus → Grafana；production 用 OpenTelemetry（OTLP）把 metrics 推到 Grafana Cloud
 - **Middleware**: Request ID → Request logging → Metrics → Panic recovery → CORS（`net/http` + 自製 chain）
 - **Metrics labels**：`http_requests_total` / `http_request_duration_seconds` 的 `path` 是 route pattern（如 `/rooms/{public_id}`，沒比對到 route 記成 `unmatched`），`method` 只收 HTTP 標準的九個（其他記成 `other`）；label 值不由 client 決定，避免被亂打 URL 撐爆 time series
@@ -309,7 +309,7 @@ npm run dev
 
 ### Git hooks
 
-每個 clone 設定一次。pre-commit 檢查 `gofmt`、`go vet`、server 的 import 規則（要先 `brew install golangci-lint`，規則在 `server/.golangci.yml`）和前端 lint；pre-push 依 `server/`、`client/` 有沒有變動，跑全部測試和前端 build。測試用獨立的 DB，以及被 gitignore 的 `server/.env.test`（從 `.env.test.example` 複製），也要設定一次：
+每個 clone 設定一次。pre-commit 檢查 `gofmt`、`go vet`、server 的 import 規則（要先 `brew install golangci-lint`，規則在 `server/.golangci.yml`）和前端 lint；pre-push 依 `server/`、`client/`、`android/` 有沒有變動，分別跑 server 測試、前端 build、Android lint。測試用獨立的 DB，以及被 gitignore 的 `server/.env.test`（從 `.env.test.example` 複製），也要設定一次：
 
 ```bash
 git config core.hooksPath .githooks

@@ -255,7 +255,7 @@ flowchart LR
   see the implementations.
 - **`:lint`** holds the project's own Android Lint rules (a use case has a single public `execute` and is never
   `run`, a ViewModel is entered only through `onIntent`, `@Serializable` classes in `:data` stay
-  `internal`/`private`); run them from `android/` with `./gradlew lint`.
+  `internal`/`private`); `./gradlew lint` runs them, and so do the pre-push hook and CI.
 - **`:domain`** has the models, repository interfaces and one use case per action, with no Android
   dependency. ViewModels only call use cases. A repository never injects another one: when a feature needs
   two (the room's messages need the viewer's id), a use case combines them and passes values down.
@@ -287,7 +287,7 @@ flowchart LR
 - **Frontend**: React + TypeScript + Vite
 - **Android**: Kotlin, Coroutines + Flow, Jetpack Compose, Hilt, Retrofit + OkHttp, kotlinx.serialization, DataStore, Navigation 3, Paging 3
 - **Data**: PostgreSQL 17, Redis 7 (Pub/Sub, rate limiting)
-- **Infra**: Docker Compose, Nginx; Render free tier (backend) + Neon (PostgreSQL) + GitHub Pages (web); GitHub Actions (server CI)
+- **Infra**: Docker Compose, Nginx; Render free tier (backend) + Neon (PostgreSQL) + GitHub Pages (web); GitHub Actions (server and Android CI, web deploy, signed APKs)
 - **Observability**: slog JSON logs; Prometheus + Grafana, Promtail + Loki (local); OpenTelemetry (OTLP) push to
   Grafana Cloud (production)
 
@@ -298,8 +298,9 @@ Started 2026-10-08.
 - **Server**: the first round of milestones (M1–M10) was finished on 2026-11-24, and it has run on Render's free
   tier since 2026-12-01. The second round covers data and API, security, and reliability:
   - Done: index migrations that don't block writes, message history paged by id, a client IP that can't be forged,
-    per-IP request and connection limits, metrics and alerts for Redis and the background workers.
-  - Next: the rest of the error semantics and API contract, startup and shutdown edge cases, account security.
+    per-IP request and connection limits, metrics and alerts for Redis and the background workers,
+    account security (logout across tabs, leaked-password check, a captcha instead of a lockout).
+  - Next: the rest of the error semantics and API contract, startup and shutdown edge cases.
 - **Web**: built alongside the server milestones. Backlog: remove a banned user's messages when the
   `user_hidden` frame was missed (the Android rule), and a test runner.
 - **Android**: the features above are done, and signed APKs are on GitHub Releases. Backlog: an outbox that survives
@@ -345,8 +346,8 @@ cd client && npm install && npm run dev                                    # htt
 
 ### Git hooks
 
-Run once per clone. Pre-commit checks `gofmt`, `go vet`, the server's import rules (`brew install golangci-lint`, rules in `server/.golangci.yml`) and the client lint; pre-push runs all tests and the
-client build, for whichever of `server/` and `client/` changed. Tests use a separate database and a gitignored
+Run once per clone. Pre-commit checks `gofmt`, `go vet`, the server's import rules (`brew install golangci-lint`, rules in `server/.golangci.yml`) and the client lint; pre-push runs the server tests, the
+client build and the Android lint, each only if its folder (`server/`, `client/`, `android/`) changed. Tests use a separate database and a gitignored
 `server/.env.test` (copied from `.env.test.example`), so set those up too:
 
 ```bash
