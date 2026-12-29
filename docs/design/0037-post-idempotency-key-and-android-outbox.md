@@ -1,6 +1,7 @@
 # 0037 — Posting a message is idempotent: the server dedupes by (user, Idempotency-Key) in the same transaction, and Android keeps unsent messages in an outbox that owns the key
 
 **Status**: Accepted (2026-12-16). Server and Android first; the web client followed on 2026-12-18 (see "Web client").
+Android classes split on 2026-12-29 (see "Android: outbox and deliverer").
 
 ## Context
 
@@ -120,3 +121,33 @@ input is the pending record.
   key without extra code.
 - The remembered attempt lives in the component, so leaving the room or reloading after a failure
   forgets it; a resend then gets a new key and may duplicate.
+
+## Android: outbox and deliverer (2026-12-29)
+
+The sending code lived inside `MessageRepositoryImpl`, next to history and WebSocket handling. It is now two
+data-layer classes, and the repository only delegates to the first. The Android table above keeps the old names.
+
+| Class | Does | Needs |
+|---|---|---|
+| `MessageOutbox` | The user's actions: `send`, `resend`, `discard`, `pendingSends`. Its KDoc has the table of record states. | store, key generator, deliverer |
+| `MessageDeliverer` (`@Singleton`) | `launchDeliver(key)`: starts the POST in the application scope and returns at once, then updates the record and emits to `sentMessages`. | API, store, application scope |
+
+- **The deliverer picks the scope.** `deliver` was a suspend function and each caller had to launch it in the
+  application scope. `resend` could forget to, and a cancelled screen would leave the record on `Sending`.
+- **`markFailed(key, error)` replaces `updateStatus(key, status)`.** With `add`, `markSendingIfFailed` and `remove`,
+  the store only offers the transitions that are allowed. Check-then-update in `resend` can no longer be written.
+- **`sentMessages` drops the oldest event when its buffer (16) is full**; before, the emitter waited. A stuck
+  collector could keep records on `Sending`. A dropped event is normally covered by the broadcast. It is not
+  covered while the socket is down, or for a shadow-banned author, whose messages are not broadcast: that message
+  is missing from the list until history is fetched again. 16 is headroom, not a measured number.
+
+Not chosen:
+
+- **A use case instead of a data-layer class.** It knows about HTTP, DTOs and the key, and coordinates mutable data.
+- **A full state machine** (`(state, event) → state + effects`). There are two states, and the check-and-set has to
+  happen inside the store anyway.
+- **Keeping both parts in one class.** It was small enough, but the two parts share only the store, and split, the
+  rule for each POST result can be tested without going through `send`.
+
+A process killed during a POST loses the record, because the store is in memory. With a persistent store the record
+would stay on `Sending`, so the app would have to recover such records at startup; the key makes sending again safe.
