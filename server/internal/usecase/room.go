@@ -64,6 +64,7 @@ func (u *RoomUseCase) ListRooms(ctx context.Context, ownerID *int64, after *mode
 // 目前人數最多的前 limit 間房間（由多到少），帶人數；結果可能少於 limit
 // 流程：排行取前 limit 名 → 用 public_id 去 DB 撈房間 → 依排行順序重排，DB 沒回的（已刪除）丟掉
 // 排行讀取失敗或超過 topRoomsTimeout 回 ErrViewerRankingUnavailable（%w 包著原因）；DB 的錯誤原樣回傳
+// client 取消回包著 context.Canceled 的 error，不帶 ErrViewerRankingUnavailable（handler 走 499）
 // 用途：GET /rooms?sort=viewers
 func (u *RoomUseCase) ListPopularRooms(ctx context.Context, limit int) ([]model.PopularRoom, error) {
 	// 只有排行這一步套 topRoomsTimeout，呼叫完立刻 cancel；後面查 DB 仍用原本的 ctx
@@ -71,6 +72,10 @@ func (u *RoomUseCase) ListPopularRooms(ctx context.Context, limit int) ([]model.
 	top, err := u.ranking.TopRooms(rankCtx, limit)
 	cancel()
 	if err != nil {
+		// 要看原本的 ctx：rankCtx 上面已經 cancel，用它分不出是不是 client 取消的
+		if model.CanceledByClient(ctx, err) {
+			return nil, fmt.Errorf("read viewer ranking: %w", err)
+		}
 		return nil, fmt.Errorf("%w: %w", model.ErrViewerRankingUnavailable, err)
 	}
 	if len(top) == 0 {

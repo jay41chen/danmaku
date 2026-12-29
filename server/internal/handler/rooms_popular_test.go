@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jay41chen/danmaku/server/internal/httpx"
 	"github.com/jay41chen/danmaku/server/internal/model"
+	"github.com/jay41chen/danmaku/server/internal/usecase"
 )
 
 // 只為 sort=viewers 的測試：記錄 ListPopularRooms 的呼叫；其他方法不該被呼叫
@@ -117,6 +119,28 @@ func TestHandleListRoomsSortViewers(t *testing.T) {
 			t.Errorf("status = %d body = %q", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+// 讀排行時 request ctx 已取消的假排行
+type canceledRanking struct{}
+
+func (canceledRanking) TopRooms(ctx context.Context, n int) ([]model.RoomViewers, error) {
+	return nil, ctx.Err()
+}
+
+// client 斷線時讀排行失敗：回 499，不是 503（接真的 use case，驗分類有傳到 handler）
+func TestHandleListRoomsSortViewersClientCanceledReturns499(t *testing.T) {
+	h := NewRoomHandler(usecase.NewRoomUseCase(&fakeDBStore{}, canceledRanking{}))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/rooms?sort=viewers", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	h.HandleListRooms(rec, req)
+
+	if rec.Code != httpx.StatusClientClosedRequest {
+		t.Errorf("status = %d, want %d (body: %q)", rec.Code, httpx.StatusClientClosedRequest, rec.Body.String())
+	}
 }
 
 // sort= 空字串 = 預設列表（走 ListRooms，不走 ListPopularRooms）

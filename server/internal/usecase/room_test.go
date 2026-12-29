@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -236,6 +237,26 @@ func TestRoomListPopularRoomsRankingTimeout(t *testing.T) {
 	}
 }
 
+// client 在等排行時斷線：回 context.Canceled，不能算成排行不可用（handler 才會走 499 而不是 503）
+func TestRoomListPopularRoomsClientCanceled(t *testing.T) {
+	store := &fakeRoomStore{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(10*time.Millisecond, cancel)
+
+	_, err := NewRoomUseCase(store, blockingRanking{}).ListPopularRooms(ctx, 20)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if errors.Is(err, model.ErrViewerRankingUnavailable) {
+		t.Errorf("error = %v, should not be ErrViewerRankingUnavailable", err)
+	}
+	if store.byIDCalls != 0 {
+		t.Errorf("store should not be called")
+	}
+}
+
 // 排行的 topRoomsTimeout 只套在排行那一步，不能漏到後面查 DB 的 ctx：request ctx 沒期限，DB 收到的 ctx 也不能有期限
 func TestRoomListPopularRoomsDBCtxHasNoRankingDeadline(t *testing.T) {
 	ranking := &fakeRanking{top: []model.RoomViewers{{PublicID: "a", Count: 1}}}
@@ -301,6 +322,30 @@ func TestRoomListPopularRooms(t *testing.T) {
 		}
 		if store.byIDCalls != 0 {
 			t.Errorf("store should not be called")
+		}
+	})
+
+	// request ctx 還活著時的 context.Canceled 不是 client 斷線，仍算排行不可用
+	t.Run("canceled error with live request ctx is still ErrViewerRankingUnavailable", func(t *testing.T) {
+		ranking := &fakeRanking{err: fmt.Errorf("zrevrange: %w", context.Canceled)}
+		store := &fakeRoomStore{}
+		_, err := NewRoomUseCase(store, ranking).ListPopularRooms(t.Context(), 20)
+		if !errors.Is(err, model.ErrViewerRankingUnavailable) || !errors.Is(err, context.Canceled) {
+			t.Errorf("error = %v", err)
+		}
+		if store.byIDCalls != 0 {
+			t.Errorf("store should not be called")
+		}
+	})
+
+	// client 離開的同時 Redis 真的壞了，不能被當成 client 取消藏起來
+	t.Run("redis error with canceled request ctx is still ErrViewerRankingUnavailable", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		boom := errors.New("redis down")
+		_, err := NewRoomUseCase(&fakeRoomStore{}, &fakeRanking{err: boom}).ListPopularRooms(ctx, 20)
+		if !errors.Is(err, model.ErrViewerRankingUnavailable) || !errors.Is(err, boom) {
+			t.Errorf("error = %v", err)
 		}
 	})
 
